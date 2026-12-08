@@ -21,12 +21,10 @@
 // ascJwtFromSettings(), which finds the settings itself (ascKeySettings()).
 
 import {Buffer} from 'node:buffer';
-import {execFileSync} from 'node:child_process';
 import crypto from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {homedir} from 'node:os';
-import {dirname, join, resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {envLocalFiles, readEnvText} from './env.mjs';
 
 /** The names of the App Store Connect key settings. */
 export const ASC_KEY_VARS = Object.freeze({
@@ -35,67 +33,10 @@ export const ASC_KEY_VARS = Object.freeze({
   p8B64: 'APP_STORE_CONNECT_API_KEY_P8_B64',
 });
 
-/**
- * The `.env.local` files that ascKeySettings() reads, in order: the checkout
- * that holds `fromDir`, then the main checkout. `.env.local` is not in git, so a
- * worktree that `git worktree add` made has no copy of it. Paths only: this
- * function reads no file.
- */
-export function envLocalFiles(
-  fromDir = dirname(fileURLToPath(import.meta.url)),
-) {
-  const out = [];
-  const add = dir => {
-    const p = join(dir, '.env.local');
-    if (!out.includes(p)) out.push(p);
-  };
-  const git = args => {
-    try {
-      return execFileSync('git', ['-C', fromDir, ...args], {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-      }).trim();
-    } catch {
-      return '';
-    }
-  };
-  const top = git(['rev-parse', '--show-toplevel']);
-  // Not a git checkout: this file is <root>/scripts/lib/asc-client.mjs.
-  add(top || resolve(fromDir, '..', '..'));
-  const common = git([
-    'rev-parse',
-    '--path-format=absolute',
-    '--git-common-dir',
-  ]);
-  if (common) add(dirname(common));
-  return out;
-}
-
-/**
- * The values of `names` in the text of an env file. It reads the lines that
- * `set -a && . .env.local` reads: `NAME=value`, with an optional `export`,
- * optional quotes and an optional ` # comment`. The last line for a name wins,
- * as in the shell. An empty value counts as no value.
- */
-export function readEnvText(text, names) {
-  const out = {};
-  for (const line of String(text || '').split(/\r?\n/)) {
-    const m = line.match(
-      /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/,
-    );
-    if (!m || !names.includes(m[1])) continue;
-    let raw = m[2];
-    let quoted = raw.match(/^(["'])(.*)\1$/);
-    if (!quoted) {
-      raw = raw.replace(/\s+#.*$/, '');
-      quoted = raw.match(/^(["'])(.*)\1$/);
-    }
-    const value = quoted ? quoted[2] : raw;
-    if (value) out[m[1]] = value;
-    else delete out[m[1]];
-  }
-  return out;
-}
+// The `.env.local` files that ascKeySettings() reads (this checkout, then the
+// main checkout) and the parser of their lines live in the one loader,
+// scripts/lib/env.mjs. They stay exported here for the callers of this module.
+export {envLocalFiles, readEnvText};
 
 /**
  * The App Store Connect key settings, in the order of the "Portable paths" rule
@@ -214,19 +155,79 @@ export function ascJwt({
   return `${header}.${payload}.${sig}`;
 }
 
-export async function ascGet(path, jwt) {
-  const r = await fetch(`https://api.appstoreconnect.apple.com${path}`, {
-    headers: {Authorization: `Bearer ${jwt}`},
-  });
+// An error from ascGet has `status` (the HTTP status) and `path` (the path with no
+// query). A network error (no answer) has no status and `network: true`.
+export async function ascGet(path, jwt, {fetchImpl = fetch} = {}) {
+  const where = path.split('?')[0];
+  let r;
+  try {
+    r = await fetchImpl(`https://api.appstoreconnect.apple.com${path}`, {
+      headers: {Authorization: `Bearer ${jwt}`},
+    });
+  } catch (e) {
+    const err = new Error(
+      `ASC network error on ${where}: ${String(e?.message || e).slice(0, 300)}`,
+    );
+    err.network = true;
+    err.path = where;
+    throw err;
+  }
   const body = await r.json().catch(() => ({}));
   if (!r.ok) {
     const msg =
       body.errors?.[0]?.detail || body.errors?.[0]?.title || `HTTP ${r.status}`;
-    throw new Error(
-      `ASC ${r.status} on ${path.split('?')[0]}: ${String(msg).slice(0, 300)}`,
+    const err = new Error(
+      `ASC ${r.status} on ${where}: ${String(msg).slice(0, 300)}`,
     );
+    err.status = r.status;
+    err.path = where;
+    throw err;
   }
   return body;
+}
+
+/**
+ * True when an ascGet error is an outage on Apple's side: an HTTP 5xx or a
+ * network error. A 4xx (auth, permission, a bad path) is our fault: false.
+ */
+export function isAscOutage(e) {
+  return Boolean(e && (e.network || (e.status >= 500 && e.status <= 599)));
+}
+
+/** The waits before each new try of ascGetRetry, in milliseconds. */
+export const ASC_RETRY_DELAYS_MS = Object.freeze([5000, 15000, 45000]);
+
+/**
+ * ascGet, and on an outage (isAscOutage) try again after each wait in `delaysMs`
+ * (default 5 s, 15 s, 45 s: four tries in all). A 4xx throws at once. After the
+ * last try it throws the last error, with `tries` set to the number of tries.
+ */
+export async function ascGetRetry(
+  path,
+  jwt,
+  {
+    fetchImpl = fetch,
+    delaysMs = ASC_RETRY_DELAYS_MS,
+    sleep = ms => new Promise(res => setTimeout(res, ms)),
+    log = () => {},
+  } = {},
+) {
+  for (let i = 0; ; i++) {
+    try {
+      return await ascGet(path, jwt, {fetchImpl});
+    } catch (e) {
+      if (!isAscOutage(e) || i >= delaysMs.length) {
+        e.tries = i + 1;
+        throw e;
+      }
+      log(
+        `  ⚠ ${e.message} — try ${i + 2} of ${delaysMs.length + 1} in ${
+          delaysMs[i] / 1000
+        } s`,
+      );
+      await sleep(delaysMs[i]);
+    }
+  }
 }
 
 // POST a JSON:API document. Used by scripts/review-reply.mjs to create a

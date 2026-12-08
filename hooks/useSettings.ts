@@ -1,7 +1,6 @@
 import {create} from 'zustand';
-import {persist} from 'zustand/middleware';
-import {storage} from '@/utils/storage';
-import {guardedJSONStorage} from '@/services/storage/hydrationGuardedStorage';
+import {persist} from 'zustand/middleware'; // @ai
+import {persistStorage} from '@/utils/storage'; // @ai
 
 type BrowseViewMode = 'card' | 'list';
 type BrowseSortOption = 'asc' | 'desc' | 'revelation';
@@ -71,8 +70,7 @@ export const useSettings = create<SettingsState>()(
     }),
     {
       name: 'settings-storage',
-      // `storage` is AsyncStorage: guard it, so a failed hydrating read does not persist defaults (#329).
-      storage: guardedJSONStorage('settings-storage', storage),
+      storage: persistStorage(), // @ai
     },
   ),
 );

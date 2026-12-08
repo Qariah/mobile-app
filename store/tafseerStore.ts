@@ -1,10 +1,10 @@
 import {create} from 'zustand';
 import {persist} from 'zustand/middleware';
+import {persistStorage} from '@/utils/storage'; // @ai
 import type {DownloadedTafseerMeta} from '@/types/tafseer';
 import {tafseerApiService} from '@/services/tafseer/TafseerApiService';
 import {tafseerDbService} from '@/services/tafseer/TafseerDbService';
 import {AVAILABLE_TAFASEER} from '@/data/availableTafaseer';
-import {guardedJSONStorage} from '@/services/storage/hydrationGuardedStorage';
 
 interface TafseerStoreState {
   // Metadata for downloaded tafaseer (synced from SQLite)
@@ -106,7 +106,7 @@ export const useTafseerStore = create<TafseerStoreState>()(
     }),
     {
       name: 'tafseer-store',
-      storage: guardedJSONStorage('tafseer-store'),
+      storage: persistStorage(), // @ai
       version: 3,
       // Only persist selected tafseer
       partialize: state => ({

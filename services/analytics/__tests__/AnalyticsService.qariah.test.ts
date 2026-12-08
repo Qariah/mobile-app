@@ -260,4 +260,59 @@ describe('AnalyticsService (Qariah)', () => {
       expect(posthog.registerForSession).not.toHaveBeenCalled();
     });
   });
+
+  // @ai RFC-027 (#1068, owner answer 2a): no anonymous analytics for a minor.
+  describe('for a minor (store age signal under 18)', () => {
+    function saveBand(upperBound: number | null): void {
+      const {useAgeSignalStore} =
+        require('@/services/ageSignals/ageSignalStore') as typeof import('@/services/ageSignals/ageSignalStore');
+      useAgeSignalStore.getState().save({
+        lowerBound: upperBound === null ? 18 : 13,
+        upperBound,
+        status: 'SHARED',
+        checkedAt: 1,
+      });
+    }
+
+    it('opts PostHog out and drops events, but keeps the user choice', async () => {
+      const {analyticsService, consentStore} = await loadService(undefined);
+      const {qariahAnalytics} =
+        require('../qariahEvents') as typeof import('../qariahEvents');
+      saveBand(15);
+      const posthog = makeFakePostHog();
+      analyticsService.setPostHogInstance(
+        posthog as unknown as Parameters<
+          typeof analyticsService.setPostHogInstance
+        >[0],
+      );
+      expect(posthog.optOut).toHaveBeenCalled();
+      expect(posthog.optIn).not.toHaveBeenCalled();
+      qariahAnalytics.trackBootRiskEnrolled({reason: 'splash_stalled'});
+      expect(posthog.capture).not.toHaveBeenCalled();
+      expect(consentStore.getState().analyticsEnabled).toBe(true);
+    });
+
+    it('sends events again for an adult band', async () => {
+      const {analyticsService} = await loadService(undefined);
+      const {qariahAnalytics} =
+        require('../qariahEvents') as typeof import('../qariahEvents');
+      saveBand(15);
+      saveBand(null);
+      const posthog = makeFakePostHog();
+      analyticsService.setPostHogInstance(
+        posthog as unknown as Parameters<
+          typeof analyticsService.setPostHogInstance
+        >[0],
+      );
+      expect(posthog.optIn).toHaveBeenCalled();
+      qariahAnalytics.trackBootRiskEnrolled({reason: 'splash_stalled'});
+      expect(posthog.capture).toHaveBeenCalledWith('boot_risk_enrolled', {
+        reason: 'splash_stalled',
+      });
+      // The band never rides on an event.
+      for (const call of posthog.capture.mock.calls) {
+        expect(JSON.stringify(call)).not.toMatch(/lowerBound|upperBound|age_/);
+      }
+    });
+  });
 });

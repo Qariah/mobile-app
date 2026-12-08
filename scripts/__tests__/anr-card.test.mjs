@@ -698,6 +698,31 @@ describe('weekReleases', () => {
     assert.ok(!rs.includes(R(1718)));
     assert.ok(!rs.includes(R(999)));
   });
+  it('leaves out a beta between two card builds (2026-11-29: 4657 to 4920 between 3763 and 4924)', () => {
+    const map = new Map([
+      ...platformOf,
+      ['3763', 'Android'],
+      ['4920', 'Android'],
+      ['4924', 'Android'],
+    ]);
+    assert.deepEqual(
+      weekReleases({
+        bs: [
+          {platform: 'Android', version: '3.2.3', build: '3763'},
+          {platform: 'Android', version: '3.2.5', build: '4924'},
+        ],
+        sessionReleases: [
+          'com.qariah.app@3.2.5+4924',
+          'com.qariah.app@3.2.5+4920',
+          'com.qariah.app@3.2.3+3763',
+          R(2027),
+        ],
+        platformOf: map,
+        label: 'Android',
+      }),
+      ['com.qariah.app@3.2.5+4924', 'com.qariah.app@3.2.3+3763', R(2027)],
+    );
+  });
   it('leaves out a release of another package', () => {
     assert.deepEqual(
       weekReleases({

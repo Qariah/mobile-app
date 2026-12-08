@@ -18,7 +18,12 @@
 #      (scripts/check-native-branding.mjs).
 set -euo pipefail
 
-ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+# GitHub #1311: the scans below read the file list from git. Outside a git
+# checkout there is no list, so fail loudly instead of a silent pass.
+ROOT="$(git rev-parse --show-toplevel)" || {
+  echo "::error::check-branding.sh must run inside a git checkout."
+  exit 2
+}
 cd "$ROOT"
 
 # Allowed in:
@@ -55,7 +60,10 @@ cd "$ROOT"
 #     `cdn.thebayaan.com` literal is Bayaan's adhkar CDN, not a Qariah
 #     brand string. Allowlisted like the other inherited scripts so the
 #     upstream file stays mergeable (don't-delete-upstream-code rule).
-ALLOWED='config/branding\.(ts|js|d\.ts)|DIVERGENCE_LEDGER\.md|TECH_DEBT\.md|planning/|docs/|README|CHANGELOG|LICENSE|CONTRIBUTING|CODE_OF_CONDUCT|GOVERNANCE|TRADEMARKS|THIRD_PARTY|SECURITY|package\.json|package-lock\.json|pnpm-lock\.yaml|\.github/PULL_REQUEST_TEMPLATE|\.github/ISSUE_TEMPLATE|\.github/workflows/branding-conformance\.yml|packages/bayaan-|data/availableTafaseer\.ts|data/reciterCollections\.ts|data/reciterData\.ts|data/changelog\.json|config/featureFlags\.ts|services/dataService\.ts|services/timestamps/TimestampFetchService\.ts|scripts/__tests__/|scripts/toggle-killswitch\.ts|scripts/generate-fallback-reciters\.ts|scripts/resize-splash-images\.js|scripts/generate-icons\.js|scripts/verify-catalog-urls\.ts|scripts/upload-adhkar-audio\.ts|components/share/shareCardConstants\.ts|app/\(tabs\)/\(d\.settings\)/credits\.tsx'
+#   - services/__tests__/updateCheck.test.ts (Sprint 55): the RFC-025 upstream test, carried
+#     byte for byte; one test name says "Bayaan default". Remove this entry when upstream
+#     renames it or the file leaves the tree.
+ALLOWED='config/branding\.(ts|js|d\.ts)|DIVERGENCE_LEDGER\.md|TECH_DEBT\.md|planning/|docs/|README|CHANGELOG|LICENSE|CONTRIBUTING|CODE_OF_CONDUCT|GOVERNANCE|TRADEMARKS|THIRD_PARTY|SECURITY|package\.json|package-lock\.json|pnpm-lock\.yaml|\.github/PULL_REQUEST_TEMPLATE|\.github/ISSUE_TEMPLATE|\.github/workflows/branding-conformance\.yml|packages/bayaan-|data/availableTafaseer\.ts|data/reciterCollections\.ts|data/reciterData\.ts|data/changelog\.json|config/featureFlags\.ts|services/dataService\.ts|services/timestamps/TimestampFetchService\.ts|scripts/__tests__/|scripts/toggle-killswitch\.ts|scripts/generate-fallback-reciters\.ts|scripts/resize-splash-images\.js|scripts/generate-icons\.js|scripts/verify-catalog-urls\.ts|scripts/upload-adhkar-audio\.ts|components/share/shareCardConstants\.ts|app/\(tabs\)/\(d\.settings\)/credits\.tsx|services/__tests__/updateCheck\.test\.ts'
 
 # Pass B (Sprint 46, story B4): the upstream CarPlay, Android Auto and widget
 # code (Bayaan #334-#343) carries the upstream name in identifiers: module
@@ -103,6 +111,9 @@ PASS_B_ALLOWED=(
   '^\./utils/__tests__/(reviewUtils|audioFileUrl)\.test\.ts:'
   # The mock of the BayaanKeyboard native module in a Qariah sidebar test.
   '^\./components/tablet/__tests__/tabletSidebarLogo\.test\.tsx:[0-9]+:[[:space:]]*BayaanKeyboard: \{$'
+  # Upstream's recitation suite (upstream 473a41cf0): a test name, not UI text.
+  # Kept byte-identical to upstream.
+  "^\\./services/recitation/__tests__/sessionRunner\\.test\\.ts:[0-9]+:.*it\\(\"pauses Bayaan's own audio"
   # The pattern of the test that fails when a UI string names the upstream app.
   '^\./i18n/__tests__/qariahNoUpstreamAppName\.test\.ts:[0-9]+:.*/\\bBayaan\\b/'
 )
@@ -112,10 +123,43 @@ PASS_B="$(IFS='|'; echo "${PASS_B_ALLOWED[*]}")"
 # //, /*, *, or */. Anchored on `path:line:` prefix from `grep -n`.
 COMMENT_LINE='^[^:]+:[0-9]+:[[:space:]]*(//|/\*|\*/|\*([[:space:]]|$))'
 
-MATCHES=$(grep -rEn 'Bayaan|thebayaan' \
-  --include='*.ts' --include='*.tsx' --include='*.js' --include='*.jsx' \
-  --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=ios --exclude-dir=android \
-  . 2>/dev/null | grep -vE "$ALLOWED" | grep -vE "$PASS_B" | grep -vE "$COMMENT_LINE" || true)
+# GitHub #1311: scan the files that git knows, not the whole directory. A
+# recursive grep of `.` read the git-ignored session worktrees under
+# .claude/worktrees/ (each one a full checkout), so the main checkout failed
+# on their files. The list holds the tracked files and the new files that
+# .gitignore does not ignore, so a check before `git add` still reads a new
+# file. A nested repository is one `dir/` entry, and the grep skips it.
+#
+# The list is built once, here, outside the `|| true` pipelines below, so a
+# git failure stops the gate (exit 2) instead of a silent pass. The list is
+# NUL-separated (`-z`), so a name with `"`, `\`, a tab or a newline is read.
+# The path filter keeps the old --include and --exclude-dir rules. The `./`
+# prefix keeps the `^\./` anchors of PASS_B_ALLOWED. /dev/null makes grep
+# print the file name when xargs gives it one file.
+FILE_LIST="$(mktemp "${TMPDIR:-/tmp}/check-branding.XXXXXX")"
+trap 'rm -f "$FILE_LIST"' EXIT
+if ! git ls-files -z --cached --others --exclude-standard >"$FILE_LIST"; then
+  echo "::error::git ls-files failed, so check-branding.sh has no file list."
+  exit 2
+fi
+JS_FILES=()
+TS_COUNT=0
+while IFS= read -r -d '' f; do
+  case "$f" in *.ts | *.tsx | *.js | *.jsx) ;; *) continue ;; esac
+  case "/$f" in */node_modules/* | */.git/* | */ios/* | */android/*) continue ;; esac
+  JS_FILES+=("./$f")
+  case "$f" in *.ts | *.tsx) TS_COUNT=$((TS_COUNT + 1)) ;; esac
+done <"$FILE_LIST"
+if [ "$TS_COUNT" -eq 0 ]; then
+  echo "::error::The git file list holds no .ts or .tsx file, so check-branding.sh cannot check the tree."
+  exit 2
+fi
+
+scan_js() {
+  printf '%s\0' "${JS_FILES[@]}" | xargs -0 grep -sEn "$@" /dev/null
+}
+
+MATCHES=$(scan_js 'Bayaan|thebayaan' 2>/dev/null | grep -vE "$ALLOWED" | grep -vE "$PASS_B" | grep -vE "$COMMENT_LINE" || true)
 if [ -n "$MATCHES" ]; then
   MATCHES=$(printf '%s\n' "$MATCHES" | awk -f scripts/lib/branding-comment-filter.awk)
 fi
@@ -140,10 +184,7 @@ fi
 # `bayaan-share.png`, `BAYAAN-share.png` and `bayaanShare.png` are all hits.
 # A resource name (`bayaan_widgets.xml`) and an identifier are not hits. The
 # same allowlists and comment filters apply.
-FILE_NAME_MATCHES=$(grep -rEin 'bayaan[-_]?[a-z0-9_-]*\.(png|jpe?g|gif|webp|pdf|txt|csv|zip|mp3|m4a|wav)' \
-  --include='*.ts' --include='*.tsx' --include='*.js' --include='*.jsx' \
-  --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=ios --exclude-dir=android \
-  . 2>/dev/null | grep -vE "$ALLOWED" | grep -vE "$PASS_B" | grep -vE "$COMMENT_LINE" || true)
+FILE_NAME_MATCHES=$(scan_js -i 'bayaan[-_]?[a-z0-9_-]*\.(png|jpe?g|gif|webp|pdf|txt|csv|zip|mp3|m4a|wav)' 2>/dev/null | grep -vE "$ALLOWED" | grep -vE "$PASS_B" | grep -vE "$COMMENT_LINE" || true)
 if [ -n "$FILE_NAME_MATCHES" ]; then
   FILE_NAME_MATCHES=$(printf '%s\n' "$FILE_NAME_MATCHES" | awk -f scripts/lib/branding-comment-filter.awk)
 fi
@@ -155,6 +196,38 @@ if [ -n "$FILE_NAME_MATCHES" ]; then
   STATUS=1
 else
   echo "✓ No user-visible file name carries the upstream brand."
+fi
+
+# TECH_DEBT #286: the car and widget code is allowlisted above for the word
+# "Bayaan", so a new `thebayaan` URL in it (a request to Bayaan's servers from
+# a Qariah device) passed CI. This check reads every file type in those trees
+# (JS/TS, Kotlin, Swift, XML, plist, JSON) and fails each `thebayaan` URL
+# except the lines below. Tests and comment lines are exempt.
+#   - the surah artwork default of the three upstream files. Qariah overrides
+#     it with branding.surahArtworkCdnBase, which the JS snapshot sends to the
+#     native code (utils/surahArtworkBase.ts, CarArtworkKeys.kt,
+#     CarArtworkCache.swift).
+#   - the `s.homepage` metadata line of an upstream podspec (no request).
+URL_PATHS=(./modules ./targets ./services/car ./services/widgets ./services/keyboard ./plugins ./utils/surahArtworkBase.ts)
+URL_ALLOWED=(
+  "^\./utils/surahArtworkBase\.ts:[0-9]+:[[:space:]]*'https://cdn\.thebayaan\.com/assets/car/surah/';$"
+  '^\./modules/bayaan-car/android/src/main/java/expo/modules/bayaancar/CarArtworkKeys\.kt:[0-9]+:[[:space:]]*const val DEFAULT_SURAH_BASE = "https://cdn\.thebayaan\.com/assets/car/surah/"$'
+  '^\./modules/bayaan-car/ios/CarArtworkCache\.swift:[0-9]+:[[:space:]]*private static let defaultSurahBase = "https://cdn\.thebayaan\.com/assets/car/surah/"$'
+  "^\./modules/[a-z-]+/ios/[A-Za-z]+\.podspec:[0-9]+:[[:space:]]*s\.homepage[[:space:]]*= 'https://thebayaan\.com'$"
+)
+URL_ALLOW="$(IFS='|'; echo "${URL_ALLOWED[*]}")"
+URL_MATCHES=$(grep -rEn 'thebayaan\.(com|org|app)' \
+  --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=build \
+  --exclude-dir=.gradle --exclude-dir=__tests__ \
+  "${URL_PATHS[@]}" 2>/dev/null | grep -vE "$URL_ALLOW" | grep -vE "$COMMENT_LINE" || true)
+if [ -n "$URL_MATCHES" ]; then
+  echo "::error::A thebayaan URL in the car or widget code (TECH_DEBT #286)."
+  echo "Read the URL from config/branding.js, or add the exact line to URL_ALLOWED in scripts/check-branding.sh."
+  echo ""
+  echo "$URL_MATCHES"
+  STATUS=1
+else
+  echo "✓ No new thebayaan URL in the car and widget code."
 fi
 
 if ! node scripts/check-native-branding.mjs "$ROOT"; then

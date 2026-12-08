@@ -16,24 +16,24 @@
 //   node scripts/sync-bundled-catalog.mjs --check   # exit 1 when the bundle differs from live
 //
 // The catalog URL comes from EXPO_PUBLIC_CATALOG_URL in the environment, then
-// from .env.local at the repository root.
+// from .env.local (scripts/lib/env.mjs: this checkout, then the main checkout).
 
-import {readFileSync, writeFileSync, existsSync} from 'node:fs';
+import {readFileSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
+import {loadEnv} from './lib/env.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BUNDLE_PATH = path.join(REPO_ROOT, 'assets', 'data', 'catalog.json');
 
+// The one loader (scripts/lib/env.mjs): the environment, then .env.local of this
+// checkout, then of the main checkout. A test passes its own `root`: then only
+// <root>/.env.local is read.
 export function catalogUrl(env = process.env, root = REPO_ROOT) {
-  if (env.EXPO_PUBLIC_CATALOG_URL) return env.EXPO_PUBLIC_CATALOG_URL.trim();
-  const file = path.join(root, '.env.local');
-  if (!existsSync(file)) return null;
-  for (const line of readFileSync(file, 'utf8').split('\n')) {
-    const m = line.match(/^\s*(?:export\s+)?EXPO_PUBLIC_CATALOG_URL\s*=\s*(.*)$/);
-    if (m) return m[1].trim().replace(/^["']|["']$/g, '');
-  }
-  return null;
+  const got = {EXPO_PUBLIC_CATALOG_URL: env.EXPO_PUBLIC_CATALOG_URL};
+  const files = root === REPO_ROOT ? undefined : [path.join(root, '.env.local')];
+  loadEnv({env: got, files, names: ['EXPO_PUBLIC_CATALOG_URL']});
+  return got.EXPO_PUBLIC_CATALOG_URL ? got.EXPO_PUBLIC_CATALOG_URL.trim() : null;
 }
 
 // The same shape checks as data/__tests__/catalog-contract.test.ts, so a bad

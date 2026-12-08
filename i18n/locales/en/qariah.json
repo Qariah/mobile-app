@@ -31,8 +31,8 @@
       "permissionOff": "Notifications are off for {{appName}} in your phone settings.",
       "allow": "Allow notifications",
       "readFailed": "We could not read your notification choices. Try again later.",
-      "followAlong": "New follow-along",
-      "followAlongDesc": "When a surah of a qariah gets follow-along"
+      "followAlong": "New follow along",
+      "followAlongDesc": "When a surah of a qariah gets follow along"
     }
   },
   "a11y": {
@@ -54,7 +54,8 @@
     "reciterProfile": {
       "lovedOnly": "Loved only",
       "gridView": "Grid view"
-    }
+    },
+    "memorize": "Memorize with me: a qariah to learn from"
   },
   "listenTop": {
     "eyebrow": "START LISTENING",
@@ -295,7 +296,7 @@
       "kahfFriday": "Friday Al-Kahf reminder",
       "continueListening": "Continue listening",
       "whatsNew": "New features",
-      "followAlong": "New follow-along"
+      "followAlong": "New follow along"
     },
     "softPrompt": {
       "allow": "Allow",
@@ -304,12 +305,16 @@
       "choose": "Choose notifications"
     },
     "followAlong": {
-      "title": "New follow-along",
-      "body": "{{reciterName}} · {{surahName}} now has follow-along."
+      "title": "New follow along",
+      "body": "{{reciterName}} · {{surahName}} now has follow along."
     },
     "followAlongSummary": {
-      "body_one": "{{count}} surah now has follow-along, including {{reciterName}} · {{surahName}}.",
-      "body_other": "{{count}} surahs now have follow-along, including {{reciterName}} · {{surahName}}."
+      "body_one": "{{count}} surah now has follow along, including {{reciterName}} · {{surahName}}.",
+      "body_other": "{{count}} surahs now have follow along, including {{reciterName}} · {{surahName}}."
+    },
+    "appUpdate": {
+      "title": "Update available",
+      "body": "A new version of {{appName}} is ready. Tap to update."
     }
   },
   "storage": {
@@ -368,7 +373,9 @@
       "ipadTitle": "Qariah on iPad",
       "ipadBody": "A layout made for the larger screen: your Collection in a sidebar, Settings in two columns and the player in two panes. Read Tafsir, Reflections and your notes beside the Mushaf page.",
       "fixesTitle": "Fixes on iPhone",
-      "fixesBody": "This update fixes a freeze when a recitation starts, and a crash in the Quran reader."
+      "fixesBody": "This update fixes a freeze when a recitation starts, and a crash in the Quran reader.",
+      "androidTitle": "Faster and steadier on Android",
+      "androidBody": "The start screen no longer waits for the Mushaf data, and the app no longer freezes when you return to it after a long listen. On a phone with less than 3 GB of memory, Lite mode keeps the screens fast."
     }
   },
   "counts": {
@@ -553,7 +560,7 @@
         },
         "5": {
           "title": "Full mushaf with tajweed",
-          "description": "The complete Uthmani mushaf with tajweed coloring, ayah-by-ayah follow-along highlighting, page jumps, bookmarks, and an immersive reading mode."
+          "description": "The complete Uthmani mushaf with tajweed coloring, ayah-by-ayah follow along highlighting, page jumps, bookmarks, and an immersive reading mode."
         },
         "6": {
           "title": "Sign in to restore your favorites",
@@ -576,7 +583,7 @@
         "4": "Browse reciters by country with stylized 2-letter ISO country badges and tap-to-filter",
         "5": "Curated Listen-tab rows: Honored Reciters, Paradise Reciters, Newly Added, Full Recordings, Explore by Surah, Explore by Country, Your Favorites, and more",
         "6": "Redesigned Listen-tab top: stacked Reciter and Surah pills with a tall Shuffle pill",
-        "7": "Mushaf reading with the full Uthmani script, tajweed coloring, ayah-level follow-along, page jumps, bookmarks, and immersive reading mode",
+        "7": "Mushaf reading with the full Uthmani script, tajweed coloring, ayah-level follow along, page jumps, bookmarks, and immersive reading mode",
         "8": "Eight rewayat — Hafs, Warsh, Qalun, Al-Bazzi, Qunbul, Shu'bah, Al-Duri (Abu Amr), Al-Susi — with per-letter and whole-word diff highlighting; calligraphy glyphs (ScheherazadeNew) on every rewayah card",
         "9": "Rewayah-aware player: verse text renders in the currently-playing rewayah; bookmarks remember their rewayah; a toast tells you when it switches",
         "10": "Custom playlists with reorder + delete, plus curated playlists: Surahs of the Prophets (expanded), Stories from the Quran, and more",
@@ -799,6 +806,15 @@
         "6": "Fixed various TypeScript type issues"
       }
     }
+  },
+  "badges": {
+    "memorize": "Memorize with me"
+  },
+  "reciterCard": {
+    "rewayahWithEra": "{{rewayah}} · {{era}}"
+  },
+  "privacy": {
+    "analyticsOffMinor": "Off for users under 18."
   },
   "countries": {
     "DZ": "Algeria",

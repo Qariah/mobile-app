@@ -6,6 +6,7 @@ import {useRouter} from 'expo-router';
 import {Feather} from '@expo/vector-icons';
 import Color from 'color';
 import {useTranslation} from 'react-i18next';
+import {useIsMinor} from '@/services/ageSignals/minor'; // @ai RFC-027
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {useTheme} from '@/hooks/useTheme';
 import {USE_GLASS} from '@/hooks/useGlassProps';
@@ -169,9 +170,13 @@ export function TabletSettingsList({
   const inSplit = selectedRoute !== undefined;
   const text = theme.colors.text;
   const secondary = theme.colors.textSecondary;
-  const analyticsNote = t('settings:index.analytics.description', {
-    appName: branding.appName,
-  });
+  const minor = useIsMinor(); // @ai RFC-027 (#1068): analytics off for a minor
+  const {t: tQariah} = useTranslation('qariah'); // @ai
+  const analyticsNote = minor
+    ? tQariah('privacy.analyticsOffMinor')
+    : t('settings:index.analytics.description', {
+        appName: branding.appName,
+      });
 
   const iconFor = (item: {icon: string; iconType: string}) => {
     const Custom = item.iconType === 'custom' ? customIconMap[item.icon] : null;
@@ -252,7 +257,8 @@ export function TabletSettingsList({
           icon={<Feather name="bar-chart-2" size={16} color={text} />}
           accessory={
             <NativeSwitch
-              value={analyticsEnabled}
+              value={analyticsEnabled && !minor}
+              disabled={minor}
               onValueChange={setAnalyticsEnabled}
               accessibilityLabel={t('settings:index.analytics.title')}
             />

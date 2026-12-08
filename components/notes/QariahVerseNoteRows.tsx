@@ -12,6 +12,7 @@ import {moderateScale} from '@/utils/scale';
 import {Feather} from '@expo/vector-icons';
 import {useTranslation} from 'react-i18next';
 import type {QariahVerseNotes} from './useQariahVerseNotes';
+import {useIsMinor} from '@/services/ageSignals/minor'; // @ai RFC-027
 
 /** The row styles of the verse actions sheet's STUDY card. */
 export interface QariahVerseNoteRowStyles {
@@ -44,6 +45,8 @@ export function QariahVerseNoteRows({
   iconColor,
 }: QariahVerseNoteRowsProps) {
   const {t} = useTranslation('qariah');
+  // @ai RFC-027 (#1068, answer 2a): no new QuranReflect post for a minor.
+  const minor = useIsMinor();
 
   const row = (
     label: string,
@@ -71,13 +74,15 @@ export function QariahVerseNoteRows({
             notes.onRemovePersonalNote,
           )
         : null}
-      {row(
-        notes.hasReflection
-          ? t('verseActions.editReflection')
-          : t('verseActions.publishReflection'),
-        'users',
-        notes.onReflection,
-      )}
+      {notes.hasReflection || !minor
+        ? row(
+            notes.hasReflection
+              ? t('verseActions.editReflection')
+              : t('verseActions.publishReflection'),
+            'users',
+            notes.onReflection,
+          )
+        : null}
       {notes.hasReflection
         ? row(
             t('verseActions.removeReflection'),

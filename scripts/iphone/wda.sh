@@ -16,7 +16,7 @@
 #   QARIAH_IPHONE_DRIVER_HOME    the cache; default: ~/Library/Caches/qariah-iphone-driver
 #   QARIAH_WDA_VERSION           the npm version of appium-webdriveragent; default below
 #   QARIAH_WDA_BUNDLE_ID         the runner bundle id; default com.qariah.WebDriverAgentRunner
-#   APPLE_TEAM_ID                the signing team; default: APPLE_TEAM_ID in .env.local
+#   APPLE_TEAM_ID                the signing team; else from .env.local (scripts/lib/env.sh)
 #
 # Signing uses Xcode automatic signing with the Apple account in Xcode → Settings → Accounts.
 # The App Store Connect API key cannot register the runner's App ID, so the build does not
@@ -26,8 +26,10 @@ set -euo pipefail
 
 ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 CACHE="${QARIAH_IPHONE_DRIVER_HOME:-$HOME/Library/Caches/qariah-iphone-driver}"
-# 16.14.0 was published 2026-10-04. Raise it only after a probe on the test iPhone.
-WDA_VERSION="${QARIAH_WDA_VERSION:-16.14.0}"
+# 16.18.5 was published 2026-11-10. Raise it only after a probe on the test iPhone. @ai
+# 16.16.3 and later lock iOS 27 with a 0.2 s Power press. The 0.5 s press of 16.14.0 starts
+# Siri on iOS 27.2.1, and the screen does not lock (#1327).
+WDA_VERSION="${QARIAH_WDA_VERSION:-16.18.5}"
 BUNDLE_ID="${QARIAH_WDA_BUNDLE_ID:-com.qariah.WebDriverAgentRunner}"
 SRC="$CACHE/wda-$WDA_VERSION"
 PROJECT="$SRC/package/WebDriverAgent.xcodeproj"
@@ -49,12 +51,12 @@ udid() {
 }
 
 team_id() {
-  if [ -n "${APPLE_TEAM_ID:-}" ]; then
-    printf '%s' "$APPLE_TEAM_ID"
-    return
-  fi
-  [ -f "$ROOT/.env.local" ] || { log "no APPLE_TEAM_ID and no $ROOT/.env.local"; exit 1; }
-  grep '^APPLE_TEAM_ID=' "$ROOT/.env.local" | head -1 | cut -d= -f2- | tr -d '"'"'"
+  # The one loader: the environment, then .env.local of this checkout, then of
+  # the main checkout (scripts/lib/env.sh).
+  # shellcheck source=../lib/env.sh
+  . "$ROOT/scripts/lib/env.sh"
+  qariah_require_env APPLE_TEAM_ID || exit 1
+  printf '%s' "$APPLE_TEAM_ID"
 }
 
 fetch_source() {
@@ -105,9 +107,17 @@ status() {
 }
 
 start() {
-  if status >/dev/null 2>&1; then
-    status
-    return
+  local running
+  if running="$(status 2>/dev/null)"; then
+    case "$running" in
+      *"\"wda\":\"$WDA_VERSION\""*)
+        printf '%s\n' "$running"
+        return
+        ;;
+    esac
+    # @ai A runner of another version keeps its old behaviour (#1327). Replace it.
+    log "the phone runs another WebDriverAgent ($running); start $WDA_VERSION"
+    stop
   fi
   build
   local u run
@@ -120,10 +130,10 @@ start() {
   node --input-type=module -e "
     import { Wda } from '$ROOT/scripts/iphone/lib/wda.mjs';
     const w = new Wda({ udid: process.argv[1] });
-    w.waitReady(Number(process.argv[2]))
+    w.waitReady(Number(process.argv[2]), { version: process.argv[3] })
       .then(s => console.log(JSON.stringify({ url: w.url(), wda: s.build?.version, ios: s.os?.version, ready: s.ready })))
       .catch(e => { console.error('WebDriverAgent did not answer: ' + e.message); process.exit(1); });
-  " "$u" 180000 || {
+  " "$u" 180000 "$WDA_VERSION" || {
     log "the last lines of $RUN_LOG:"
     tail -15 "$RUN_LOG" >&2
     log "an unlocked phone and Developer Mode are necessary; a first run can ask to trust the developer on the phone"

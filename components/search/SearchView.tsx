@@ -24,6 +24,7 @@ import {
 import {Feather} from '@expo/vector-icons';
 import {ReciterItem} from '@/components/ReciterItem';
 import {SurahItem} from '@/components/SurahItem';
+import {ReciteToSearchRow} from '@/components/search/ReciteToSearchRow';
 import {useTheme} from '@/hooks/useTheme';
 import {moderateScale} from '@/utils/scale';
 import {LoadingIndicator} from '@/components/LoadingIndicator';
@@ -257,6 +258,14 @@ export function SearchView({
   useEffect(() => {
     performSearch();
   }, [performSearch]);
+
+  // @ai-start
+  // Qariah: the results are for an older query while the debounce runs (or
+  // before the index loads). "No results" then would be false: on Android a
+  // reader saw it after "Ma", although "Ma" matches five surahs.
+  const resultsPending =
+    !catalogSearch || query.trim() !== debouncedQuery.trim();
+  // @ai-end
 
   // Fire search_performed once on the final settled query, when the live results match it.
   useEffect(() => {
@@ -513,6 +522,7 @@ export function SearchView({
               {paddingBottom: Math.max(keyboardHeight, bottomInset)},
             ]}
             keyboardShouldPersistTaps="handled">
+            {!Platform.isTV && <ReciteToSearchRow />}
             {recentSearches.length > 0 ? (
               <View>
                 <View style={styles.sectionHeader}>
@@ -619,7 +629,7 @@ export function SearchView({
                 <View style={styles.loadingContainer}>
                   <LoadingIndicator size={24} />
                 </View>
-              ) : searchResults.length === 0 ? (
+              ) : searchResults.length === 0 && !resultsPending ? ( // @ai
                 <View style={styles.emptyState}>
                   <Feather
                     name="search"

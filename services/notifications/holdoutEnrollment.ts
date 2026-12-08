@@ -25,12 +25,15 @@
 // Only the two variant values decide. Any other flag value (`false`, a
 // missing flag, no response yet) leaves the arm unknown, so the next flag
 // response can decide, until the 7-day timeout. To end the experiment, roll
-// `notify` out to 100%; with the flag off, a new user waits 7 days in the
-// holdout.
+// `notify` out to 100% and set its payload to `{"ended": true}`; with the
+// flag off, a new user waits 7 days in the holdout.
 //
 // The arm is written once (MMKV id `qariah-notifications`, keys `holdout_arm`
 // and `holdout_enrollment`) and never changes after: a later consent change
-// does not roll it again. The super property `notif_holdout` (`holdout`,
+// does not roll it again. The one exception is the release (TECH_DEBT #416,
+// issue #1127): with consent ON, a written `holdout` arm becomes `notify`
+// (enrollment `released`) when the flag gives `notify` with the payload
+// `{"ended": true}`. The owner sets that payload to end the experiment. The super property `notif_holdout` (`holdout`,
 // `notify` or `unenrolled`) marks each later event with it.
 import {useAnalyticsConsentStore} from '@/store/analyticsConsentStore';
 import {notificationsStorage} from './catalogDiff';
@@ -42,7 +45,7 @@ import {
 import type {KeyValueStorage} from './types';
 
 export const NOTIFICATIONS_HOLDOUT_FLAG = 'local_notifications_holdout';
-/** MMKV (`qariah-notifications`): `'flag'`, `'unenrolled'` or `'unenrolled_timeout'`. */
+/** MMKV (`qariah-notifications`): `'flag'`, `'unenrolled'`, `'unenrolled_timeout'` or `'released'`. */
 export const NOTIFICATIONS_HOLDOUT_ENROLLMENT_KEY = 'holdout_enrollment';
 /** MMKV: the time (epoch milliseconds) of the first attempt to decide the arm. */
 export const NOTIFICATIONS_HOLDOUT_FIRST_ATTEMPT_KEY =
@@ -54,9 +57,15 @@ export const NOTIF_HOLDOUT_SUPER_PROPERTY = 'notif_holdout';
 /**
  * `flag`: the PostHog flag gave the arm. `unenrolled`: not in the experiment
  * (consent off, or no analytics). `unenrolled_timeout`: no variant came in 7
- * days.
+ * days. `released`: the arm was `holdout`, and the end of the experiment
+ * changed it to `notify` (see the file header).
  */
-export type HoldoutEnrollment = 'flag' | 'unenrolled' | 'unenrolled_timeout';
+// @ai
+export type HoldoutEnrollment =
+  | 'flag'
+  | 'unenrolled'
+  | 'unenrolled_timeout'
+  | 'released';
 
 /** The value of the `notif_holdout` super property. */
 export type NotifHoldoutValue = 'holdout' | 'notify' | 'unenrolled';
@@ -115,7 +124,36 @@ export function notifHoldoutValue(
   assignment: HoldoutAssignment,
 ): NotifHoldoutValue {
   if (assignment.arm === 'holdout') return 'holdout';
-  return assignment.enrollment === 'flag' ? 'notify' : 'unenrolled';
+  // @ai: a released user counts as `notify` from the release on.
+  return assignment.enrollment === 'flag' ||
+    assignment.enrollment === 'released'
+    ? 'notify'
+    : 'unenrolled';
+}
+
+/**
+ * `true` when the flag ends the experiment: the variant `notify` with the
+ * payload `{"ended": true}` (an object, or the same object as JSON text).
+ */
+// @ai
+export function isHoldoutReleased(
+  flagValue: unknown,
+  payload: unknown,
+): boolean {
+  if (flagValue !== 'notify') return false;
+  let value = payload;
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return false;
+    }
+  }
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    (value as {ended?: unknown}).ended === true
+  );
 }
 
 /** The written arm, or `null` when there is none (or MMKV cannot read it). */
@@ -136,7 +174,9 @@ export function readHoldoutAssignment(
     arm,
     enrollment:
       arm === 'notify' &&
-      (enrollment === 'unenrolled' || enrollment === 'unenrolled_timeout')
+      (enrollment === 'unenrolled' ||
+        enrollment === 'unenrolled_timeout' ||
+        enrollment === 'released') // @ai
         ? enrollment
         : 'flag',
   };
@@ -188,6 +228,8 @@ export function writeHoldoutAssignment(
 /** The part of the PostHog client that the enrollment uses. */
 export interface HoldoutFlagClient {
   getFeatureFlag(key: string): unknown;
+  /** The payload of the flag's current variant (posthog-react-native). */
+  getFeatureFlagPayload?(key: string): unknown; // @ai
   /** Calls `callback` after each flag response; returns the unsubscribe. */
   onFeatureFlags(callback: (flags: unknown) => void): () => void;
   register(properties: Record<string, string>): unknown;
@@ -253,8 +295,9 @@ export interface HoldoutEnrollmentDeps {
 }
 
 /**
- * Starts the enrollment (see the file header). A written arm only sets the
- * super property. Else it decides at once and after each consent change and
+ * Starts the enrollment (see the file header). A written `notify` arm only
+ * sets the super property. A written `holdout` arm sets it, then listens for
+ * the release until it comes or the stop function runs. Else it decides at once and after each consent change and
  * flag response, until the arm is written. Returns the stop function. Never
  * throws.
  */
@@ -287,7 +330,7 @@ export function startHoldoutEnrollment(
   };
 
   const stored = readHoldoutAssignment(storage);
-  if (stored) {
+  if (stored && stored.arm !== 'holdout') {
     announce(stored, false);
     return () => undefined;
   }
@@ -304,6 +347,63 @@ export function startHoldoutEnrollment(
       }
     });
   };
+  const subscribe = (listener: () => void): void => {
+    try {
+      unsubscribers.push(consent.subscribe(listener));
+      if (deps.client && analyticsAvailable) {
+        unsubscribers.push(deps.client.onFeatureFlags(() => listener()));
+      }
+    } catch {
+      // Without the subscriptions, the first call is the only one.
+    }
+  };
+
+  // @ai (TECH_DEBT #416, issue #1127): a written holdout waits for the
+  // release. It changes the arm at most once, then stops.
+  if (stored) {
+    announce(stored, false);
+    const checkRelease = (): void => {
+      if (done) return;
+      try {
+        // Read the flag only with consent: a read sends the exposure event.
+        if (consent.read() !== 'granted' || !analyticsAvailable) return;
+        const client = deps.client;
+        if (!client) return;
+        let flagValue: unknown;
+        let payload: unknown;
+        try {
+          flagValue = client.getFeatureFlag(NOTIFICATIONS_HOLDOUT_FLAG);
+          payload =
+            flagValue === 'notify'
+              ? client.getFeatureFlagPayload?.(NOTIFICATIONS_HOLDOUT_FLAG)
+              : undefined;
+        } catch {
+          return;
+        }
+        if (!isHoldoutReleased(flagValue, payload)) return;
+        // Another root of this process can have released it meanwhile.
+        const existing = readHoldoutAssignment(storage);
+        if (existing && existing.arm !== 'holdout') {
+          stop();
+          return;
+        }
+        const released: HoldoutAssignment = {
+          arm: 'notify',
+          enrollment: 'released',
+        };
+        // Not stored: the user stays in the holdout; try again on the next
+        // event.
+        if (!writeHoldoutAssignment(released, storage)) return;
+        stop();
+        announce(released, true);
+      } catch {
+        // Try again on the next event.
+      }
+    };
+    subscribe(checkRelease);
+    checkRelease();
+    return stop;
+  }
 
   const now = deps.now ?? Date.now;
 
@@ -352,14 +452,7 @@ export function startHoldoutEnrollment(
     }
   };
 
-  try {
-    unsubscribers.push(consent.subscribe(evaluate));
-    if (deps.client && analyticsAvailable) {
-      unsubscribers.push(deps.client.onFeatureFlags(() => evaluate()));
-    }
-  } catch {
-    // Without the subscriptions, the evaluation below is the only one.
-  }
+  subscribe(evaluate);
   evaluate();
   return stop;
 }

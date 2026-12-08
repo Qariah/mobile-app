@@ -116,7 +116,10 @@ const hafsRefs = new Map<string, VerseUnitRef>();
  * for any stored rows; the all-DB test proves these answers equal to the
  * units built from the Hafs words DB, except that a stored row marks only
  * the Hafs verse its key names (unitKeysForStoredVerse: never one of
- * another rewayah's word anchors 'S:A:W').
+ * another rewayah's word anchors 'S:A:W'). @ai Qariah (#1138, TECH_DEBT
+ * #414): the page layers still tint the Hafs verse that holds such an
+ * anchor for a BOOKMARK row (unitKeyForAnchor, see unitKeyedVerseLayers),
+ * and the Hafs verse sheet shows and removes that row.
  */
 export const HAFS_SHOWN_UNITS: ShownVerseUnits = {
   rewayah: 'hafs',
@@ -151,9 +154,13 @@ export const HAFS_SHOWN_UNITS: ShownVerseUnits = {
     // list rows and the pipeline before verse units all read rows by that
     // exact key. A word anchor 'S:A:W' (another rewayah's verse holding
     // part of Hafs verse S:A: Warsh 1:6 is stored as '1:7:1', Warsh 1:7 as
-    // '1:7:5') names no Hafs verse, so the Hafs page does not paint it: a
-    // tint there would be a mark the Hafs sheet can neither show nor remove.
-    // Such a row is shown in its own rewayah (and the rewayat that map it).
+    // '1:7:5') names no Hafs verse, so this returns none for it. @ai Qariah
+    // (#1138, TECH_DEBT #414): the Hafs page still tints the Hafs verse that
+    // holds a BOOKMARK row of another rewayah at such an anchor
+    // (unitKeyedVerseLayers, through unitKeyForAnchor), and the Hafs sheet
+    // shows and removes that row (selectionAnnotations); a highlight row
+    // there is not painted in Hafs. Such a row also shows in its own
+    // rewayah (and the rewayat that map it).
     return hafsVerseRef(row.verseKey) ? [row.verseKey] : [];
   },
   unitKeyForAnchor(anchorKey) {

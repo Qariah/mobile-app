@@ -50,7 +50,13 @@
 #               For a physical lab phone whose model real users also own
 #               (the Samsung A10s, SM-A107F), so lab runs never count as
 #               users (TECH_DEBT #222). The archive gets a "-lab" suffix.
+#               A store candidate keeps its telemetry: lab-exclusion.mjs
+#               drops SM-A107F by name for those runs (#854).
 #               Not with --bundle or --upload: a store build keeps telemetry.
+#               EXPO_PUBLIC_QARIAH_LAB_UX_PREVIEW=1 in the environment adds the
+#               UX preview (config/qariahLabUxPreview.ts), and
+#               EXPO_PUBLIC_QARIAH_LAB_LANGUAGE=ar fixes the app language (#1479).
+#               Every build without --lab sets both variables empty.
 #
 # Output:
 #   APK → android/app/build/outputs/apk/release/app-release.apk
@@ -205,21 +211,14 @@ else
     exit 1
 fi
 
-# Source .env.local so signingConfigs.release can read the keystore
-# passwords via System.getenv(...). The `set -a` block exports every
-# variable defined in the file for the duration of this process.
-ENV_LOCAL="$REPO_ROOT/.env.local"
-if [ -f "$ENV_LOCAL" ]; then
-    set -a
-    # shellcheck disable=SC1090
-    source "$ENV_LOCAL"
-    set +a
-    echo -e "  Env:       ${GREEN}sourced .env.local${NC}"
-else
-    echo -e "${RED}❌ Missing $ENV_LOCAL — required for release keystore passwords.${NC}"
-    echo -e "${RED}   Copy it from a sibling worktree or restore from your secrets store.${NC}"
-    exit 1
-fi
+# Load the settings so signingConfigs.release can read the keystore passwords
+# via System.getenv(...). The one loader exports each name: a value in the
+# environment wins, else .env.local of this checkout, else of the main
+# checkout (scripts/lib/env.sh).
+# shellcheck source=lib/env.sh
+. "$REPO_ROOT/scripts/lib/env.sh"
+qariah_load_env
+echo -e "  Env:       ${GREEN}the environment + ${QARIAH_ENV_READ:-no .env.local}${NC}"
 
 # Pre-flight: the release keystore must be reachable. QARIAH_UPLOAD_STORE_FILE
 # is a project property in ~/.gradle/gradle.properties; if it's unset or the
@@ -238,8 +237,9 @@ if [ ! -f "$STORE_FILE" ]; then
 fi
 echo -e "  Keystore:  ${GREEN}$STORE_FILE${NC}"
 
-if [ -z "$QARIAH_UPLOAD_STORE_PASSWORD" ] || [ -z "$QARIAH_UPLOAD_KEY_PASSWORD" ]; then
-    echo -e "${RED}❌ QARIAH_UPLOAD_STORE_PASSWORD / _KEY_PASSWORD not found in .env.local.${NC}"
+if [ -z "${QARIAH_UPLOAD_STORE_PASSWORD:-}" ] || [ -z "${QARIAH_UPLOAD_KEY_PASSWORD:-}" ]; then
+    echo -e "${RED}❌ QARIAH_UPLOAD_STORE_PASSWORD / _KEY_PASSWORD not found in the environment or .env.local.${NC}"
+    echo -e "${RED}   Restore .env.local from 1Password: node scripts/env-drift.mjs --restore=$REPO_ROOT/.env.local${NC}"
     exit 1
 fi
 
@@ -276,6 +276,21 @@ if [ "$LAB" = true ]; then
     # Without the extra, the build behaves as production.
     export ORG_GRADLE_PROJECT_qariahLab=true
     echo -e "  Telemetry: ${YELLOW}OFF (--lab)${NC} — no Sentry, no PostHog, no source-map upload; splash A/B extra on"
+    if [ "${EXPO_PUBLIC_QARIAH_LAB_UX_PREVIEW:-}" = "1" ]; then
+        echo -e "  UX preview: ${YELLOW}ON${NC} — update card (EXPO_PUBLIC_APP_UPDATE_TEST_BUILD=${EXPO_PUBLIC_APP_UPDATE_TEST_BUILD:-<unset>}), update pages, Follow Along row from 1 qariah"
+        # @ai Qariah (#1479): the lab language switch (config/qariahLabUxPreview.ts).
+        echo -e "  Lab language: ${YELLOW}${EXPO_PUBLIC_QARIAH_LAB_LANGUAGE:-<unset: the device language>}${NC}"
+    fi
+else
+    # @ai Qariah (#1239): the lab UX preview switch is for a --lab APK only.
+    # Set it empty (not unset: Expo would load it again from .env.local), so
+    # a stray value in the shell or in .env.local never reaches a store build.
+    if [ -n "${EXPO_PUBLIC_QARIAH_LAB_UX_PREVIEW:-}" ]; then
+        echo -e "${YELLOW}⚠️  EXPO_PUBLIC_QARIAH_LAB_UX_PREVIEW is set, but this is not a --lab build. The build ignores it.${NC}"
+    fi
+    export EXPO_PUBLIC_QARIAH_LAB_UX_PREVIEW=
+    # @ai Qariah (#1479): the lab language switch is for a --lab APK only too.
+    export EXPO_PUBLIC_QARIAH_LAB_LANGUAGE=
 fi
 
 # Assert version sync (app.config.js source-of-truth vs Info.plist +
@@ -429,6 +444,17 @@ if mkdir -p "$RELEASES_DIR" 2>/dev/null; then
         echo -e "${GREEN}🗄  Durable archive: $ARCHIVED_APK${NC}"
     else
         echo -e "${YELLOW}⚠ Could not archive APK to $RELEASES_DIR (non-fatal).${NC}"
+    fi
+    # Keep the AAB too, with the same name (owner, 2026-12-08, D4 A: the Promoter uploads
+    # the exact AAB that the Release Auditor built at Gate 2, and checks its sha256). An APFS
+    # clone (cp -c) uses no new space.
+    if [ "$BUNDLE" = true ] && [ -f "${AAB_PATH:-}" ]; then
+        ARCHIVED_AAB="${ARCHIVED_APK%.apk}.aab"
+        if cp -c "$AAB_PATH" "$ARCHIVED_AAB" 2>/dev/null || cp "$AAB_PATH" "$ARCHIVED_AAB" 2>/dev/null; then
+            echo -e "${GREEN}🗄  Durable archive: $ARCHIVED_AAB${NC}"
+        else
+            echo -e "${YELLOW}⚠ Could not archive AAB to $RELEASES_DIR (non-fatal).${NC}"
+        fi
     fi
 else
     echo -e "${YELLOW}⚠ Could not create $RELEASES_DIR (non-fatal).${NC}"

@@ -188,6 +188,7 @@ describe('the script finds its key settings itself (#865)', () => {
     for (const f of [
       'scripts/testflight-public-beta.mjs',
       'scripts/lib/asc-client.mjs',
+      'scripts/lib/env.mjs',
       'scripts/lib/app-ids.mjs',
       'config/branding.js',
     ]) {

@@ -199,21 +199,25 @@ if ! node "$SCRIPT_DIR/check-widget-fonts.mjs" "$AAB_PATH"; then
 fi
 
 # The guard above checked TRACK, RELEASE_STATUS and USER_FRACTION. Make them
-# read-only, so a key with the same name in .env.local stops the script
-# instead of a silent override.
+# read-only, so a key with the same name in .env.local can never change them.
+# (The loader below keeps a value that is already set, so it skips them.)
 readonly TRACK RELEASE_STATUS USER_FRACTION
 
 # ── Load env + service account ───────────────────────────────────────────────
 
-ENV_LOCAL="$REPO_ROOT/.env.local"
-if [ -f "$ENV_LOCAL" ]; then
-    set -a
-    # shellcheck disable=SC1090
-    source "$ENV_LOCAL"
-    set +a
-fi
+# The one loader: a value in the environment wins, else .env.local of this
+# checkout, else of the main checkout (scripts/lib/env.sh).
+# shellcheck source=lib/env.sh
+. "$REPO_ROOT/scripts/lib/env.sh"
+qariah_load_env
 
 SA_JSON="${GOOGLE_PLAY_SERVICE_ACCOUNT_JSON:-$HOME/.android/play-service-account.json}"
+# A leading `~` means $HOME, as in scripts/lib/google-play-auth.mjs. A value from
+# the environment (1Password `op run`) keeps its `~`: the shell expands only the
+# tilde that it reads in a file.
+case "$SA_JSON" in
+    "~" | "~/"*) SA_JSON="$HOME${SA_JSON#\~}" ;;
+esac
 if [ ! -f "$SA_JSON" ]; then
     cat <<MSG
 ${RED}❌ Service-account JSON not found: $SA_JSON${NC}
@@ -224,7 +228,7 @@ ${YELLOW}Provisioning (one-time):${NC}
      - Grant role "Service Account User" to your user.
      - Create + download a JSON key. Save to:
          ~/.android/play-service-account.json
-       (or set GOOGLE_PLAY_SERVICE_ACCOUNT_JSON in .env.local)
+       (or set GOOGLE_PLAY_SERVICE_ACCOUNT_JSON in the environment or .env.local)
   2. Play Console (play.google.com/console) → Setup → API access → Link your
      GCP project → find the new service account in the list → Grant access.
   3. Permissions tab → check "Release manager" role (or at minimum: View app

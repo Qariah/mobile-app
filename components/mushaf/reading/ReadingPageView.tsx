@@ -54,10 +54,13 @@ import {
 import {useRewayahVerseUnits} from '@/hooks/useRewayahVerseUnits';
 import {shownVerseUnitsOf} from '@/services/mushaf/MushafVerseMapService';
 import {isVerseUnitRow} from '@/components/player/v2/PlayerContent/QuranView/verseUnitRows';
+import {useFirstContent} from '@/hooks/useFirstContent';
 import {playbackBandUnitKeys} from '../skia/verseHighlightLayers';
 import {usePlaybackBand} from '../skia/playbackBand';
 import {readingPageUnitItems, themeHafsKeyOfRow} from './mushafVerseUnitRows';
 import {VerseUnitsPending} from './VerseUnitsPending';
+import {useRecitedVerseKey} from '@/store/recitationTrackingStore';
+import {pagerTreeIsRTL, sideInsetsFor} from '../readerSideInsets'; // @ai Qariah (TECH_DEBT #386)
 
 const NO_KEYS: readonly string[] = Object.freeze([]);
 // @ai-end
@@ -98,6 +101,7 @@ interface ReadingPageViewProps {
    * its row is laid out (a bookmark opened from Collection).
    */
   startVerseKey?: string;
+  onFirstContent?: () => void;
   // @ai-end
 }
 
@@ -117,6 +121,7 @@ const ReadingPageView: React.FC<ReadingPageViewProps> = ({
   metrics, // @ai TECH_DEBT #265
   pageSize,
   startVerseKey, // TECH_DEBT #411
+  onFirstContent,
 }) => {
   const {theme} = useTheme();
   const insets = useSafeAreaInsets();
@@ -170,10 +175,10 @@ const ReadingPageView: React.FC<ReadingPageViewProps> = ({
   const mushafRewayah = useMushafSettingsStore(s => s.rewayah);
   const dkFontFamily = getDkFontFamily(mushafRenderer, mushafRewayah);
   // @ai-end
+  // Mushaf 1440 keeps its Hafs text on the QPC path; another rewayah's
+  // text is drawn from its DigitalKhatt words (as on the mushaf pages). @ai
   const isDK =
-    (mushafRenderer === 'dk_v1' ||
-      mushafRenderer === 'dk_v2' ||
-      mushafRenderer === 'dk_indopak') &&
+    (mushafRenderer !== 'qcf_v2' || mushafRewayah !== 'hafs') &&
     mushafPreloadService.initialized &&
     digitalKhattDataService.initialized;
   const subscribedFontMgr = useMushafFontMgr();
@@ -183,10 +188,18 @@ const ReadingPageView: React.FC<ReadingPageViewProps> = ({
 
   // Active ayah highlighting. currentVerseKey (the first Hafs verse being
   // recited) drives the auto-scroll; every recited Hafs verse is highlighted.
-  const currentVerseKey = useMushafPlayerStore(s => s.currentVerseKey);
-  const playbackVerseKeys = usePlaybackVerseKeys(); // @ai
+  // While the reader's own recitation is followed (Hafs only), that ayah
+  // takes the player's place.
+  const recitedVerseKey = useRecitedVerseKey();
+  const playerVerseKey = useMushafPlayerStore(s => s.currentVerseKey);
+  const currentVerseKey = recitedVerseKey ?? playerVerseKey;
+  const playerVerseKeys = usePlaybackVerseKeys(); // @ai
+  const playbackVerseKeys = useMemo(
+    () => (recitedVerseKey ? [recitedVerseKey] : playerVerseKeys),
+    [recitedVerseKey, playerVerseKeys],
+  );
   const playbackState = useMushafPlayerStore(s => s.playbackState);
-  const isPlaying = playbackState === 'playing';
+  const isPlaying = playbackState === 'playing' || recitedVerseKey !== null;
   // @ai — the surah whose basmala is being recited (the intro before its
   // first verse): its header's basmala is lit as a recited verse is.
   const basmalaSurah = usePlaybackBasmalaSurah();
@@ -225,6 +238,18 @@ const ReadingPageView: React.FC<ReadingPageViewProps> = ({
     [pageNumber, unitsRewayah, pageUnits],
   );
 
+  // @ai-start
+  // The page's rows, or the message of a rewayah whose verse units failed. A
+  // spinner is no content: the restore deadline covers a long wait.
+  useFirstContent(
+    !unitsRewayah ||
+      pageUnits !== null ||
+      verseUnitsStatus === 'error' ||
+      verseUnitsStatus === 'unavailable',
+    onFirstContent,
+  );
+  // @ai-end
+
   const {isRightPage} = useMemo(
     () => getPageEdgeLayout(pageNumber),
     [pageNumber],
@@ -250,6 +275,12 @@ const ReadingPageView: React.FC<ReadingPageViewProps> = ({
       : 0;
   const safeWidth = pageWidth - cutoutLeft - cutoutRight;
   // @ai-end
+  // @ai TECH_DEBT #386: the page lays out in the pager's direction (verse rows
+  // keep RTL order), so the physical cutouts go to the style keys swapped in RTL.
+  const cutoutStyle = sideInsetsFor(
+    {left: cutoutLeft, right: cutoutRight},
+    pagerTreeIsRTL(),
+  );
 
   // Content area horizontal padding for the ScrollView
   const bookContentPadding = moderateScale(12);
@@ -507,14 +538,14 @@ const ReadingPageView: React.FC<ReadingPageViewProps> = ({
                   }
                 : isRightPage
                   ? {
-                      left: cutoutLeft,
-                      right: EDGE_HORIZONTAL_INSET + cutoutRight,
+                      left: cutoutStyle.left, // @ai #386
+                      right: EDGE_HORIZONTAL_INSET + cutoutStyle.right, // @ai #386
                       borderTopRightRadius: EDGE_BORDER_RADIUS,
                       borderBottomRightRadius: EDGE_BORDER_RADIUS,
                     }
                   : {
-                      left: EDGE_HORIZONTAL_INSET + cutoutLeft,
-                      right: cutoutRight,
+                      left: EDGE_HORIZONTAL_INSET + cutoutStyle.left, // @ai #386
+                      right: cutoutStyle.right, // @ai #386
                       borderTopLeftRadius: EDGE_BORDER_RADIUS,
                       borderBottomLeftRadius: EDGE_BORDER_RADIUS,
                     },
@@ -537,7 +568,7 @@ const ReadingPageView: React.FC<ReadingPageViewProps> = ({
             pointerEvents="none"
             style={[
               StyleSheet.absoluteFill,
-              {left: cutoutLeft, right: cutoutRight},
+              {left: cutoutStyle.left, right: cutoutStyle.right}, // @ai #386
             ]}>
             <PageEdgeDecoration
               isRightPage={isRightPage}
@@ -557,8 +588,8 @@ const ReadingPageView: React.FC<ReadingPageViewProps> = ({
             // @ai TECH_DEBT #265 — keep the text out of the landscape cutouts.
             ...(cutoutLeft || cutoutRight
               ? {
-                  paddingLeft: contentHorizontalPadding + cutoutLeft,
-                  paddingRight: contentHorizontalPadding + cutoutRight,
+                  paddingLeft: contentHorizontalPadding + cutoutStyle.left, // @ai #386
+                  paddingRight: contentHorizontalPadding + cutoutStyle.right, // @ai #386
                 }
               : {paddingHorizontal: contentHorizontalPadding}),
           }}

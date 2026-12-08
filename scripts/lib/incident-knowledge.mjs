@@ -39,6 +39,9 @@ export const MARKERS = [
   {source: 'appstore-review', prefix: 'appstore-review-id:'},
   {source: 'play-review', prefix: 'play-review-id:'},
   {source: 'testflight', prefix: 'testflight-feedback-id:'},
+  // scripts/support-mail-triage.mjs: one issue per Gmail thread. A user mail
+  // never goes quiet, so triage-lifecycle never closes it (QUIET_ELIGIBLE).
+  {source: 'support-mail', prefix: 'support-mail-thread:'},
 ];
 
 // Auto-filed-issue marker — any issue carrying one of the above markers was

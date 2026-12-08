@@ -5,6 +5,7 @@ import type {SurahCoverage} from '@/utils/followAlongCoverage';
 import {
   FOLLOW_ALONG_MIN_QARIAHS,
   FOLLOW_ALONG_ROW_LIMIT,
+  followAlongMinQariahs,
   followAlongRecitationKey,
   seededShuffle,
   selectFollowAlongRecitations,
@@ -233,6 +234,41 @@ describe('selectFollowAlongRecitations', () => {
         c => c.reciter.id,
       ),
     ).toEqual(['ok-1', 'ok-2', 'ok-3']);
+  });
+});
+
+// @ai Qariah (#1278): the lab UX preview build shows the row from 1 qariah.
+describe('the lab UX preview build', () => {
+  const ENV = 'EXPO_PUBLIC_QARIAH_LAB_UX_PREVIEW';
+  const saved = process.env[ENV];
+  afterEach(() => {
+    if (saved === undefined) delete process.env[ENV];
+    else process.env[ENV] = saved;
+  });
+  const two = coverage({'rw-wardatun': [36, 70], 'rw-anwar': [50]});
+
+  it('keeps the minimum of 3 qariahs when the switch is off', () => {
+    delete process.env[ENV];
+    expect(followAlongMinQariahs()).toBe(FOLLOW_ALONG_MIN_QARIAHS);
+    expect(followAlongMinQariahs(false)).toBe(3);
+    expect(selectFollowAlongRecitations(two, {reciters: CATALOG})).toEqual([]);
+  });
+
+  it('shows the cards of 2 qariahs with EXPO_PUBLIC_QARIAH_LAB_UX_PREVIEW=1', () => {
+    process.env[ENV] = '1';
+    expect(followAlongMinQariahs()).toBe(1);
+    expect(
+      selectFollowAlongRecitations(two, {reciters: CATALOG}).map(
+        c => c.reciter.id,
+      ),
+    ).toEqual(['wardatun', 'anwar']);
+  });
+
+  it('keeps an explicit minQariahs', () => {
+    process.env[ENV] = '1';
+    expect(
+      selectFollowAlongRecitations(two, {reciters: CATALOG, minQariahs: 3}),
+    ).toEqual([]);
   });
 });
 

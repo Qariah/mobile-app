@@ -11,6 +11,9 @@ let mockAuthStatus: 'authenticated' | 'unauthenticated' | 'loading' =
 jest.mock('@/services/auth/AuthContext', () => ({
   useAuthStatus: () => mockAuthStatus,
 }));
+// @ai RFC-027 (#1068): the age band; false = an adult or an unknown age.
+let mockMinor = false;
+jest.mock('@/services/ageSignals/minor', () => ({useIsMinor: () => mockMinor}));
 jest.mock('@/services/userState/notesSync', () => ({
   pushLocalNoteToQf: jest.fn(async () => ({qfNoteId: null, qfPostId: null})),
   setNotePublishState: jest.fn(async () => null),
@@ -309,5 +312,36 @@ describe('the QF calls around the local writes', () => {
     expect(syncDeleteToQf).not.toHaveBeenCalled();
     act(() => result.current.afterDelete('3:7'));
     expect(trackVerseNoteDeleted).toHaveBeenCalledWith({keys: ['3:7']});
+  });
+});
+
+// @ai RFC-027 (#1068, owner answer 2a): a minor cannot publish a NEW Reflection.
+describe('for a minor', () => {
+  afterEach(() => {
+    mockMinor = false;
+  });
+
+  it('a new Reflection saves as a private note, with the upstream button', async () => {
+    mockMinor = true;
+    const {result} = renderHook(() =>
+      useQariahNoteEditor({source: 'NoteContent', publish: true}),
+    );
+    expect(result.current.publishing).toBe(false);
+    expect(result.current.saveLabel(false)).toBeUndefined();
+    await act(async () => {
+      await result.current.saveNew(async () => note('n1'));
+    });
+    expect(pushLocalNoteToQf).toHaveBeenCalledWith(note('n1'), {
+      publish: false,
+    });
+  });
+
+  it('a Reflection that exists can still be edited (and so taken down)', () => {
+    mockMinor = true;
+    const {result} = renderHook(() =>
+      useQariahNoteEditor({source: 'VerseNoteSheet'}),
+    );
+    act(() => result.current.onNoteLoaded(note('n1', {qfPostId: 'post-1'})));
+    expect(result.current.publishing).toBe(true);
   });
 });

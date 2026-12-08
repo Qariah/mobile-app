@@ -47,7 +47,9 @@
     "noRecentHint": "سيظهر سجل البحث هنا",
     "noResultsHint": "جرّب كلمات أخرى أو تحقّق من الإملاء",
     "all": "الكل",
-    "topResult": "أفضل نتيجة"
+    "topResult": "أفضل نتيجة",
+    "reciteToSearch": "ابحث بالتلاوة",
+    "reciteToSearchHint": "اتلُ بضع كلمات ويجد بيان الآية."
   },
   "systemPlaylist": {
     "invalidId": "معرّف قائمة التشغيل غير صالح",
@@ -201,6 +203,13 @@
     "restored": "تمت استعادة الاتصال",
     "showingCached": "يتم عرض البيانات المحفوظة مؤقتًا",
     "backendUnreachable": "تعذّر الوصول إلى الخادم"
+  },
+  "updateCard": {
+    "title": "يتوفر تحديث",
+    "body": "إصدار جديد من {{appName}} جاهز.",
+    "update": "تحديث",
+    "updateA11y": "حدّث {{appName}} من المتجر",
+    "dismiss": "إخفاء لمدة أسبوع"
   },
   "errorBoundary": {
     "message": "واجه تطبيق {{appName}} خطأً غير متوقع في هذه الشاشة. تنزيلاتك والعناصر المحفوظة في أمان.",

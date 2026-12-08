@@ -31,6 +31,8 @@ import {applyQariahInitConfig} from '@/services/qariahInitConfig';
 import {mushafPreloadService} from '@/services/mushaf/MushafPreloadService';
 import {mushafSessionStore} from '@/services/mushaf/MushafSessionStore'; // @ai
 import {whenSplashHidden} from '@/utils/bootSplash';
+import {startAgeSignalCheck} from '@/services/ageSignals/AgeSignalService'; // @ai RFC-027
+import {installMinorDefaults} from '@/services/ageSignals/qariahMinorDefaults'; // @ai RFC-027
 import {bootMark} from '@/services/diagnostics/bootMarks';
 import {isLiteMode} from '@/services/lite/liteMode';
 import {isQariahFeatureEnabled} from '@/config/qariahFeatureFlags';
@@ -199,7 +201,13 @@ const LITE_MUSHAF_LOAD_DELAY_MS = 3000;
 
 export function qariahAfterAudioReady(): void {
   guardHook('qariahAfterAudioReady', () => {
-    if (!isQariahFeatureEnabled('deferMushafPreload')) return;
+    if (!isQariahFeatureEnabled('deferMushafPreload')) {
+      // The flag off is upstream's start: after the splash hides (upstream's
+      // after-splash effect in app/_layout.tsx, which Qariah's layout leaves
+      // out because this hook starts the load).
+      void whenSplashHidden().then(() => mushafPreloadService.startIfIdle());
+      return;
+    }
     // @ai-start
     // Every phone loads the Mushaf data after the splash (since 2026-10-29 the
     // load reads only a verse index: planning/lite-mode-design.md, sections
@@ -262,5 +270,12 @@ export function qariahAfterCatalogReady(): void {
 export function qariahBootCompleted(): void {
   guardHook('qariahBootCompleted', () => {
     if (sentinelActive) markBootCompleted();
+  });
+  // @ai RFC-027 (#1068, #1070): the store age signal, once per process, after
+  // the phone splash hides (a car-only process never hides it, so it never
+  // asks). Never blocks the boot; the check itself never throws.
+  guardHook('ageSignals', () => {
+    installMinorDefaults();
+    void whenSplashHidden().then(() => startAgeSignalCheck());
   });
 }

@@ -27,3 +27,23 @@ describe.each(HELD_QUEUE_READERS)('%s', file => {
     );
   });
 });
+
+// @ai TECH_DEBT #396 (issue #917): the player buttons read the held playback
+// state and track-loading flag, so a track change in the background (loading,
+// then playing) does not re-render them.
+const HELD_BUTTON_READERS = [
+  'components/player/v2/PlayerContent/PlaybackControls/Controls.tsx',
+  'components/player/v2/tablet/usePlayerTransport.ts',
+];
+
+describe.each(HELD_BUTTON_READERS)('%s', file => {
+  const source = readFileSync(path.join(ROOT, file), 'utf8');
+
+  it('reads the held playback state and track-loading flag', () => {
+    expect(source).toContain('usePlayerStore(selectForegroundPlaybackState)');
+    expect(source).toContain('usePlayerStore(selectForegroundTrackLoading)');
+    expect(source).not.toMatch(/=>\s*s\.playback\.state\s*\)/);
+    expect(source).not.toMatch(/=>\s*s\.loading\.trackLoading\s*\)/);
+    expect(source).not.toMatch(/=>\s*s\.queue\.(currentIndex|tracks)/);
+  });
+});

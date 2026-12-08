@@ -93,17 +93,28 @@ export class Wda {
     return this.call('GET', '/status', null, {timeoutMs: 10000});
   }
 
-  /** Waits until WebDriverAgent answers /status. */
-  async waitReady(timeoutMs = 120000) {
+  /**
+   * Waits until WebDriverAgent answers /status. With `version`, it also waits until the runner
+   * of that version answers (#1327): while `wda.sh start` replaces a runner of another version,
+   * the old runner can still answer for a short time.
+   */
+  async waitReady(
+    timeoutMs = 120000,
+    {version = null, intervalMs = 2000} = {},
+  ) {
     const end = Date.now() + timeoutMs;
     let last;
     while (Date.now() < end) {
       try {
-        return await this.status();
+        const s = await this.status();
+        if (!version || s?.build?.version === version) return s;
+        last = new WdaError(
+          `WebDriverAgent ${s?.build?.version} answers, not ${version}`,
+        ); // @ai
       } catch (err) {
         last = err;
-        await sleep(2000);
       }
+      await sleep(intervalMs);
     }
     throw last || new WdaError('WebDriverAgent did not start');
   }

@@ -215,7 +215,10 @@ export const overLimit = (rate, limit = PLAY_BAD_BAR) =>
 // "0 of 707 users froze (0%)".
 function countLine(p) {
   if (isSmall(p.frozeUsers)) return `fewer than 5 of ${p.users} users froze`;
-  return `${p.frozeUsers} of ${p.users} users froze (${shareText(p.frozeUsers, p.users)})`;
+  return `${p.frozeUsers} of ${p.users} users froze (${shareText(
+    p.frozeUsers,
+    p.users,
+  )})`;
 }
 
 // "week before 1.4% · BETTER" or "week before: fewer than 5 · TOO FEW".
@@ -295,7 +298,9 @@ export function renderAnrCard(model, {staged = false} = {}) {
     if (p.backgroundUsers > 0)
       L.push(
         ...wrapTo(
-          `${pad}+ ${isSmall(p.backgroundUsers) ? 'fewer than 5' : p.backgroundUsers} froze in background`,
+          `${pad}+ ${
+            isSmall(p.backgroundUsers) ? 'fewer than 5' : p.backgroundUsers
+          } froze in background`,
           pad,
         ),
       );
@@ -309,9 +314,9 @@ export function renderAnrCard(model, {staged = false} = {}) {
     // Google's score: Play's 7-day rate of the production versionCodes.
     if (play && !play.error && play.d7 != null) {
       L.push(
-        `  Google's score ${scorePct(play.d7)} · limit ${scorePct(PLAY_BAD_BAR)} · ${
-          overLimit(play.d7) ? 'OVER' : 'UNDER'
-        }`,
+        `  Google's score ${scorePct(play.d7)} · limit ${scorePct(
+          PLAY_BAD_BAR,
+        )} · ${overLimit(play.d7) ? 'OVER' : 'UNDER'}`,
       );
       L.push(`  (7-day; a sample of users; data to ${mmdd(play.date)})`);
     } else L.push("  Google's score unavailable");
@@ -330,7 +335,10 @@ const ymd = d => ({
   day: d.getUTCDate(),
 });
 const isoOf = t =>
-  `${t.year}-${String(t.month).padStart(2, '0')}-${String(t.day).padStart(2, '0')}`;
+  `${t.year}-${String(t.month).padStart(2, '0')}-${String(t.day).padStart(
+    2,
+    '0',
+  )}`;
 
 /**
  * Play's user-perceived ANR rate for a pooled list of v2 versionCodes: the
@@ -495,7 +503,9 @@ export async function fetchSentryAnr({
 
     const series = async query => {
       const j = await get(
-        `events-stats/?yAxis=count_unique(user)&${PERIOD}&dataset=errors&query=${encodeURIComponent(query)}`,
+        `events-stats/?yAxis=count_unique(user)&${PERIOD}&dataset=errors&query=${encodeURIComponent(
+          query,
+        )}`,
       );
       return Object.fromEntries(
         (j.data || []).map(([t, v]) => [
@@ -514,13 +524,19 @@ export async function fetchSentryAnr({
     const [all, anr, hangs, killed] = await Promise.all([
       series('environment:production'),
       series(
-        `environment:production error.type:ApplicationNotResponding ${inReleases('Android')}`,
+        `environment:production error.type:ApplicationNotResponding ${inReleases(
+          'Android',
+        )}`,
       ),
       series(
-        `environment:production error.type:"App Hanging" ${inReleases('iPhone')}`,
+        `environment:production error.type:"App Hanging" ${inReleases(
+          'iPhone',
+        )}`,
       ),
       series(
-        `environment:production error.type:WatchdogTermination ${inReleases('iPhone')}`,
+        `environment:production error.type:WatchdogTermination ${inReleases(
+          'iPhone',
+        )}`,
       ),
     ]);
 
@@ -595,18 +611,23 @@ export const BACKGROUND_QUERY = {
  *                    collectAnr). Without it, only the card builds count.
  *   label            'iOS' | 'Android'
  * → release names, newest build first. A newer build (a beta) stays out, and
- *   so does a build whose platform is not known.
+ *   so does a build whose platform is not known. "Older" means older than the
+ *   OLDEST card build (since 2026-11-29): with 3763 and 4924 both in
+ *   card.builds, the beta builds 4657 to 4920 between them had 149 session
+ *   users in the week before, and they diluted that week's share. When a
+ *   rollout completes and card.builds names only the new build, the oldest
+ *   card build is the newest, so the rule is the same as before.
  */
 export function weekReleases({bs, sessionReleases = [], platformOf, label}) {
   if (!bs.length) return [];
-  const newest = Math.max(...bs.map(b => Number(b.build)));
+  const oldest = Math.min(...bs.map(b => Number(b.build)));
   const want = label === 'iOS' ? 'iPhone' : 'Android';
   const min = label === 'Android' ? V2_MIN_VERSION_CODE : 0;
   const older = platformOf
     ? sessionReleases.filter(r => {
         if (!String(r).startsWith('com.qariah.app@')) return false;
         const b = Number(buildOfRelease(r));
-        return b >= min && b < newest && platformOf.get(String(b)) === want;
+        return b >= min && b < oldest && platformOf.get(String(b)) === want;
       })
     : [];
   return [...new Set([...bs.map(releaseOf), ...older])].sort(
@@ -723,7 +744,10 @@ export async function fetchSentryWeek({
     // The observed-days check over 30 complete UTC days.
     const today = now.toISOString().slice(0, 10);
     const stats = await get(
-      `events-stats/?yAxis=${USERS}&dataset=errors&${BASE}&${span(utcPlus(today, -30), utcPlus(today, -1))}&interval=1d`,
+      `events-stats/?yAxis=${USERS}&dataset=errors&${BASE}&${span(
+        utcPlus(today, -30),
+        utcPlus(today, -1),
+      )}&interval=1d`,
     );
     const daily = Object.fromEntries(
       (stats?.data || [])
@@ -739,14 +763,18 @@ export async function fetchSentryWeek({
     // term), all the releases together.
     const frozeUsers = async (term, rs, s) => {
       const j = await get(
-        `events/?field=${USERS}&dataset=errors&${BASE}&query=${enc(`${term} ${inReleases(rs)}`)}&${s}`,
+        `events/?field=${USERS}&dataset=errors&${BASE}&query=${enc(
+          `${term} ${inReleases(rs)}`,
+        )}&${s}`,
       );
       return Number(j?.data?.[0]?.['count_unique(user)']) || 0;
     };
     // Distinct session users, all the releases together.
     const sessionUsers = async (rs, s) => {
       const j = await get(
-        `sessions/?field=${USERS}&${BASE}&query=${enc(inReleases(rs))}&${s}&interval=1d`,
+        `sessions/?field=${USERS}&${BASE}&query=${enc(
+          inReleases(rs),
+        )}&${s}&interval=1d`,
       );
       return Number(j?.groups?.[0]?.totals?.['count_unique(user)']) || 0;
     };
@@ -755,7 +783,10 @@ export async function fetchSentryWeek({
     let sessionReleases = [];
     if (platformOf && all.length) {
       const j = await get(
-        `sessions/?field=${USERS}&groupBy=release&${BASE}&${span(win.prevFrom, win.to)}&interval=1d&per_page=100&orderBy=-${USERS}`,
+        `sessions/?field=${USERS}&groupBy=release&${BASE}&${span(
+          win.prevFrom,
+          win.to,
+        )}&interval=1d&per_page=100&orderBy=-${USERS}`,
       );
       sessionReleases = (j?.groups || [])
         .filter(g => Number(g.totals?.['count_unique(user)']) > 0)
@@ -779,7 +810,9 @@ export async function fetchSentryWeek({
     const countedAll = [...counted.Android, ...counted.iOS];
     if (countedAll.length) {
       const j = await get(
-        `sessions/?field=${USERS}&groupBy=release&${BASE}&query=${enc(inReleases(countedAll))}&${thisWeek}&interval=1d`,
+        `sessions/?field=${USERS}&groupBy=release&${BASE}&query=${enc(
+          inReleases(countedAll),
+        )}&${thisWeek}&interval=1d`,
       );
       for (const g of j?.groups || [])
         sessByRelease.set(
@@ -800,7 +833,9 @@ export async function fetchSentryWeek({
           sessionUsers(rs, prevWeek),
           frozeUsers(FREEZE_QUERY[p], rs, prevWeek),
           get(
-            `events/?field=release&field=${USERS}&dataset=errors&${BASE}&query=${enc(`${FREEZE_QUERY[p]} ${inReleases(rs)}`)}&${thisWeek}`,
+            `events/?field=release&field=${USERS}&dataset=errors&${BASE}&query=${enc(
+              `${FREEZE_QUERY[p]} ${inReleases(rs)}`,
+            )}&${thisWeek}`,
           ),
         ],
       );
@@ -840,7 +875,10 @@ export async function fetchSentryWeek({
   } catch (e) {
     // A failed request: each platform that has a production build is
     // unavailable, never a zero.
-    const reason = `${UNAVAILABLE.failed} (${String(e.message || e).slice(0, 40)})`;
+    const reason = `${UNAVAILABLE.failed} (${String(e.message || e).slice(
+      0,
+      40,
+    )})`;
     return {
       ...win,
       android: ofPlatform('Android').length ? down(reason) : null,

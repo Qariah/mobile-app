@@ -1,0 +1,17 @@
+# @ai
+# Reusable: close the keyboard of a web form (the QF sign-in). iOS: the "Done" key of the
+# keyboard toolbar (hideKeyboard does not close it in a web sheet). Android: hideKeyboard.
+appId: com.qariah.app
+---
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn:
+          text: "Done"
+          optional: true
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - hideKeyboard

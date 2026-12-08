@@ -17,6 +17,7 @@ import {
   notePlaybackPaused,
   notePlaybackPlayRequested,
 } from '@/services/diagnostics/playbackHealth';
+import {liteFallbackUrl} from '@/services/lite/liteAudio'; // @ai Qariah (TECH_DEBT #197)
 
 type PlaybackState =
   | 'idle'
@@ -40,6 +41,25 @@ export const PLAYER_WAIT_MS = 10000;
 /** @ai The end of a load wait. */
 type LoadWaitResult = 'loaded' | 'error' | 'timeout';
 
+// @ai-start Report-only: why a load or a play did not work (setLoadFailureListener).
+type LoadFailureStage =
+  | 'no_player'
+  | 'load_error'
+  | 'load_timeout'
+  | 'late_error'
+  | 'load_threw'
+  | 'play_threw';
+
+interface LoadFailure {
+  url: string;
+  stage: LoadFailureStage;
+  /** A thrown value, or the player's error text; null when there is none. */
+  error: unknown;
+  /** From the start of the load (or the play) to the failure. */
+  elapsedMs: number;
+}
+// @ai-end
+
 class ExpoAudioService {
   private static instance: ExpoAudioService;
   private player: AudioPlayer | null = null;
@@ -56,12 +76,23 @@ class ExpoAudioService {
   private loadingDone: Promise<void> | null = null;
   // @ai Players that already had a source; a status for a new player cannot be stale (QP-07).
   private sourcedPlayers = new WeakSet<AudioPlayer>();
+  // @ai TECH_DEBT #347: players that started playback once. A paused player that never played sends
+  // no periodic status, so a status after replace() cannot be a stale one of its earlier source.
+  private playedPlayers = new WeakSet<AudioPlayer>();
+  // @ai A play from the lock screen or a headset skips play(): a status with playing:true marks it too.
+  private watchedPlayers = new WeakSet<AudioPlayer>();
+  // @ai Readiness waits that have not settled. While one runs, its source can still send a status.
+  private pendingWaits = 0;
   // @ai Called when a timed-out load reports an error later. cleanup() keeps it.
   private sourceLostHandler: ((url: string) => void) | null = null;
   // @ai TECH_DEBT #277: told when a load of a URL ends (with or without a source) and on a late error.
   // cleanup() keeps them: LockScreenService subscribes once, at startSync().
   private sourceListeners = new Set<(url: string) => void>();
   private stateListeners: Set<StateListener> = new Set();
+  // @ai Report-only. Told why a load or a play failed. cleanup() keeps it.
+  private loadFailureListener: ((failure: LoadFailure) => void) | null = null;
+  // @ai The player's error text for the running load, for the failure report.
+  private loadErrorText: string | null = null;
   private playbackState: PlaybackState = 'idle';
   private lastError: Error | null = null;
 
@@ -121,10 +152,30 @@ class ExpoAudioService {
    */
   setPlayer(player: AudioPlayer): void {
     this.player = player;
+    this.watchPlayed(player); // @ai TECH_DEBT #347
     const waiters = this.playerWaiters;
     this.playerWaiters = [];
     waiters.forEach(resolve => resolve());
     if (__DEV__) console.log('[ExpoAudioService] Player instance set');
+  }
+
+  /** @ai TECH_DEBT #347: marks the player as played at its first status with playing:true. */
+  private watchPlayed(player: AudioPlayer): void {
+    if (this.watchedPlayers.has(player) || this.playedPlayers.has(player))
+      return;
+    // A test stub can have no listener API: then only play() marks the player.
+    if (typeof player.addListener !== 'function') return;
+    this.watchedPlayers.add(player);
+    let sub: {remove: () => void} | null = null;
+    sub = player.addListener('playbackStatusUpdate', (status: AudioStatus) => {
+      if (!status?.playing) return;
+      this.playedPlayers.add(player);
+      try {
+        sub?.remove();
+      } catch {
+        // listener already gone; ignore
+      }
+    });
   }
 
   /** Resolves once a player is set, or after timeoutMs at the latest. */
@@ -178,12 +229,16 @@ class ExpoAudioService {
     return load;
   }
 
-  private async loadSource(url: string): Promise<void> {
+  // @ai Qariah (TECH_DEBT #197): `uri` is the file the player loads. It differs from `url` (the key of
+  // the source) only for the one retry of a failed Lite copy with its original.
+  private async loadSource(url: string, uri: string = url): Promise<void> {
     // @ai REPORT-ONLY playback-health. Before the player check, so a load that throws still counts.
-    notePlaybackLoad(url);
+    if (uri === url) notePlaybackLoad(url);
 
     // @ai Boot order: wait for ExpoAudioProvider to inject the player instead of failing the load.
     const generation = ++this.loadGeneration;
+    const loadStartedAt = Date.now(); // @ai failure report
+    this.loadErrorText = null; // @ai
     this.loadingUrl = url; // @ai
     if (!this.player) {
       await this.waitForPlayer(PLAYER_WAIT_MS);
@@ -194,6 +249,7 @@ class ExpoAudioService {
     if (!this.player) {
       this.loadingUrl = null; // @ai
       this.notifySource(url); // @ai TECH_DEBT #277
+      this.reportFailure(url, 'no_player', null, loadStartedAt); // @ai
       throw new Error(
         '[ExpoAudioService] Player not set. Call setPlayer first.',
       );
@@ -206,11 +262,15 @@ class ExpoAudioService {
       if (__DEV__) console.log('[ExpoAudioService] Loading track:', url);
 
       // Create the audio source
-      const source: AudioSource = {uri: url};
+      const source: AudioSource = {uri}; // @ai #197
 
       // Arm the readiness wait BEFORE replace(). Never poll player.isLoaded: it blocks the JS thread.
       // @ai QP-07: record before replace() whether this is the player's first source.
-      const firstSource = !this.sourcedPlayers.has(this.player);
+      // @ai TECH_DEBT #347: the same rule for a later source of a player that never played.
+      // No earlier wait may still run: its source can still send a status (a fast Next, Next).
+      const firstSource =
+        !this.sourcedPlayers.has(this.player) ||
+        (!this.playedPlayers.has(this.player) && this.pendingWaits === 0);
       this.sourcedPlayers.add(this.player);
       // @ai A late load error forgets the source, so a later play() loads it again (TECH_DEBT #271).
       const ready = this.waitForLoaded(
@@ -220,6 +280,12 @@ class ExpoAudioService {
             this.currentUrl = null;
             this.sourceLostHandler?.(url);
             this.notifySource(url); // @ai TECH_DEBT #277
+            this.reportFailure(
+              url,
+              'late_error',
+              this.loadErrorText,
+              loadStartedAt,
+            ); // @ai
           }
         },
         firstSource, // @ai QP-07
@@ -237,14 +303,35 @@ class ExpoAudioService {
       this.loadingUrl = null; // @ai
       // @ai-start A load error: record no source so the next play() reloads (TECH_DEBT #271). Do not throw.
       if (result === 'error') {
+        // @ai Qariah (TECH_DEBT #197): a Lite copy that does not load plays its original, once.
+        const original = uri === url ? liteFallbackUrl(url) : null;
+        if (original) {
+          this.reportFailure(
+            url,
+            'load_error',
+            this.loadErrorText,
+            loadStartedAt,
+          );
+          return this.loadSource(url, original);
+        }
         this.currentUrl = null;
         this.playbackState = 'error';
         this.lastError = new Error(`[ExpoAudioService] Load failed: ${url}`);
         this.notifyListeners();
         this.notifySource(url); // @ai TECH_DEBT #277
+        this.reportFailure(
+          url,
+          'load_error',
+          this.loadErrorText,
+          loadStartedAt,
+        );
         return;
       }
       // @ai-end
+      // @ai A timeout keeps the source (the play goes on), but it is reported.
+      if (result === 'timeout') {
+        this.reportFailure(url, 'load_timeout', null, loadStartedAt);
+      }
 
       this.currentUrl = url;
       // @ai Keep 'playing' if a play() landed during the load. Use the getter: TS narrowing misses that write.
@@ -268,6 +355,7 @@ class ExpoAudioService {
           error instanceof Error ? error : new Error(String(error));
         this.notifyListeners();
         this.notifySource(url); // @ai TECH_DEBT #277
+        this.reportFailure(url, 'load_threw', error, loadStartedAt); // @ai
       }
       throw error;
     }
@@ -286,6 +374,7 @@ class ExpoAudioService {
     const player = this.player;
     if (!player) return Promise.resolve('timeout'); // @ai
 
+    this.pendingWaits += 1; // @ai TECH_DEBT #347
     return new Promise<LoadWaitResult>(resolve => {
       let settled = false;
       // @ai-start QP-07: a first source needs no isLoaded:false first (iOS never sends one after replace()).
@@ -312,6 +401,7 @@ class ExpoAudioService {
       const finish = (result: LoadWaitResult): void => {
         if (settled) return;
         settled = true;
+        this.pendingWaits -= 1; // @ai TECH_DEBT #347
         clearTimeout(timer);
         if (result === 'timeout' && onLateError) watchLate = true;
         else removeListener();
@@ -330,6 +420,9 @@ class ExpoAudioService {
         (status: AudioStatus) => {
           // @ai-start expo-audio sends an untyped `error` key when the source fails to load.
           const failed = !!(status as {error?: unknown} | undefined)?.error;
+          if (failed) {
+            this.loadErrorText = String((status as {error?: unknown}).error);
+          }
           if (watchLate) {
             // The load timed out: a later error or isLoaded ends the watch.
             if (failed) {
@@ -354,7 +447,14 @@ class ExpoAudioService {
             earlyError = false; // @ai The new source loads: that error was old.
             return;
           }
-          if (seenUnloaded || Date.now() - armedAt >= acceptStaleAfterMs) {
+          // @ai TECH_DEBT #279: isLoaded:true after an ignored early error means the new source holds
+          // (a failed source reports no isLoaded:true after its error), so drop that error and accept.
+          if (
+            seenUnloaded ||
+            earlyError ||
+            Date.now() - armedAt >= acceptStaleAfterMs
+          ) {
+            earlyError = false; // @ai
             finish('loaded');
           }
         },
@@ -395,6 +495,33 @@ class ExpoAudioService {
     };
   }
 
+  // @ai-start Report-only.
+  /** Hears why a load or a play failed. The listener must not change the player. */
+  setLoadFailureListener(
+    listener: ((failure: LoadFailure) => void) | null,
+  ): void {
+    this.loadFailureListener = listener;
+  }
+
+  private reportFailure(
+    url: string,
+    stage: LoadFailureStage,
+    error: unknown,
+    startedAt: number,
+  ): void {
+    try {
+      this.loadFailureListener?.({
+        url,
+        stage,
+        error,
+        elapsedMs: Date.now() - startedAt,
+      });
+    } catch {
+      // A telemetry listener must not break the load.
+    }
+  }
+  // @ai-end
+
   private notifySource(url: string): void {
     this.sourceListeners.forEach(listener => {
       try {
@@ -414,6 +541,7 @@ class ExpoAudioService {
    * @ai False when no player came or the play was cancelled during the wait: check it before 'playing'.
    */
   async play(): Promise<boolean> {
+    const playStartedAt = Date.now(); // @ai failure report
     if (!this.player) {
       // @ai Early tap: the UI renders before setPlayer(), so wait for the player as loadTrack() does.
       const loadGeneration = this.loadGeneration;
@@ -428,6 +556,9 @@ class ExpoAudioService {
       }
       if (!this.player) {
         if (__DEV__) console.warn('[ExpoAudioService] Cannot play: no player');
+        // @ai Report-only.
+        const url = this.currentUrl ?? this.loadingUrl;
+        if (url) this.reportFailure(url, 'no_player', null, playStartedAt);
         return false;
       }
     }
@@ -437,6 +568,7 @@ class ExpoAudioService {
 
     try {
       await this.player.play();
+      this.playedPlayers.add(this.player); // @ai TECH_DEBT #347
       this.playbackState = 'playing';
       this.notifyListeners();
       if (__DEV__) console.log('[ExpoAudioService] Playing');
@@ -447,6 +579,9 @@ class ExpoAudioService {
       this.lastError =
         error instanceof Error ? error : new Error(String(error));
       this.notifyListeners();
+      // @ai Report-only.
+      const url = this.currentUrl ?? this.loadingUrl;
+      if (url) this.reportFailure(url, 'play_threw', error, playStartedAt);
       throw error;
     }
   }
@@ -695,6 +830,7 @@ class ExpoAudioService {
     this.isInitialized = false;
     // @ai Test isolation only: drop the player and release any waiting load.
     this.player = null;
+    this.pendingWaits = 0; // @ai TECH_DEBT #347
     const waiters = this.playerWaiters;
     this.playerWaiters = [];
     waiters.forEach(release => release());
@@ -708,4 +844,10 @@ export const expoAudioService = ExpoAudioService.getInstance();
 export {ExpoAudioService};
 
 // Export types
-export type {PlaybackState, ExpoAudioServiceState, StateListener};
+export type {
+  PlaybackState,
+  ExpoAudioServiceState,
+  StateListener,
+  LoadFailure, // @ai
+  LoadFailureStage, // @ai
+};

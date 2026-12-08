@@ -11,7 +11,11 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {checkScope, parseScopeBlock} from '../lib/scope-block.mjs';
+import {
+  checkScope,
+  parseScopeBlock,
+  validateScope,
+} from '../lib/scope-block.mjs';
 import {BUCKETS, classify} from '../lib/triage-taxonomy.mjs';
 
 const CLI = fileURLToPath(new URL('../lib/scope-block.mjs', import.meta.url));
@@ -81,12 +85,43 @@ test('a protected area needs an owner sprint', () => {
   assert.match(r2.errors.join(), /catalog in R2/);
 });
 
+test('protectedWarn (a size L order with an owner go) makes a protected match a warning', () => {
+  const fields = parseScopeBlock(
+    GOOD.replace('- Change: In', '- Change: Write catalog-v1.json in R2. In'),
+  );
+  const strict = validateScope(fields);
+  assert.equal(strict.ok, false);
+  assert.deepEqual(strict.warnings, []);
+  const warn = validateScope(fields, {protectedWarn: true});
+  assert.equal(warn.ok, true);
+  assert.deepEqual(warn.errors, []);
+  assert.match(warn.warnings.join(), /catalog in R2/);
+  // Other faults stay errors.
+  const bad = validateScope({...fields, kind: 'other'}, {protectedWarn: true});
+  assert.equal(bad.ok, false);
+  assert.match(bad.errors.join(), /Kind is not/);
+});
+
 test('the CLI exits 0, 1 and 2', () => {
   const run = input =>
     spawnSync(process.execPath, [CLI], {input, encoding: 'utf8'});
   assert.equal(run(GOOD).status, 0);
   assert.equal(run('### Scope\n- Size: S\n').status, 1);
   assert.equal(run('').status, 2);
+});
+
+test('the CLI reads a slow pipe (EAGAIN on a non-blocking stdin)', () => {
+  // `gh issue view <n> --json body -q .body | node scope-block.mjs` gave
+  // EAGAIN with readFileSync(0) (2026-11-24). The writer here waits first.
+  const writer = `setTimeout(() => process.stdout.write(${JSON.stringify(
+    GOOD,
+  )}), 300)`;
+  const r = spawnSync(
+    '/bin/sh',
+    ['-c', '"$0" -e "$1" | "$0" "$2"', process.execPath, writer, CLI],
+    {encoding: 'utf8'},
+  );
+  assert.equal(r.status, 0, r.stdout + r.stderr);
 });
 
 test('the taxonomy puts a `scoped` issue in its own bucket, after a decision label', () => {

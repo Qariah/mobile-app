@@ -36,14 +36,22 @@ import OnboardingPageComponent from './OnboardingPage';
 import DotIndicator from './DotIndicator';
 // @ai-start
 import {useTranslation} from 'react-i18next';
-import {appLayoutDirection, isRTL} from '@/utils/rtl';
-import {Platform} from 'react-native';
+import {isRTL} from '@/utils/rtl';
+import {I18nManager, Platform} from 'react-native';
 import {visiblePageIndex} from './visiblePageIndex';
+import {pagerLayout} from './pagerLayout';
+import {labUxPreviewPages} from '@/config/qariahLabUxPreview';
 // @ai-end
 
 const PAGES_MIN_HEIGHT = moderateScale(280); // @ai
-// @ai Sprint 52: list indices count from the last page here.
-const ANDROID_RTL = Platform.OS === 'android' && isRTL;
+// @ai-start Sprint 52: on Android in RTL, list indices count from the last
+// page. #1502: on iOS the list follows the native direction, which is the
+// direction of the list's index math (pagerLayout.ts).
+const PAGER = pagerLayout(Platform.OS, isRTL, I18nManager.isRTL);
+const ANDROID_RTL = PAGER.countsFromLastPage;
+const PAGER_DIRECTION = {direction: PAGER.direction} as const;
+const PAGER_IS_RTL = PAGER.direction === 'rtl';
+// @ai-end
 
 export interface WhatsNewModalRef {
   show: () => void;
@@ -112,7 +120,10 @@ export const WhatsNewModal = forwardRef<WhatsNewModalRef>((_, ref) => {
         });
         if (versionChanged) {
           const lastSeen = await getLastSeenVersion();
-          const filtered = filterPagesByVersion(getOnboardingPages(), lastSeen);
+          // @ai Qariah (#1277): a lab preview build shows the update pages on a fresh install.
+          const filtered =
+            labUxPreviewPages(getOnboardingPages(), lastSeen) ??
+            filterPagesByVersion(getOnboardingPages(), lastSeen);
 
           if (filtered.length === 0) return;
 
@@ -195,7 +206,7 @@ export const WhatsNewModal = forwardRef<WhatsNewModalRef>((_, ref) => {
     onScroll: event => {
       // A right-to-left scroll view reports its offset from the left edge,
       // where the last page sits. The dots need the distance from page one.
-      scrollX.value = isRTL
+      scrollX.value = PAGER_IS_RTL // @ai #1502
         ? event.contentSize.width -
           event.layoutMeasurement.width -
           event.contentOffset.x
@@ -258,11 +269,12 @@ export const WhatsNewModal = forwardRef<WhatsNewModalRef>((_, ref) => {
 
           {/* Pages: the only row that can shrink */}
           <View style={styles.pagesContainer}>
-            {/* Runs in the app's direction: the list's index math follows
-                the native direction, so forcing LTR here breaks Next in RTL. */}
+            {/* @ai The list's index math follows the native direction, so
+                forcing LTR here breaks Next in RTL. On iOS the list takes the
+                native direction (#1502); on Android, the app direction. */}
             <Animated.FlatList
               ref={flatListRef as any}
-              style={[appLayoutDirection, {height: pagesHeight}]} // @ai
+              style={[PAGER_DIRECTION, {height: pagesHeight}]} // @ai
               data={pages}
               renderItem={renderItem}
               keyExtractor={keyExtractor}

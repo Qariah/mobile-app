@@ -16,6 +16,7 @@ import {SheetManager} from 'react-native-actions-sheet';
 import {useTranslation} from 'react-i18next';
 import type {VerseNote} from '@/types/verse-annotations';
 import {useAuthStatus} from '@/services/auth/AuthContext';
+import {useIsMinor} from '@/services/ageSignals/minor'; // @ai RFC-027
 import {
   trackVerseNoteCreated,
   type AnnotatedVerses,
@@ -81,8 +82,12 @@ export function useQariahNoteEditor({
   const [loadedNote, setLoadedNote] = useState<VerseNote | null>(null);
   const [loadedPublish, setLoadedPublish] = useState(false);
   const [saving, setSaving] = useState(false);
+  const minor = useIsMinor(); // @ai RFC-027 (#1068, answer 2a)
   const publish = entryPublish ?? loadedPublish;
-  const publishing = publish && signedIn;
+  // @ai A minor cannot publish a NEW Reflection. A Reflection that exists
+  // (loadedPublish) can still be edited or removed, so its author can take it down.
+  const publishNew = publish && !minor;
+  const publishing = (loadedPublish ? publish : publishNew) && signedIn;
 
   const onNoteLoaded = useCallback((note: VerseNote) => {
     setLoadedNote(note);
@@ -93,9 +98,9 @@ export function useQariahNoteEditor({
   const onNoteCreated = useCallback(
     (note: VerseNote | null | undefined, created?: AnnotatedVerses) => {
       if (created) trackVerseNoteCreated(created); // TECH_DEBT #297
-      pushNewNoteToQf(note, {signedIn, publish}, source);
+      pushNewNoteToQf(note, {signedIn, publish: publishNew}, source);
     },
-    [signedIn, publish, source],
+    [signedIn, publishNew, source],
   );
 
   const onNoteUpdated = useCallback(

@@ -11,9 +11,9 @@
 // The bug lane has its own contract (`scripts/lib/evidence-block.mjs`: a crash signature
 // and a Sentry, PostHog or repro pointer). Scoped work has no crash, so it has this one
 // instead. An issue with the label `scoped` and a valid block is in the taxonomy bucket
-// `scoped` (scripts/lib/triage-taxonomy.mjs), and the auto-sprint picks up one bundle of
-// them a run (the issues of one `bundle:<type>` label, at most `scopedPickup.max`;
-// docs/operations/auto-sprint-policy.json).
+// `scoped` (scripts/lib/triage-taxonomy.mjs), and the auto-sprint picks up every eligible
+// bundle of them a run (bundle by bundle, a bundle = the issues of one `bundle:<type>` label;
+// `scopedPickup` in docs/operations/auto-sprint-policy.json, owner 2026-11-24).
 //
 // Shape (Markdown bullets, case-insensitive keys, one per line):
 //
@@ -33,12 +33,16 @@
 // Platform defaults to "none". A block that names a protected area is refused, because
 // those changes need an owner sprint: QF sign-in or sync (`services/auth/`,
 // `services/userState/`), the catalog in R2, a store upload, or a rollout.
+// Exception (owner, 2026-12-08, D6 A): a size L work order is that owner sprint. It starts
+// only after an owner `go` on the issue (scripts/work-start.mjs), so for it a protected match
+// is a warning (`validateScope(fields, {protectedWarn: true})`), not an error.
 //
 // CLI:
 //   gh issue view <n> --json body -q .body | node scripts/lib/scope-block.mjs
 //   node scripts/lib/scope-block.mjs --file=body.md
 //   → prints JSON {ok, missing, errors, fields}; exit 0 when ok, 1 when not, 2 on an empty read.
 import {readFileSync} from 'node:fs';
+import {readStdin} from './evidence-block.mjs';
 import {pathToFileURL} from 'node:url';
 
 export const REQUIRED = [
@@ -91,10 +95,14 @@ export function parseScopeBlock(text) {
   return fields;
 }
 
-/** {ok, missing, errors, fields}. */
-export function validateScope(fields) {
+/**
+ * {ok, missing, errors, warnings, fields}. With `protectedWarn` (a size L work order, which
+ * needs an owner `go`), a protected match goes to `warnings`, not to `errors`.
+ */
+export function validateScope(fields, {protectedWarn = false} = {}) {
   const missing = REQUIRED.filter(k => !fields[k]);
   const errors = [];
+  const warnings = [];
   const f = fields;
   if (f.source && !SOURCE_REF.test(f.source))
     errors.push('Source names no TECH_DEBT row or issue');
@@ -120,12 +128,16 @@ export function validateScope(fields) {
     errors.push('Files names no path');
   const text = Object.values(f).join(' \n ');
   for (const p of PROTECTED) {
-    if (p.re.test(text)) errors.push(`it touches ${p.why}: an owner sprint`);
+    if (p.re.test(text))
+      (protectedWarn ? warnings : errors).push(
+        `it touches ${p.why}: an owner sprint`,
+      );
   }
   return {
     ok: missing.length === 0 && errors.length === 0,
     missing,
     errors,
+    warnings,
     fields,
   };
 }
@@ -146,7 +158,7 @@ function main() {
       if (!path) throw new Error('--file needs a path');
       text = readFileSync(path, 'utf8');
     } else if (!process.stdin.isTTY) {
-      text = readFileSync(0, 'utf8');
+      text = readStdin(); // not readFileSync(0): EAGAIN on a slow pipe
     }
   } catch (e) {
     console.log(JSON.stringify({ok: false, error: String(e.message)}));

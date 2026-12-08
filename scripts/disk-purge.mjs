@@ -59,8 +59,9 @@
 //   node scripts/disk-purge.mjs                delete, but not by the retention rule
 //   node scripts/disk-purge.mjs --own-build-output=<tree> [--dry-run]
 //       scripts/run-end.sh autoSprint: delete android/app/build and ios/build of the run's
-//       own tree, held or not. No age rule; the other rules apply. --releases is refused
-//       here: the end of a run never deletes a store build.
+//       own tree, held or not, but keep ios/build/generated (the pod install codegen, #1117).
+//       No age rule; the other rules apply. --releases is refused here: the end of a run
+//       never deletes a store build.
 // --releases turns on the retention rule for ~/qariah-releases. The owner approved it only
 // below the floor (2026-11-15), so only disk-floor.sh passes it, after its df check.
 //
@@ -103,6 +104,12 @@ export const REGENERABLE = [
   'ios/build',
 ];
 export const OWN_BUILD_OUTPUT = ['android/app/build', 'ios/build'];
+/**
+ * The folders inside an own-build-output folder that the purge keeps. `pod install` writes
+ * the React Native codegen into ios/build/generated, and the next `xcodebuild` reads it
+ * ("Build input file cannot be found: .../ReactCodegen/...", #1117).
+ */
+export const OWN_KEEP_INSIDE = {'ios/build': ['generated']};
 export const WORKTREE_IDLE_DAYS = 3;
 export const SCRATCH_IDLE_HOURS = 24;
 export const LAB_APK_DAYS = 2;
@@ -903,10 +910,13 @@ export function plan(ctx) {
   };
 
   // A folder to delete: plan the moves of the files that a build cannot make again.
-  const addDelete = (root, rel, reason) => {
+  const addDelete = (root, rel, reason, keepInside = []) => {
     const path = join(root, rel);
     const problem = folderProblem(root, rel, path);
     if (problem) return keep(path, problem);
+    const kept = keepInside.filter(name =>
+      safeLstat(join(path, name))?.isDirectory(),
+    );
     const saves = [];
     const files = filesToSave(root, rel);
     // The build number goes into the saved path, so the retention rule can check it.
@@ -923,7 +933,17 @@ export function plan(ctx) {
         ),
       });
     }
-    items.push({path, action: 'delete', bytes: deps.du(path), reason, saves});
+    let bytes = deps.du(path);
+    for (const name of kept) bytes -= deps.du(join(path, name));
+    const item = {
+      path,
+      action: 'delete',
+      bytes: Math.max(0, bytes),
+      reason,
+      saves,
+    };
+    if (kept.length) item.keepInside = kept;
+    items.push(item);
   };
 
   // --- the auto-sprint's own build output (run-end.sh) -------------------------------
@@ -943,7 +963,12 @@ export function plan(ctx) {
     }
     for (const rel of OWN_BUILD_OUTPUT) {
       if (safeLstat(join(root, rel)))
-        addDelete(root, rel, 'the build output of this run');
+        addDelete(
+          root,
+          rel,
+          'the build output of this run',
+          OWN_KEEP_INSIDE[rel] || [],
+        );
     }
     return items;
   }
@@ -1256,9 +1281,17 @@ export function apply(items, {log = console.log, busy = () => false} = {}) {
     }
     if (!saved) continue;
     try {
-      rmSync(it.path, {recursive: true, force: true});
+      if (it.keepInside?.length) {
+        for (const name of readdirSync(it.path))
+          if (!it.keepInside.includes(name))
+            rmSync(join(it.path, name), {recursive: true, force: true});
+      } else rmSync(it.path, {recursive: true, force: true});
       freed += it.bytes;
-      log(`disk-purge: deleted ${it.path} (${gb(it.bytes)} GB): ${it.reason}`);
+      log(
+        `disk-purge: deleted ${it.path}${keptNote(it)} (${gb(it.bytes)} GB): ${
+          it.reason
+        }`,
+      );
     } catch (e) {
       log(
         `disk-purge: could not delete ${it.path}: ${String(e.message).slice(
@@ -1270,6 +1303,12 @@ export function apply(items, {log = console.log, busy = () => false} = {}) {
   }
   return freed;
 }
+
+/** ", except generated/" when a delete keeps folders inside its path. */
+const keptNote = it =>
+  it.keepInside?.length
+    ? `, except ${it.keepInside.map(n => `${n}/`).join(', ')}`
+    : '';
 
 /** The lines of a dry run. */
 export function describe(items) {
@@ -1287,7 +1326,9 @@ export function describe(items) {
     }
     total += it.bytes;
     lines.push(
-      `disk-purge: would delete ${it.path} (${gb(it.bytes)} GB): ${it.reason}`,
+      `disk-purge: would delete ${it.path}${keptNote(it)} (${gb(
+        it.bytes,
+      )} GB): ${it.reason}`,
     );
     for (const s of it.saves)
       lines.push(`disk-purge:   first, would save ${s.from} to ${s.to}`);

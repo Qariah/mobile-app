@@ -1,7 +1,7 @@
 import {create} from 'zustand';
 import {persist} from 'zustand/middleware';
 import {Reciter} from '@/data/reciterData';
-import {guardedJSONStorage} from '@/services/storage/hydrationGuardedStorage';
+import {persistStorage} from '@/utils/storage'; // @ai
 
 interface FavoriteReciterWithTimestamp extends Reciter {
   favoritedAt: number;
@@ -92,7 +92,7 @@ export const useFavoriteRecitersStore = create<FavoriteRecitersState>()(
     }),
     {
       name: 'player-favorite-reciters-storage',
-      storage: guardedJSONStorage('player-favorite-reciters-storage'),
+      storage: persistStorage(), // @ai
     },
   ),
 );

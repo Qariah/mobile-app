@@ -1,6 +1,6 @@
 import {create} from 'zustand';
 import {persist} from 'zustand/middleware';
-import {guardedJSONStorage} from '@/services/storage/hydrationGuardedStorage';
+import {persistStorage} from '@/utils/storage';
 
 /**
  * S33.2 + fast-follow — background-playback health state.
@@ -68,7 +68,7 @@ export const useBackgroundPlaybackStore = create<BackgroundPlaybackState>()(
     }),
     {
       name: 'background-playback',
-      storage: guardedJSONStorage('background-playback'),
+      storage: persistStorage(),
       version: 2,
       // v0 (build 1301) persisted `{stopDetected, promptDismissed}` booleans.
       // Map a dismissed prompt to "shown once just now" so upgrading users are

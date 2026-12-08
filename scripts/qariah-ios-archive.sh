@@ -412,18 +412,26 @@ elif [ "$PUBLIC_BETA" = true ]; then
     VARIANT_SUFFIX="public-beta-"
 fi
 
-# Sprint 7 post-close (TECH_DEBT #32): source `.env.local` so we can pass
+# Sprint 7 post-close (TECH_DEBT #32): load `.env.local` so we can pass
 # App Store Connect API key auth flags to xcodebuild. With these, the CLI
 # can regenerate provisioning profiles via `-allowProvisioningUpdates`
 # without needing an active Xcode account session — the Sprint 7 close
 # session got stuck on "No Accounts" because the CLI couldn't see Xcode's
 # account, and the workaround was a manual Organizer GUI upload.
-if [ -f "$REPO_ROOT/.env.local" ]; then
-    set -a
-    # shellcheck disable=SC1091
-    source "$REPO_ROOT/.env.local"
-    set +a
+# The one loader: a value in the environment wins, else .env.local of this
+# checkout, else of the main checkout (scripts/lib/env.sh).
+# shellcheck source=lib/env.sh
+. "$REPO_ROOT/scripts/lib/env.sh"
+qariah_load_env
+# @ai Qariah (#1239): iOS has no lab build. The lab UX preview switch
+# (config/qariahLabUxPreview.ts) is for `android-archive.sh --lab` only, so an
+# iOS archive sets it empty (not unset: Expo would load it again from .env.local).
+if [ -n "${EXPO_PUBLIC_QARIAH_LAB_UX_PREVIEW:-}" ]; then
+    echo -e "${YELLOW}⚠️  EXPO_PUBLIC_QARIAH_LAB_UX_PREVIEW is set. An iOS archive ignores it.${NC}"
 fi
+export EXPO_PUBLIC_QARIAH_LAB_UX_PREVIEW=
+# @ai Qariah (#1479): the lab language switch goes with the lab UX preview switch.
+export EXPO_PUBLIC_QARIAH_LAB_LANGUAGE=
 
 echo -e "${YELLOW}🔧 iOS Archive Script${NC}"
 echo "========================"

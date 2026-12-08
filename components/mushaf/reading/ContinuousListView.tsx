@@ -3,6 +3,7 @@ import React, {
   useCallback,
   useEffect, // @ai
   useRef,
+  useState, // @ai
   useImperativeHandle,
   forwardRef,
 } from 'react';
@@ -40,9 +41,11 @@ import BasmalaHeader from '@/components/player/v2/PlayerContent/QuranView/Basmal
 import {getTranslationName} from '@/utils/translationLookup';
 import {getAllahNameHighlightColorHex} from '@/constants/mushafAllahHighlight';
 import {readingListSidePadding} from '../readerListKey'; // @ai Sprint 52 Task 8
+import {screenTreeIsRTL, sideInsetsFor} from '../readerSideInsets'; // @ai Qariah (TECH_DEBT #386)
 import {listStartIndex} from './listStartIndex'; // @ai TECH_DEBT #411
 // @ai-start
 import {useRewayahVerseUnits} from '@/hooks/useRewayahVerseUnits';
+import {useFirstContent} from '@/hooks/useFirstContent';
 import {parseAnchorKey} from '@/services/mushaf/RewayahVerseUnits';
 import {shownVerseUnitsOf} from '@/services/mushaf/MushafVerseMapService';
 import {isVerseUnitRow} from '@/components/player/v2/PlayerContent/QuranView/verseUnitRows';
@@ -50,6 +53,7 @@ import {playbackBandUnitKeys} from '../skia/verseHighlightLayers';
 import {usePlaybackBand} from '../skia/playbackBand';
 import {buildUnitListModel, type UnitListModel} from './mushafVerseUnitRows';
 import {VerseUnitsPending} from './VerseUnitsPending';
+import {useRecitedVerseKey} from '@/store/recitationTrackingStore';
 
 const NO_KEYS: readonly string[] = Object.freeze([]);
 
@@ -137,20 +141,12 @@ function getVerseIndex(verseKey: string): number {
 
 // @ai-start TECH_DEBT #411
 /** The list index of a verse, or undefined for an unknown or absent verse. */
-function verseIndexOf(
-  verseKey: string | null | undefined,
-): number | undefined {
+function verseIndexOf(verseKey: string | null | undefined): number | undefined {
   if (!verseKey) return undefined;
   getVerseIndex(verseKey); // builds the map
   return verseIndexMap?.get(verseKey);
 }
 // @ai-end
-
-// @ai Qariah: the page of the verse's first word, from the verse index. A map
-// built from the 604 pages here read all the words on the JS thread.
-function getPageForVerse(verseKey: string): number | null {
-  return digitalKhattDataService.getPageForVerse(verseKey) ?? null;
-}
 
 // Map page number → first verse key on that page for scroll-to-page support
 function getFirstVerseKeyForPage(pageNumber: number): string | null {
@@ -189,6 +185,7 @@ interface ContinuousListViewProps {
    * bookmark opened from Collection). Without it the list starts at the page.
    */
   initialVerseKey?: string;
+  onFirstContent?: () => void;
   // @ai-end
 }
 
@@ -209,18 +206,29 @@ const ContinuousListView = forwardRef<
       width,
       scrollsToTop = true,
       initialVerseKey, // TECH_DEBT #411
+      onFirstContent,
     },
     ref,
   ) => {
     const {theme} = useTheme();
     const insets = useSafeAreaInsets();
     const flashListRef = useRef<FlashListRef<ContinuousListItem>>(null);
+    // FlashList raises onLoad once it has drawn the visible rows.
+    const [listDrawn, setListDrawn] = useState(false);
+    const handleListLoad = useCallback(() => setListDrawn(true), []);
 
     // Active ayah highlighting (same pattern as player QuranView): every
     // Hafs verse the reciter is reciting.
-    const playbackVerseKeys = usePlaybackVerseKeys(); // @ai
+    // While the reader's own recitation is followed (Hafs only), that ayah
+    // takes the player's place.
+    const recitedVerseKey = useRecitedVerseKey();
+    const playerVerseKeys = usePlaybackVerseKeys(); // @ai
+    const playbackVerseKeys = useMemo(
+      () => (recitedVerseKey ? [recitedVerseKey] : playerVerseKeys),
+      [recitedVerseKey, playerVerseKeys],
+    );
     const playbackState = useMushafPlayerStore(s => s.playbackState);
-    const isPlaying = playbackState === 'playing';
+    const isPlaying = playbackState === 'playing' || recitedVerseKey !== null;
     // @ai — the surah whose basmala is being recited (the intro before its
     // first verse): its header's basmala is lit as a recited verse is.
     const basmalaSurah = usePlaybackBasmalaSurah();
@@ -261,6 +269,14 @@ const ContinuousListView = forwardRef<
     useEffect(() => {
       unitListRef.current = unitList;
     }, [unitList]);
+    // The rows, or the message of a rewayah whose verse units failed. A spinner
+    // is no content: the restore deadline covers a long wait.
+    useFirstContent(
+      listDrawn ||
+        (unitsRewayah !== null &&
+          (verseUnitsStatus === 'error' || verseUnitsStatus === 'unavailable')),
+      onFirstContent,
+    );
     // @ai-end
 
     // Expose navigation methods to parent
@@ -352,10 +368,10 @@ const ContinuousListView = forwardRef<
     // (IndoPak) is never used for non-Hafs text.
     const dkFontFamily = getDkFontFamily(mushafRenderer, mushafRewayah);
     // @ai-end
+    // Mushaf 1440 keeps its Hafs text on the QPC path; another rewayah's
+    // text is drawn from its DigitalKhatt words (as on the mushaf pages). @ai
     const isDK =
-      (mushafRenderer === 'dk_v1' ||
-        mushafRenderer === 'dk_v2' ||
-        mushafRenderer === 'dk_indopak') &&
+      (mushafRenderer !== 'qcf_v2' || mushafRewayah !== 'hafs') &&
       mushafPreloadService.initialized &&
       digitalKhattDataService.initialized;
     const subscribedFontMgr = useMushafFontMgr();
@@ -368,7 +384,20 @@ const ContinuousListView = forwardRef<
     const {width: windowWidth} = useWindowDimensions();
     const sidePadding =
       width === undefined ? moderateScale(8) : readingListSidePadding(width); // @ai — the list key's column too
-    const contentWidth = (width ?? windowWidth) - sidePadding * 2;
+    // @ai-start TECH_DEBT #386: on a phone the list keeps out of the side
+    // navigation bar and the cutouts, as the other three modes do (#377).
+    // A tablet passes its measured pane in `width` and keeps its column.
+    const sideInsets =
+      width === undefined
+        ? {left: insets.left, right: insets.right}
+        : {left: 0, right: 0};
+    const sideInsetStyle = sideInsetsFor(sideInsets, screenTreeIsRTL());
+    const contentWidth =
+      (width ?? windowWidth) -
+      sidePadding * 2 -
+      sideInsets.left -
+      sideInsets.right;
+    // @ai-end
 
     // Load annotations for visible surahs
     const loadAnnotationsForSurah = useVerseAnnotationsStore(
@@ -448,7 +477,9 @@ const ContinuousListView = forwardRef<
           // @ai — a rewayah verse row: the page of its first word
           const page = isVerseUnitRow(firstItem.verse)
             ? unitListRef.current?.pageOfRow(firstItem.verse.verse_key)
-            : getPageForVerse(firstItem.verse.verse_key);
+            : digitalKhattDataService.getPageForVerse(
+                firstItem.verse.verse_key,
+              ); // @ai: reads no word
           if (page) onCurrentPageChange?.(page);
         }
       },
@@ -582,9 +613,18 @@ const ContinuousListView = forwardRef<
     return (
       <FlashList
         ref={flashListRef}
+        // @ai TECH_DEBT #386: the side insets as margins, on their own side
+        // in the Arabic UI (readerSideInsets.ts).
+        style={{
+          direction: screenTreeIsRTL() ? 'rtl' : 'ltr',
+          marginLeft: sideInsetStyle.left,
+          marginRight: sideInsetStyle.right,
+        }}
         data={unitList ? unitList.items : items} // @ai
         renderItem={renderItem}
-        extraData={`${(unitList ? bandKeys : playbackVerseKeys).join(',')}-${arabicTextWeight}-${showAllahNameHighlight}-${allahNameHighlightColor}`} // @ai
+        extraData={`${(unitList ? bandKeys : playbackVerseKeys).join(
+          ',',
+        )}-${arabicTextWeight}-${showAllahNameHighlight}-${allahNameHighlightColor}`} // @ai
         getItemType={getItemType}
         keyExtractor={keyExtractor}
         initialScrollIndex={initialScrollIndex}
@@ -597,6 +637,7 @@ const ContinuousListView = forwardRef<
         scrollsToTop={scrollsToTop}
         onViewableItemsChanged={onViewableItemsChanged}
         viewabilityConfig={{itemVisiblePercentThreshold: 50}}
+        onLoad={handleListLoad} // @ai
       />
     );
   },

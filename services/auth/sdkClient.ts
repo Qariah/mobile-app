@@ -135,6 +135,10 @@ export function getQfSdk(): PublicClient {
       // `/auth/v1/...` surface we suffix `/auth` here. Verified live against
       // prelive (Sprint 17 S17.2).
       authBaseUrl: `${apiBase}/auth`,
+      // @ai The SDK's default QuranReflect host is the production gateway.
+      // A prelive token gets 401 there, so a beta build sets the host of
+      // its own environment. Production gets the same URL as the default.
+      quranReflectBaseUrl: `${apiBase}/quran-reflect`,
       // oauth2BaseUrl is unused today because qfOAuth.ts owns the token
       // endpoint (confidential-client constraint), but wiring it keeps the
       // authorize-URL builder pointing at the right Hydra host if a future

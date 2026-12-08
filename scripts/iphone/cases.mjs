@@ -6,10 +6,20 @@
 // controls in Control Center (the Now Playing module). They use the same remote commands
 // (MPRemoteCommandCenter) as the controls on the lock screen.
 
-import {findOne} from './lib/hierarchy.mjs';
+import {findOne, findAll, center} from './lib/hierarchy.mjs';
 import {IOS_BUNDLE_ID} from '../lib/app-ids.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+/**
+ * The track of the QP-07 start state (PLY-04 step 1). The recitation is about 6 min long, so a
+ * pause after a few seconds leaves it mid-track. @ai
+ */
+export const LONG_SURAH = {
+  surah: 'Al-Mulk',
+  search: 'Mulk',
+  qariah: 'Zaynab Talha',
+};
 
 export class CaseFail extends Error {}
 
@@ -124,8 +134,47 @@ async function scrollTo(wda, selector, {maxSwipes = 6} = {}) {
   throw new CaseFail(`not found after scrolling: ${selector}`);
 }
 
-/** Makes sure that a Qariah track plays and the app shows its mini player. */
-async function ensurePlaying(ctx) {
+/**
+ * Goes back to the root screen of the selected tab. It returns the number of taps.
+ *
+ * A tab keeps its stack. QP-05 (`play-pause.yaml`) leaves "All Surahs" (with the search
+ * "Mulk" open) and "Browse Qariahs - Al-Mulk" open on Listen, and the tab bar shows on these
+ * pushed screens. So a tap on the Listen tab can show a pushed screen, not the root with the
+ * recitation cards (#1212).
+ *
+ * iOS pops the stack of a tab to its root when the user taps the selected tab again. That
+ * also works on "All Surahs" in search mode, which has no Back button. So the function taps
+ * `tab` once. Then it taps Back until `rootSelector` shows or the screen has no Back button.
+ */
+export async function popToRoot(
+  wda,
+  rootSelector,
+  {tab = null, maxPops = 4, settleMs = 1200} = {},
+) {
+  let reselected = false;
+  for (let taps = 0; taps < maxPops; taps += 1) {
+    if ((await wda.find(rootSelector)).node) return taps;
+    let target = null;
+    if (tab && !reselected) {
+      reselected = true;
+      target = (await wda.find(tab)).node;
+    }
+    target =
+      target ||
+      (await wda.find({id: 'BackButton'})).node ||
+      (await wda.find('Back')).node;
+    if (!target) return taps;
+    await wda.tapNode(target);
+    await sleep(settleMs);
+  }
+  return maxPops;
+}
+
+/**
+ * Brings Qariah to the front with its tab bar on screen. It closes an open alert, goes back
+ * from a pushed screen and closes the full player. It returns the last screen tree.
+ */
+async function toTabBar(ctx) {
   const {wda} = ctx;
   await wda.activate(IOS_BUNDLE_ID);
   await sleep(1500);
@@ -155,9 +204,23 @@ async function ensurePlaying(ctx) {
     await sleep(1500);
     ({nodes, screen} = await wda.snapshot());
   }
+  return {nodes, screen};
+}
+
+/** Makes sure that a Qariah track plays and the app shows its mini player. */
+async function ensurePlaying(ctx) {
+  const {wda} = ctx;
+  let {nodes, screen} = await toTabBar(ctx);
   if (!findOne(nodes, {id: 'mini-player-play-pause'}, screen)) {
     await wda.tap('.*Listen', {timeoutMs: 10000});
     await sleep(1500);
+    // The Listen tab keeps its stack: go back to its root first (#1212).
+    const taps = await popToRoot(
+      wda,
+      {id: 'recitation-card'},
+      {tab: '.*Listen'},
+    );
+    if (taps > 0) ctx.log(`  Listen: ${taps} tap(s) to the root`);
     // The Listen tab keeps its scroll position: go back to its top.
     for (
       let i = 0;
@@ -188,6 +251,201 @@ async function ensurePlaying(ctx) {
   await ctx.shot('playing');
 }
 
+/**
+ * Qariah in front, on the root of the Listen tab. The tab keeps its stack, so a tap on it can
+ * show a pushed screen (#1212). @ai
+ */
+async function toListenRoot(ctx) {
+  const {wda} = ctx;
+  await toTabBar(ctx);
+  await wda.tap('.*Listen', {timeoutMs: 10000});
+  await sleep(1500);
+  const taps = await popToRoot(wda, {id: 'recitation-card'}, {tab: '.*Listen'});
+  if (taps > 0) ctx.log(`  Listen: ${taps} tap(s) to the root`);
+}
+
+/**
+ * The first element of `selector` that a tap can reach above the mini player, or null. The
+ * mini player shows the title and the qariah of its track, so a text selector can match it
+ * too: on 2026-11-30 ".*Zaynab Talha.*" matched the mini player of Al-Qalam, not the row of
+ * Al-Mulk (#1327). The mini player cannot close (TECH_DEBT #227). An element in the top
+ * quarter (under the header of a list) does not count either. @ai
+ */
+export function aboveMiniPlayer(nodes, selector, screen) {
+  const bar =
+    findOne(nodes, {id: 'mini-player-bar'}, screen) ||
+    findOne(nodes, {id: 'mini-player-expand'}, screen);
+  const bottom = bar ? bar.rect.y : screen.y + screen.height * 0.8;
+  const top = screen.y + screen.height * 0.25;
+  return (
+    findAll(nodes, selector, screen).find(n => {
+      const {y} = center(n.rect);
+      return y > top && y < bottom;
+    }) || null
+  );
+}
+
+/** Scrolls a list down until a tap can reach `selector` above the mini player, then taps it. */
+async function tapAboveMiniPlayer(wda, selector, {maxSwipes = 25} = {}) {
+  for (let i = 0; i <= maxSwipes; i += 1) {
+    const {nodes, screen} = await wda.snapshot({alerts: false});
+    const node = aboveMiniPlayer(nodes, selector, screen);
+    if (node) {
+      await wda.tapNode(node);
+      return node;
+    }
+    const x = screen.width / 2;
+    await wda.swipe(
+      {x, y: screen.height * 0.7},
+      {x, y: screen.height * 0.3},
+      0.3,
+    );
+    await sleep(800);
+  }
+  throw new CaseFail(`not found above the mini player: ${selector}`);
+}
+
+/**
+ * Plays `LONG_SURAH` from the root of the Listen tab, on the path of
+ * `.maestro/subflows/play-al-mulk.yaml`. That subflow cannot tell the row of the qariah from
+ * the mini player (see `aboveMiniPlayer`), so the case does the steps itself. @ai
+ */
+async function playLongSurah(ctx) {
+  const {wda} = ctx;
+  // The background-playback prompt (S33) can come up over any screen.
+  const notNow = (await wda.find('NOT NOW')).node;
+  if (notNow) {
+    await wda.tapNode(notNow);
+    await sleep(800);
+  }
+  // The "Surahs" tile is at the top of the Listen root.
+  for (let i = 0; i < 3 && !(await wda.find('Surahs')).node; i += 1) {
+    const {screen} = await wda.snapshot({alerts: false});
+    const x = screen.width / 2;
+    await wda.swipe(
+      {x, y: screen.height * 0.3},
+      {x, y: screen.height * 0.8},
+      0.25,
+    );
+    await sleep(800);
+  }
+  await wda.tap('Surahs', {timeoutMs: 10000});
+  await sleep(1500);
+  // The search keeps its last text, so find the field by its placeholder or by that text.
+  await wda.tap(`(Search surahs.*|${LONG_SURAH.search})`, {timeoutMs: 10000});
+  await wda.eraseText(30);
+  await wda.type(LONG_SURAH.search);
+  await wda.hideKeyboard();
+  await sleep(800);
+  await wda.tap(`.*${LONG_SURAH.surah}.*`, {timeoutMs: 10000});
+  await sleep(3000);
+  // The qariahs are in alphabetical order, so the row can be at the end of the list.
+  await tapAboveMiniPlayer(wda, `.*${LONG_SURAH.qariah}.*`);
+  await sleep(3000);
+  // On iOS a tap on a recitation opens the full player. Close it to reach the mini player.
+  const close = (await wda.find({id: 'player-close'})).node;
+  if (close) {
+    await wda.tapNode(close);
+    await sleep(1500);
+  }
+}
+
+/**
+ * Clears the reader restore of the next launch (`lastScreenWasMushaf`, app/mushaf.tsx): it
+ * opens the reader from the Mushaf tab, then closes it with Back. The reader writes `false`
+ * when it unmounts, so the next cold launch opens on the tabs, not in the reader. Why: at the
+ * trains of 2026-12-02-2 and 2026-12-04, QP-07 failed its first try after the smoke batch.
+ * `03-mushaf-open` leaves the flag true. The runner's `clearState` reinstalls the app but the
+ * phone keeps the App Group container (TECH_DEBT #289, .maestro/subflows/leave-restored-reader.yaml),
+ * and the onboarding launch does not restore the reader. So the stale flag waits until the
+ * force-quit and launch of QP-07, which restore the reader; the reader has no mini player.
+ * `prepare` is for the unit tests. @ai
+ */
+export async function clearReaderRestore(
+  ctx,
+  {
+    tabLabel = 'Mushaf',
+    surah = '.*Al-Fatihah.*',
+    marker = {id: 'mushaf-settings-button'},
+    prepare = toTabBar,
+    settleMs = 1500,
+    openMs = 10000,
+  } = {},
+) {
+  const {wda, log} = ctx;
+  await prepare(ctx);
+  const tab = (await wda.find(tabLabel)).node;
+  if (tab) {
+    await wda.tapNode(tab);
+    await sleep(settleMs);
+  }
+  // The Mushaf tab shows the surah list (2026-12-04, build 5342): open the reader from its
+  // first row, so that the reader mounts and then unmounts. Only the unmount writes false.
+  let opened = Boolean((await wda.find(marker)).node);
+  if (!opened) {
+    const row = (await wda.find(surah)).node;
+    check(row, `no "${surah}" row on the ${tabLabel} tab to open the reader`);
+    await wda.tapNode(row);
+    const seen = await wda
+      .waitFor(marker, {timeoutMs: openMs})
+      .catch(() => null);
+    check(seen, 'the Mushaf reader did not open from the surah list');
+    opened = true;
+  }
+  let backs = 0;
+  for (let i = 0; i < 3 && (await wda.find(marker)).node; i += 1) {
+    const back =
+      (await wda.find({id: 'BackButton'})).node ||
+      (await wda.find('Back')).node;
+    if (!back) break;
+    await wda.tapNode(back);
+    backs += 1;
+    await sleep(settleMs);
+  }
+  check(
+    !(await wda.find(marker)).node,
+    'the Mushaf reader is still open after Back (the next launch restores it)',
+  );
+  log(
+    `  reader restore cleared (${
+      tab ? 'Mushaf tab' : 'no Mushaf tab'
+    }, reader opened, ${backs} Back)`,
+  );
+}
+
+/**
+ * The start state of QP-07, as in PLY-04 step 1 (#1327): a long surah plays, then it pauses
+ * mid-track. Without it the case plays the track that the last run left. On 2026-11-30 that
+ * was An-Nas at its end: the play ended the track at once, and the case failed 3 times.
+ * `prepare` and `play` are for the unit tests. @ai
+ */
+export async function playLongSurahThenPause(
+  ctx,
+  {playMs = 5000, prepare = toListenRoot, play = playLongSurah} = {},
+) {
+  const {wda, log} = ctx;
+  await prepare(ctx);
+  await play(ctx);
+  // The mini player offers Pause when the audio plays.
+  const pause = await wda.waitFor(
+    {id: 'mini-player-play-pause', text: 'Pause'},
+    {timeoutMs: 10000},
+  );
+  const track = (await wda.find({id: 'mini-player-expand'})).node?.label;
+  check(
+    new RegExp(`${LONG_SURAH.surah}.*${LONG_SURAH.qariah}`).test(track || ''),
+    `the start state plays "${track}", not ${LONG_SURAH.surah} by ${LONG_SURAH.qariah}`,
+  );
+  await sleep(playMs);
+  await wda.tapNode(pause.node);
+  await wda.waitFor(
+    {id: 'mini-player-play-pause', text: 'Play'},
+    {timeoutMs: 5000},
+  );
+  log(`  start state: "${track}" paused after ${playMs / 1000} s`);
+  await ctx.shot('start-state-paused');
+}
+
 export const CASES = {
   /** QP-06 → BGA-01, BGA-02: the audio continues while locked; the system controls work. */
   'QP-06': async ctx => {
@@ -198,7 +456,9 @@ export const CASES = {
     await ctx.shot('control-center-before-lock');
     check(
       before.present && before.playing,
-      `Now Playing is not playing Qariah before the lock (${JSON.stringify(before.title)})`,
+      `Now Playing is not playing Qariah before the lock (${JSON.stringify(
+        before.title,
+      )})`,
     );
     log(`  before the lock: "${before.title}" at ${before.elapsed} s, playing`);
     await closeControlCenter(wda);
@@ -221,7 +481,9 @@ export const CASES = {
           after.elapsed - before.elapsed >= 50;
     check(
       moved,
-      `the position moved ${after.elapsed - before.elapsed} s in 60 s (title ${before.title} → ${after.title})`,
+      `the position moved ${after.elapsed - before.elapsed} s in 60 s (title ${
+        before.title
+      } → ${after.title})`,
     );
     // BGA-02: pause and play from the system controls.
     await wda.tapNode(after.pause);
@@ -251,10 +513,8 @@ export const CASES = {
   /** QP-07 → PLY-04: after a force-quit, a tap on play in the first second starts the audio. */
   'QP-07': async ctx => {
     const {wda, log} = ctx;
-    await ensurePlaying(ctx);
-    const button = await wda.find({id: 'mini-player-play-pause'});
-    if (button.node?.label === 'Pause') await wda.tapNode(button.node);
-    await sleep(1000);
+    await clearReaderRestore(ctx);
+    await playLongSurahThenPause(ctx);
     await wda.terminate(IOS_BUNDLE_ID);
     await sleep(1500);
     const started = Date.now();
@@ -342,7 +602,9 @@ export const CASES = {
       `the system still shows "${np.title}" playing`,
     );
     log(
-      `  Now Playing after the clear: ${np.present ? `"${np.title}", playing=${np.playing}` : 'no Qariah card'}`,
+      `  Now Playing after the clear: ${
+        np.present ? `"${np.title}", playing=${np.playing}` : 'no Qariah card'
+      }`,
     );
     // The new play works (#235).
     await ensurePlaying(ctx);

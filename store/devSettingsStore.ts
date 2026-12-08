@@ -1,6 +1,6 @@
 import {create} from 'zustand';
 import {persist} from 'zustand/middleware';
-import {guardedJSONStorage} from '@/services/storage/hydrationGuardedStorage';
+import {persistStorage} from '@/utils/storage'; // @ai
 
 interface DevSettingsState {
   showFloatingDevMenu: boolean;
@@ -36,7 +36,7 @@ export const useDevSettingsStore = create<DevSettingsState>()(
     }),
     {
       name: 'dev-settings-store',
-      storage: guardedJSONStorage('dev-settings-store'),
+      storage: persistStorage(), // @ai
     },
   ),
 );

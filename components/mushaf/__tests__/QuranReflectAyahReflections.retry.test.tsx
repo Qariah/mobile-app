@@ -136,6 +136,125 @@ describe('an errored verse', () => {
     expect(mockProvider).toHaveBeenCalledTimes(2);
   });
 
+  it('fetches again while the row stays mounted, and shows the card (#1316)', async () => {
+    mockProvider.mockRejectedValueOnce(new Error('offline'));
+    const view = await mountOnce(27, 4);
+    expect(mockProvider).toHaveBeenCalledTimes(1);
+    expect(view.toJSON()).toBeNull();
+
+    mockProvider.mockResolvedValueOnce([
+      {
+        id: '2',
+        author: {name: 'Author', handle: 'author', verified: false},
+        body: 'A reflection on 27:4',
+        likesCount: 0,
+        commentsCount: 0,
+        publishedAt: '2026-11-01T00:00:00Z',
+        url: 'https://example.test/r/2',
+        language: 'en',
+      },
+    ]);
+
+    // Before the wait ends: no fetch, no card.
+    await act(async () => {
+      jest.advanceTimersByTime(RETRY_BASE_MS - 1);
+    });
+    expect(mockProvider).toHaveBeenCalledTimes(1);
+    expect(view.toJSON()).toBeNull();
+
+    // The wait ends with the row still mounted: the row fetches again.
+    await act(async () => {
+      jest.advanceTimersByTime(1);
+      await Promise.resolve();
+    });
+    expect(mockProvider).toHaveBeenCalledTimes(2);
+    expect(mockProvider).toHaveBeenLastCalledWith(27, 4, 'en');
+    expect(view.getByText('A reflection on 27:4')).toBeTruthy();
+
+    // A loaded verse sets no more timers.
+    await act(async () => {
+      jest.advanceTimersByTime(RETRY_MAX_MS * 2);
+    });
+    expect(mockProvider).toHaveBeenCalledTimes(2);
+    view.unmount();
+  });
+
+  it('doubles the wait for a mounted row after a second failure', async () => {
+    mockProvider.mockRejectedValue(new Error('offline'));
+    const view = await mountOnce(27, 6);
+    await act(async () => {
+      jest.advanceTimersByTime(RETRY_BASE_MS);
+      await Promise.resolve();
+    });
+    expect(mockProvider).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      jest.advanceTimersByTime(2 * RETRY_BASE_MS - 1);
+    });
+    expect(mockProvider).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      jest.advanceTimersByTime(1);
+      await Promise.resolve();
+    });
+    expect(mockProvider).toHaveBeenCalledTimes(3);
+
+    // An unmount clears the timer.
+    view.unmount();
+    jest.advanceTimersByTime(RETRY_MAX_MS * 2);
+    expect(mockProvider).toHaveBeenCalledTimes(3);
+  });
+
+  it('shows no spinner card while a retry is in flight (#1316)', async () => {
+    mockProvider.mockRejectedValueOnce(new Error('offline'));
+    const view = await mountOnce(27, 7);
+    expect(view.toJSON()).toBeNull();
+
+    let settle: (value: unknown) => void = () => undefined;
+    mockProvider.mockReturnValueOnce(
+      new Promise(resolve => {
+        settle = resolve;
+      }),
+    );
+    await act(async () => {
+      jest.advanceTimersByTime(RETRY_BASE_MS);
+      await Promise.resolve();
+    });
+    // The retry runs, and the row stays empty: no spinner card moves the text.
+    expect(mockProvider).toHaveBeenCalledTimes(2);
+    expect(view.toJSON()).toBeNull();
+
+    await act(async () => {
+      settle([]);
+      await Promise.resolve();
+    });
+    expect(view.toJSON()).toBeNull();
+    view.unmount();
+  });
+
+  it('shows the spinner card on the first fetch', async () => {
+    mockProvider.mockReturnValueOnce(new Promise(() => undefined));
+    const view = await mountOnce(27, 8);
+    expect(view.toJSON()).not.toBeNull();
+    view.unmount();
+  });
+
+  it('fetches once when two mounted rows of one verse reach the wait (#1316)', async () => {
+    mockProvider.mockRejectedValue(new Error('offline'));
+    const first = await mountOnce(27, 9);
+    const second = await mountOnce(27, 9);
+    // The second row mounts after the failure, inside the wait: no fetch.
+    expect(mockProvider).toHaveBeenCalledTimes(1);
+
+    // Both rows set a timer to the same end of the wait.
+    await act(async () => {
+      jest.advanceTimersByTime(RETRY_BASE_MS);
+      await Promise.resolve();
+    });
+    expect(mockProvider).toHaveBeenCalledTimes(2);
+    first.unmount();
+    second.unmount();
+  });
+
   it('does not fetch a loading verse twice', async () => {
     let settle: (value: unknown) => void = () => undefined;
     mockProvider.mockReturnValueOnce(

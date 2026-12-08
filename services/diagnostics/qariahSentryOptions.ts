@@ -16,6 +16,7 @@ import {
   DIAGNOSTIC_BUILD_FLAG,
   SENTRY_REPLAY_ENABLED,
 } from '@/services/diagnostics/diagnostics';
+import {isMinor} from '@/services/ageSignals/minor'; // @ai RFC-027
 import {startMemoryWatch} from '@/services/diagnostics/memoryWatch';
 import {applyPerProcessEventBudget} from '@/services/diagnostics/sentryEventBudget';
 import {
@@ -61,6 +62,9 @@ function qariahSentryRelease(): string | undefined {
  * @ai
  */
 export function qariahSentryOptions(): Partial<SentryOptions> {
+  // @ai RFC-027 (#1068, owner answer 2a): no session replay for a minor. The
+  // saved band is a synchronous read; a band that arrives later pauses it.
+  const replay = SENTRY_REPLAY_ENABLED && !isMinor();
   return {
     // Diagnostic/replay builds trace every session (1.0) so the Hermes profiler
     // below covers the whole session incl. the play→freeze window; prod stays 0.2.
@@ -103,7 +107,7 @@ export function qariahSentryOptions(): Partial<SentryOptions> {
     // when an error/crash fires (cheap when nothing's wrong, high value when it
     // is). Session sampling is opt-in via EXPO_PUBLIC_SENTRY_REPLAY_SESSION_RATE
     // (default 0 → on-error only). All text/images/vectors masked for privacy.
-    integrations: SENTRY_REPLAY_ENABLED
+    integrations: replay
       ? [
           Sentry.mobileReplayIntegration({
             maskAllText: true,
@@ -114,8 +118,8 @@ export function qariahSentryOptions(): Partial<SentryOptions> {
           Sentry.hermesProfilingIntegration(),
         ]
       : [],
-    replaysOnErrorSampleRate: SENTRY_REPLAY_ENABLED ? 1.0 : 0,
-    replaysSessionSampleRate: SENTRY_REPLAY_ENABLED
+    replaysOnErrorSampleRate: replay ? 1.0 : 0,
+    replaysSessionSampleRate: replay
       ? Number(process.env.EXPO_PUBLIC_SENTRY_REPLAY_SESSION_RATE) || 0
       : 0,
     // QARIAHV2-5 — sim/Debug builds report SIGABRT from RNS's
@@ -148,6 +152,13 @@ export function qariahSentryOptions(): Partial<SentryOptions> {
       // /'CommunityReflectionsContent' (AyahCommunityReflections.tsx /
       // CommunityReflectionsContent.tsx). NB the regex now includes the iOS -1005
       // "network connection was lost" string, which the prior pattern missed.
+      // @ai #1248 (QARIAHV2-97) — the English regex misses a localized iOS
+      // message (the Arabic -1009 "no internet connection" text) and a TLS
+      // failure (#1080, "SSL error"). expo/fetch throws `fetch failed: <native
+      // message>` only when the native request start fails (a transport failure
+      // in practice; a bad URL or an ATS refusal would also match). An HTTP status
+      // does not throw. For these best-effort sources, drop the prefix in every
+      // locale. Drop it here only; other sources keep the event.
       const scope =
         typeof event.tags?.scope === 'string' ? event.tags.scope : undefined;
       const source =
@@ -160,6 +171,7 @@ export function qariahSentryOptions(): Partial<SentryOptions> {
       if (isBestEffortSync || isBestEffortReflections) {
         const msg = event.message ?? event.exception?.values?.[0]?.value ?? '';
         if (
+          /^fetch failed:/i.test(msg) || // @ai #1248
           /network request failed|failed to fetch|network connection was lost|connection was lost|timed out|timeout|abort|50[234]\b/i.test(
             msg,
           )

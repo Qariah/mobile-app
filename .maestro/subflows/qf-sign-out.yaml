@@ -1,0 +1,20 @@
+# @ai
+# Reusable: sign out of Qariah from Settings (AUTH-03). Start on the Settings tab, signed in.
+# The row label is "Sign out, Your data stays on this device" on both platforms; the dialog
+# has its own "Sign out" button under its title.
+appId: com.qariah.app
+---
+- scrollUntilVisible:
+    element: ".*Sign out, Your data stays.*"
+    direction: DOWN
+    centerElement: true
+- tapOn: ".*Sign out, Your data stays.*"
+- extendedWaitUntil:
+    visible: "Sign out of Qariah\\?"
+    timeout: 15000
+- tapOn:
+    text: "Sign out"
+    below: "Sign out of Qariah\\?"
+- extendedWaitUntil:
+    visible: ".*Sign in to Qariah.*"
+    timeout: 10000

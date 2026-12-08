@@ -5,12 +5,14 @@
  *
  * Rows stay Hafs-keyed: a verse of another rewayah that starts inside a
  * Hafs verse (the later part of a split Hafs verse) is stored at a
- * mid-verse anchor, Warsh 1:7 at "1:7:5". The Hafs verse sheet, the Hafs
- * player and list rows read rows by their exact verse_key, as before verse
- * units; so does the Hafs page (HAFS_SHOWN_UNITS.unitKeysForStoredVerse):
- * a mid-verse anchor is no Hafs verse key and is not painted in Hafs, so
- * the page never shows a mark that the sheet calls absent and cannot
- * remove. Such a row shows in its own rewayah (Bookmarks list, its mushaf).
+ * mid-verse anchor, Warsh 1:7 at "1:7:5". The Hafs player and list rows
+ * read rows by their exact verse_key, as before verse units; so does the
+ * Hafs page for a colour (HAFS_SHOWN_UNITS.unitKeysForStoredVerse): a
+ * mid-verse colour row is not painted in Hafs. A BOOKMARK row of another
+ * rewayah at a mid-verse anchor tints the Hafs verse that holds it, and the
+ * Hafs sheet reports it and removes it (#1138, TECH_DEBT #414, owner
+ * 2026-11-25), so the page never shows a mark that the sheet calls absent
+ * and cannot remove.
  *
  * The real annotations store, the real Hafs-page layer mapping (SkiaPage's
  * and ContinuousMushafView's sources) and the real sheet hooks and actions;
@@ -174,12 +176,30 @@ beforeEach(() => {
 });
 
 describe('a Warsh verse that starts inside a Hafs verse (Warsh 1:7, "1:7:5")', () => {
-  it('its bookmark: no mark in Hafs; bookmarking Hafs 1:7 there and back leaves it alone', async () => {
+  // @ai-start Qariah (#1138, TECH_DEBT #414)
+  it('its bookmark tints Hafs 1:7, the Hafs sheet reads it, and unbookmark removes the row', async () => {
+    setStoredRows(['1:7:5'], {}, 'warsh');
+    const sheet = sheets(['1:6', '1:7']);
+    const none = {bookmarked: false, color: null};
+    const marked = {bookmarked: true, color: null};
+    // The Hafs list row dot still reads the exact key only (VerseItem).
+    expect(seen(sheet, '1:7')).toEqual({
+      page: marked,
+      sheet: marked,
+      dot: false,
+    });
+    expect(seen(sheet, '1:6')).toEqual({page: none, sheet: none, dot: false});
+
+    await run(() => setSelectionBookmarked(hafsSelection('1:7'), false));
+    expect(seen(sheet, '1:7')).toEqual({page: none, sheet: none, dot: false});
+    expect(service.removeBookmark.mock.calls).toEqual([['1:7'], ['1:7:5']]);
+    expect(useVerseAnnotationsStore.getState().bookmarkRows).toEqual({});
+    sheet.unmount();
+  });
+
+  it('bookmark on writes only the Hafs row, as before; off removes both rows', async () => {
     setStoredRows(['1:7:5'], {}, 'warsh');
     const sheet = sheets(['1:7']);
-    const none = {bookmarked: false, color: null};
-    expect(seen(sheet, '1:7')).toEqual({page: none, sheet: none, dot: false});
-
     await run(() => setSelectionBookmarked(hafsSelection('1:7'), true));
     const marked = {bookmarked: true, color: null};
     expect(seen(sheet, '1:7')).toEqual({
@@ -188,16 +208,71 @@ describe('a Warsh verse that starts inside a Hafs verse (Warsh 1:7, "1:7:5")', (
       dot: true,
     });
     expect(service.addBookmark.mock.calls).toEqual([['1:7', 1, 7, 'hafs']]);
+    expect(
+      Object.keys(useVerseAnnotationsStore.getState().bookmarkRows).sort(),
+    ).toEqual(['1:7', '1:7:5']);
 
     await run(() => setSelectionBookmarked(hafsSelection('1:7'), false));
-    // No tint is left behind, and Warsh 1:7 keeps its own bookmark.
+    const none = {bookmarked: false, color: null};
     expect(seen(sheet, '1:7')).toEqual({page: none, sheet: none, dot: false});
-    expect(service.removeBookmark.mock.calls).toEqual([['1:7']]);
-    expect(
-      Object.keys(useVerseAnnotationsStore.getState().bookmarkRows),
-    ).toEqual(['1:7:5']);
+    expect(service.removeBookmark.mock.calls).toEqual([['1:7'], ['1:7:5']]);
     sheet.unmount();
   });
+
+  it('unbookmark removes only the rows inside the selected verses, not a neighbour', async () => {
+    // Warsh 1:6 ("1:7:1") and 1:7 ("1:7:5") are inside Hafs 1:7; a Qalun
+    // row inside Hafs 2:255 and a Hafs bookmark on 1:6 are neighbours.
+    setStoredRows(['1:7:1', '1:7:5'], {}, 'warsh');
+    useVerseAnnotationsStore.getState().addBookmark('2:255:3', 'qalun');
+    useVerseAnnotationsStore.getState().addBookmark('1:6', 'hafs');
+    const sheet = sheets(['1:6', '1:7', '2:255']);
+    expect(sheet.of('1:7').bookmarked).toBe(true);
+    expect(sheet.of('2:255').bookmarked).toBe(true);
+
+    await run(() => setSelectionBookmarked(hafsSelection('1:7'), false));
+    expect(service.removeBookmark.mock.calls).toEqual([
+      ['1:7'],
+      ['1:7:1'],
+      ['1:7:5'],
+    ]);
+    expect(
+      Object.keys(useVerseAnnotationsStore.getState().bookmarkRows).sort(),
+    ).toEqual(['1:6', '2:255:3']);
+    expect(seen(sheet, '1:7').sheet.bookmarked).toBe(false);
+    expect(seen(sheet, '1:6').sheet.bookmarked).toBe(true);
+    expect(seen(sheet, '2:255').page.bookmarked).toBe(true);
+    expect(seen(sheet, '2:255').sheet.bookmarked).toBe(true);
+    sheet.unmount();
+  });
+
+  it('a Hafs row at a word anchor, or an anchor no Hafs verse holds, marks nothing in Hafs', async () => {
+    setStoredRows(['1:7:5'], {}, 'hafs');
+    useVerseAnnotationsStore.getState().addBookmark('1:8:2', 'warsh');
+    useVerseAnnotationsStore.getState().addBookmark('01:7:3', 'warsh');
+    const sheet = sheets(['1:7']);
+    const none = {bookmarked: false, color: null};
+    expect(seen(sheet, '1:7')).toEqual({page: none, sheet: none, dot: false});
+
+    await run(() => setSelectionBookmarked(hafsSelection('1:7'), false));
+    expect(service.removeBookmark.mock.calls).toEqual([['1:7']]);
+    expect(
+      Object.keys(useVerseAnnotationsStore.getState().bookmarkRows).sort(),
+    ).toEqual(['01:7:3', '1:7:5', '1:8:2']);
+    sheet.unmount();
+  });
+
+  it('the sheet follows the store: a Warsh row added or removed later updates it', () => {
+    const sheet = sheets(['1:7']);
+    expect(sheet.of('1:7').bookmarked).toBe(false);
+    act(() =>
+      useVerseAnnotationsStore.getState().addBookmark('1:7:5', 'warsh'),
+    );
+    expect(sheet.of('1:7').bookmarked).toBe(true);
+    act(() => useVerseAnnotationsStore.getState().removeBookmark('1:7:5'));
+    expect(sheet.of('1:7').bookmarked).toBe(false);
+    sheet.unmount();
+  });
+  // @ai-end
 
   it('its colour: no colour in Hafs; colouring Hafs 1:7 and removing it leaves it alone', async () => {
     setStoredRows([], {'1:7:5': 'green'}, 'warsh');
@@ -274,12 +349,17 @@ it('every Hafs verse of the fixture: the page marks exactly what the sheet and t
 
   const sheet = sheets(hafsKeys);
   let marked = 0;
+  let heldOnly = 0; // @ai (#1138)
   for (const key of hafsKeys) {
     const {page, sheet: reported, dot} = seen(sheet, key);
     expect({key, ...page}).toEqual({key, ...reported});
-    expect(dot).toBe(reported.bookmarked);
+    // @ai Qariah (#1138): the row dot reads the exact key; a verse marked
+    // only by another rewayah's word-anchor bookmark has no dot.
+    if (dot) expect(reported.bookmarked).toBe(true);
+    if (reported.bookmarked && !dot) heldOnly++;
     if (reported.bookmarked || reported.color) marked++;
   }
   expect(marked).toBeGreaterThan(10);
+  expect(heldOnly).toBeGreaterThan(0); // @ai (#1138)
   sheet.unmount();
 });

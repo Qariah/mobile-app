@@ -11,10 +11,10 @@
  *
  * Render-state matrix:
  *
- *   loading        → spinner card
+ *   loading        → spinner card on the first fetch; null on a retry
  *   empty          → null (no DOM — keep the Mushaf clean)
  *   error          → null (silent — the provider reports to Sentry);
- *                    a mount after the back-off fetches again (below)
+ *                    the row fetches again after the back-off (below)
  *   1 reflection   → 1 reflection card
  *   N>1            → 1 reflection card + "View N-1 more" link
  *
@@ -30,7 +30,9 @@
  * scrolling away and back does not refetch. An errored verse is the
  * exception (TECH_DEBT #388): a mount 30 s or more after the failure
  * fetches again, and each further failure doubles the wait, to at most
- * 5 min (`retryDelayMs`). The provider
+ * 5 min (`retryDelayMs`). A row that stays mounted sets a timer to the end
+ * of the wait and fetches then (#1316): List view keeps the rows near the
+ * screen mounted, so a retry only on mount never ran there. The provider
  * (`services/userState/communityReflectionsProvider.ts`) shares the request
  * with the action-sheet popup.
  */
@@ -162,6 +164,29 @@ export function QuranReflectAyahReflections({
   }, [verseKey, surahNumber, ayahNumber]);
 
   const entry = cache.get(verseKey);
+
+  // @ai — #1316: a row that stays mounted fetches an errored verse again
+  // when its wait ends. A mount alone is not enough: List view keeps the
+  // rows near the screen mounted.
+  const retryAt =
+    entry?.state === 'error'
+      ? (entry.failedAt ?? 0) + retryDelayMs(entry.failures ?? 1)
+      : undefined;
+  useEffect(() => {
+    if (retryAt === undefined) return undefined;
+    const retry = () => {
+      // Another row of the same verse can have fetched first.
+      if (needsFetch(cache.get(verseKey), Date.now())) {
+        void fetchReflections(verseKey, surahNumber, ayahNumber);
+      }
+    };
+    const timer = setTimeout(retry, Math.max(0, retryAt - Date.now()));
+    return () => clearTimeout(timer);
+  }, [retryAt, verseKey, surahNumber, ayahNumber]);
+
+  // @ai — #1316: only the first fetch shows the spinner card. A retry of an
+  // errored row stays empty, so the text below it does not move.
+  if (entry?.state === 'loading' && (entry.failures ?? 0) > 0) return null;
 
   if (!entry || entry.state === 'loading') {
     return (

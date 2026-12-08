@@ -16,6 +16,8 @@ import {
   deviceLanguagesWithoutOverride,
   syncIosAppLanguage,
 } from './qariahIosLanguage';
+// Qariah: the lab language switch of a lab UX preview build (#1479).
+import {labUxPreviewLanguage} from '@/config/qariahLabUxPreview';
 
 export {SUPPORTED_LANGUAGES, type AppLanguage};
 export type LanguagePreference = 'system' | AppLanguage;
@@ -64,6 +66,12 @@ export function getDeviceLanguage(): AppLanguage {
   return SOURCE_LANGUAGE;
 }
 
+// Qariah: the lab language, when it is an available language (#1479).
+function qariahLabLanguage(): AppLanguage | null {
+  const language = labUxPreviewLanguage();
+  return isAvailableLanguage(language) ? language : null;
+}
+
 export function resolveLanguage(
   preference: LanguagePreference = getLanguagePreference(),
 ): AppLanguage {
@@ -75,7 +83,9 @@ export function isRTLLanguage(language: AppLanguage): boolean {
 }
 
 /** Language for this app session. Fixed until the next launch. */
-export const currentLanguage: AppLanguage = resolveLanguage();
+// Qariah: a lab UX preview build can fix the language (config/qariahLabUxPreview.ts, #1479).
+export const currentLanguage: AppLanguage =
+  qariahLabLanguage() ?? resolveLanguage();
 
 /** Registry entry for `currentLanguage` (see i18n/languages.ts). */
 export const currentLanguageConfig = getLanguageConfig(currentLanguage);

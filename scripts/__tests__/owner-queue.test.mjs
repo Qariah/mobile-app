@@ -16,12 +16,20 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {
+  DISK_JANITOR_KEY,
   FIXER_LABEL,
   KINDS,
   LABEL,
   REPLY_KINDS,
   answerBody,
+  diskFloorOf,
+  diskPlan,
+  escalateRefusal,
+  escalatesOnAsk,
   handoverRefusal,
+  isDiskShortfall,
+  lateRecordOf,
+  macFreeReadings,
   defaultReply,
   dropOverlap,
   escalationEmail,
@@ -40,6 +48,7 @@ import {
   validateAsk,
 } from '../lib/owner-queue.mjs';
 import {parseEvents} from '../lib/promotion-approval.mjs';
+import {QUEUE_KEY as JANITOR_QUEUE_KEY} from '../disk-janitor.mjs';
 
 const CLI = fileURLToPath(new URL('../owner-queue.mjs', import.meta.url));
 
@@ -468,6 +477,10 @@ describe('the CLI usage exits (no GitHub call)', () => {
     assert.equal(run(['answer']).status, 2);
     assert.equal(run(['answer', '12']).status, 2);
   });
+  it('exits 2 on disk or escalate with no number (@ai)', () => {
+    assert.equal(run(['disk']).status, 2);
+    assert.equal(run(['escalate']).status, 2);
+  });
 });
 
 describe('handoverRefusal', () => {
@@ -497,6 +510,256 @@ describe('handoverRefusal', () => {
     assert.match(
       handoverRefusal({state: 'open', labels: L(FIXER_LABEL)}),
       /not an owner-queue issue/,
+    );
+  });
+});
+
+// @ai The state check before an escalation (2026-11-30, work order #1332). #1310 asked the
+// owner to free disk on the Mac, which the Disk Janitor does; #1328 asked him to press
+// "Run now" on a digest routine that had run and opened PR #1312.
+describe('a disk shortfall goes to the Disk Janitor, not the owner', () => {
+  // The words of #1310 (filed by the Release Auditor, 2026-11-30).
+  const i1310 = {
+    title:
+      'Audit 5228 F1: the Mac has 22 GB free, below the 28 GB build floor, so the auditor cannot build the candidate',
+    body: 'Set-up step 4 (disk floor). `disk-floor: FAIL only 22 GB free on $HOME. A build step needs 28 GB.` Fix: free at least 6 GB.',
+    kind: 'info',
+    key: 'audit-5228-f1',
+  };
+  it('the janitor key is the one that scripts/disk-janitor.mjs files', () => {
+    assert.equal(DISK_JANITOR_KEY, JANITOR_QUEUE_KEY);
+  });
+  it('#1310 is a disk shortfall; so is an action of a run held at the disk floor', () => {
+    assert.equal(isDiskShortfall(i1310), true);
+    assert.equal(
+      isDiskShortfall({
+        kind: 'action',
+        title: 'The auto-sprint held at the disk floor',
+        body: '24 GB free.',
+      }),
+      true,
+    );
+  });
+  it('a decision stays the owner: the janitor list, a lesson that recurs', () => {
+    assert.equal(
+      isDiskShortfall({
+        kind: 'decision',
+        key: DISK_JANITOR_KEY,
+        title: 'Disk: 3 deletes for the owner to choose (12 GB)',
+        body: 'The low-water mark is 40 GB, and a build needs 28 GB.',
+      }),
+      false,
+    );
+    assert.equal(
+      isDiskShortfall({...i1310, kind: 'info', key: DISK_JANITOR_KEY}),
+      false,
+    );
+    assert.equal(
+      isDiskShortfall({
+        kind: 'decision',
+        key: 'lesson-escalate-l-002',
+        title: 'Lesson L-002 recurred after its guard merged',
+        body: 'Lesson L-002 (the disk floor stops a run) recurred.',
+      }),
+      false,
+    );
+  });
+  it('free space with no Mac disk floor is not a disk shortfall (a phone, a plain number)', () => {
+    assert.equal(isDiskShortfall({kind: 'action', title: 'Free 7 GB'}), false);
+    assert.equal(
+      isDiskShortfall({
+        kind: 'action',
+        title: 'The iPhone 15 Pro has 1 GB free; the install failed',
+      }),
+      false,
+    );
+  });
+  it('parseQueueIssue marks the item, and escalationPlan never sends it', () => {
+    const d = parseQueueIssue(
+      issue(8, {
+        kind: 'action',
+        priority: 'P1',
+        title: 'Free 6 GB on the Mac: 22 GB free, below the 28 GB build floor',
+      }),
+    );
+    const other = parseQueueIssue(
+      issue(9, {kind: 'action', priority: 'P1', title: 'Create the App ID'}),
+    );
+    assert.equal(d.disk, true);
+    assert.equal(other.disk, false);
+    const p = escalationPlan([d, other], {hourPT: 9});
+    assert.deepEqual(
+      p.batch.map(i => i.number),
+      [9],
+    );
+    const p0 = escalationPlan([{...d, priority: 'P0'}], {hourPT: 14});
+    assert.deepEqual(p0.now, []);
+  });
+  it('a P1 disk shortfall from a session is not escalated at once; another P1 is', () => {
+    const s = 'local_12345678-1234-1234-1234-123456789abc';
+    assert.equal(
+      escalatesOnAsk({
+        session: s,
+        priority: 'P1',
+        kind: 'action',
+        title: i1310.title,
+      }),
+      false,
+    );
+    assert.equal(
+      escalatesOnAsk({
+        session: s,
+        priority: 'P1',
+        kind: 'action',
+        title: 'Log in to Expo',
+      }),
+      true,
+    );
+    assert.equal(escalatesOnAsk({session: s, priority: 'P2'}), false);
+  });
+  it('diskFloorOf reads the floor that the item names, else the fallback', () => {
+    assert.equal(diskFloorOf(i1310.title, 99), 28);
+    assert.equal(diskFloorOf('below the 15 GB build-ios floor', 28), 15);
+    assert.equal(diskFloorOf('the floor is 33 GB', 28), 33);
+    assert.equal(diskFloorOf('no number', 28), 28);
+  });
+  it('macFreeReadings reads the Mac runs only, newest first, since the item opened', () => {
+    // The run-health lines of the Daily card on 2026-11-30.
+    const c = (at, line) => ({created_at: at, body: `${line}\n\nmore text`});
+    const comments = [
+      c(
+        '2026-11-30T05:39:45Z',
+        'run-health task=auditor date=2026-11-29 status=DONE build=5228 freeGB=22 purgedGB=4.9 tasks=current',
+      ),
+      c(
+        '2026-11-30T09:04:33Z',
+        'run-health task=steward date=2026-11-30 status=DONE build=none freeGB=58 purgedGB=0.0 tasks=cloud',
+      ),
+      c(
+        '2026-11-30T21:36:25Z',
+        'run-health task=drafts date=2026-11-30 status=DONE build=none freeGB=27 purgedGB=0.0 tasks=current',
+      ),
+      c(
+        '2026-12-01T00:47:45Z',
+        'run-health task=autoSprint date=2026-11-30 status=FAILED build=none freeGB=24 purgedGB=5.5 tasks=current',
+      ),
+      c(
+        '2026-12-01T01:00:00Z',
+        'run-health task=worker date=2026-11-30 status=DONE build=none freeGB=unknown tasks=unknown',
+      ),
+      c('2026-12-01T01:01:00Z', 'a comment with no run-health line'),
+    ];
+    const r = macFreeReadings(comments, {since: '2026-11-30T05:36:16Z'});
+    assert.deepEqual(
+      r.map(x => [x.task, x.gb]),
+      [
+        ['autoSprint', 24],
+        ['drafts', 27],
+        ['auditor', 22],
+      ],
+    );
+    assert.equal(
+      macFreeReadings(comments, {since: '2026-12-01T00:00:00Z'}).length,
+      1,
+    );
+  });
+  it('diskPlan: lane a in each state, never lane d', () => {
+    const readings = [{gb: 24, at: '2026-12-01T00:47:45Z', task: 'autoSprint'}];
+    const handed = diskPlan({
+      item: {number: 1310},
+      readings,
+      janitorItem: null,
+      floorGB: 28,
+    });
+    assert.equal(handed.lane, 'a');
+    assert.equal(handed.state, 'janitor');
+    assert.match(handed.text, /Handed to the Disk Janitor/);
+    assert.match(handed.text, /24 GB free/);
+    assert.match(handed.text, new RegExp(DISK_JANITOR_KEY));
+    const owner = diskPlan({
+      item: {number: 1310},
+      readings,
+      janitorItem: {number: 1400},
+      floorGB: 28,
+    });
+    assert.equal(owner.state, 'janitor-item');
+    assert.match(owner.text, /The owner decision is #1400/);
+    // The janitor run of 2026-12-01 02:15 UTC took the Mac to 53 GiB free.
+    const freed = diskPlan({
+      item: {number: 1310},
+      readings: [
+        {gb: 53, at: '2026-12-01T03:00:00Z', task: 'worker'},
+        ...readings,
+      ],
+      janitorItem: {number: 1400},
+      floorGB: 28,
+    });
+    assert.equal(freed.state, 'freed');
+    assert.match(freed.text, /^Already done/);
+    assert.equal(
+      diskPlan({
+        item: {number: 1},
+        readings: [],
+        janitorItem: null,
+        floorGB: 28,
+      }).state,
+      'janitor',
+    );
+  });
+});
+
+describe('escalateRefusal: the state check before the owner hears of an item', () => {
+  const late = parseQueueIssue(
+    issue(1328, {
+      kind: 'action',
+      priority: 'P1',
+      key: 'late-digest-2026-11-30',
+      title:
+        'The routine for the digest is late, and a catch-up fire did not help',
+      run: 'steward',
+    }),
+  );
+  it('lateRecordOf reads the record of a late-record key', () => {
+    assert.equal(lateRecordOf('late-digest-2026-11-30'), 'digest');
+    assert.equal(lateRecordOf('late-dream-2026-12-06'), 'dream');
+    assert.equal(lateRecordOf('late-something'), null);
+    assert.equal(lateRecordOf(null), null);
+  });
+  it('refuses #1328: the routine ran and PR #1312 waits to merge', () => {
+    const why = escalateRefusal(late, {
+      waiting: [{number: 1312, branch: 'digest/2026-11-29'}],
+    });
+    assert.match(why, /PR #1312/);
+    assert.match(why, /not an owner action/);
+    assert.match(why, /Run now/);
+  });
+  it('refuses a late-record item whose record is on time now (PR #1312 merged)', () => {
+    const why = escalateRefusal(late, {onTimeNewest: '2026-11-29'});
+    assert.match(why, /on time now/);
+    assert.match(why, /2026-11-29/);
+  });
+  it('lets a late record with no waiting PR go: that run did not write its record', () => {
+    assert.equal(escalateRefusal(late, {waiting: []}), '');
+    assert.equal(escalateRefusal(late), '');
+  });
+  it('refuses a disk shortfall, and names the disk command', () => {
+    const d = parseQueueIssue(
+      issue(1310, {
+        kind: 'info',
+        title:
+          'Audit 5228 F1: the Mac has 22 GB free, below the 28 GB build floor',
+      }),
+    );
+    assert.match(escalateRefusal(d), /owner-queue\.mjs disk 1310 --answer/);
+  });
+  it('lets a decision go (the janitor list, a lesson, a go)', () => {
+    assert.equal(
+      escalateRefusal(
+        parseQueueIssue(
+          issue(1314, {kind: 'decision', title: 'Lesson L-002 recurred'}),
+        ),
+      ),
+      '',
     );
   });
 });

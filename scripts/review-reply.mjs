@@ -14,6 +14,16 @@
 //                                       --dry-run (or shadow mode) prints it only
 //   post  --issue=<n> [--dry-run]       POST the latest draft comment to the store,
 //                                       swap labels reply-draft → replied, audit-log
+//   asks  --drafts=<json> [--since=<YYYY-MM-DD>] [--run=<task>] [--dry-run]
+//                                       App Store reviews with NO issue and no reply →
+//                                       one owner-queue `decision` item each (key
+//                                       appstore-reply-<short id>) with the review, the
+//                                       draft and the lines `send review <id>` and
+//                                       `skip review <id>`. <json> maps a short id to the
+//                                       draft; a review with no draft is listed, not filed.
+//   post-ask --item=<n> [--dry-run]     POST the draft of that owner-queue item, only after
+//                                       the owner wrote `send review <id>` on it, then
+//                                       close the item (scripts/lib/appstore-reply-ask.mjs)
 //
 // WHO RUNS WHAT. The daily loop (qariah-triage-loop Step 4) runs `list` and
 // `draft` — the prose is the loop's, written per review. `post` runs ONLY in a
@@ -31,13 +41,38 @@
 // (path) or ~/.android/play-service-account.json; ANDROID_PACKAGE · App Store:
 // APP_STORE_CONNECT_API_KEY_ID / _ISSUER_ID / (_API_KEY_P8_B64 or the .p8 file).
 
-import {appendFileSync, mkdirSync, readFileSync} from 'node:fs';
-import {ANDROID_PACKAGE_NAME} from './lib/app-ids.mjs';
-import {ascJwt, ascPost} from './lib/asc-client.mjs';
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {tmpdir} from 'node:os';
+import {dirname, join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {ANDROID_PACKAGE_NAME, APP_STORE_ID} from './lib/app-ids.mjs';
+import {ascGet, ascJwt, ascPost} from './lib/asc-client.mjs';
+import {
+  APP_STORE_LIMIT,
+  askBody,
+  askKey,
+  askReply,
+  askTitle,
+  ownerVerdict,
+  parseAsk,
+  unrepliedReviews,
+} from './lib/appstore-reply-ask.mjs';
+import {LABEL as QUEUE_LABEL, answerBody, keyOf} from './lib/owner-queue.mjs';
+import {ownerOf} from './lib/owner-replies.mjs';
 import {draftTextOf, hasLink} from './lib/reply-draft-text.mjs';
 import {getPlayAccessToken} from './lib/google-play-auth.mjs';
 import {
+  GH_REPO,
   addIssueLabels,
+  closeIssue,
   commentOnIssue,
   getIssue,
   isCloudSession,
@@ -61,7 +96,7 @@ const LIMITS = {'play-store': 350, 'app-store': 5970};
 
 const usage = () => {
   console.error(
-    'usage:\n  review-reply.mjs list [--json]\n  review-reply.mjs draft --issue=<n> (--text=<s> | --text-file=<path>) [--dry-run]\n  review-reply.mjs post --issue=<n> [--dry-run]',
+    'usage:\n  review-reply.mjs list [--json]\n  review-reply.mjs draft --issue=<n> (--text=<s> | --text-file=<path>) [--dry-run]\n  review-reply.mjs post --issue=<n> [--dry-run]\n  review-reply.mjs asks --drafts=<json> [--since=<YYYY-MM-DD>] [--run=<task>] [--dry-run]\n  review-reply.mjs post-ask --item=<n> [--dry-run]',
   );
   process.exit(2);
 };
@@ -120,7 +155,10 @@ function list() {
   else
     for (const r of need)
       console.log(
-        `#${r.number}  ${r.platform}  ★${r.rating ?? '?'}  ${r.title.slice(0, 70)}`,
+        `#${r.number}  ${r.platform}  ★${r.rating ?? '?'}  ${r.title.slice(
+          0,
+          70,
+        )}`,
       );
 }
 
@@ -157,7 +195,9 @@ function draft() {
 async function postPlay(reviewId, text) {
   const token = await getPlayAccessToken({scope: 'publisher'});
   const res = await fetch(
-    `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${PACKAGE}/reviews/${encodeURIComponent(reviewId)}:reply`,
+    `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${PACKAGE}/reviews/${encodeURIComponent(
+      reviewId,
+    )}:reply`,
     {
       method: 'POST',
       headers: {
@@ -216,7 +256,9 @@ async function post() {
     );
 
   console.log(
-    `▶ post #${n} → ${platform} review ${reviewId} (${text.length} chars)${DRY ? '  (DRY RUN)' : ''}\n---\n${text}\n---`,
+    `▶ post #${n} → ${platform} review ${reviewId} (${text.length} chars)${
+      DRY ? '  (DRY RUN)' : ''
+    }\n---\n${text}\n---`,
   );
   if (DRY) return;
   const result =
@@ -228,7 +270,9 @@ async function post() {
   addIssueLabels(n, ['replied']);
   commentOnIssue(
     n,
-    `Reply posted to ${platform === 'play-store' ? 'Google Play' : 'App Store Connect'} at ${at} by \`scripts/review-reply.mjs\` (${result}).`,
+    `Reply posted to ${
+      platform === 'play-store' ? 'Google Play' : 'App Store Connect'
+    } at ${at} by \`scripts/review-reply.mjs\` (${result}).`,
   );
   if (!isCloudSession()) {
     mkdirSync('build', {recursive: true});
@@ -247,10 +291,139 @@ async function post() {
   console.log(`✓ posted — ${result}`);
 }
 
+// ---------------------------------------------------------------- asks (@ai, #1358)
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const ASC_APP_ID = process.env.ASC_APP_ID || APP_STORE_ID;
+// The v1/v2 cutoff of the App Store collector (the Actions variable
+// V2_APPSTORE_LAUNCH_DATE). A review before it is a review of v1.
+const V2_SINCE = process.env.V2_APPSTORE_LAUNCH_DATE || '2026-08-11';
+
+async function asks() {
+  const draftsFile = args.drafts;
+  if (!draftsFile || draftsFile === true) usage();
+  const drafts = JSON.parse(readFileSync(draftsFile, 'utf8'));
+  const since = typeof args.since === 'string' ? args.since : V2_SINCE;
+  const run = typeof args.run === 'string' ? args.run : 'triage';
+  const body = await ascGet(
+    `/v1/apps/${ASC_APP_ID}/customerReviews?limit=100&sort=-createdDate&include=response`,
+    ascJwt(),
+  );
+  const reviews = unrepliedReviews(body, {since});
+  // A key that has an item (open or closed) is asked once only: a closed
+  // item is an answer (sent or skipped).
+  const known = new Set(
+    listIssues({state: 'all', labels: QUEUE_LABEL}).map(i => keyOf(i.body)),
+  );
+  console.log(
+    `App Store reviews since ${since} with no reply: ${reviews.length}`,
+  );
+  const dir = mkdtempSync(join(tmpdir(), 'review-asks-'));
+  try {
+    for (const r of reviews) {
+      const head = `  ${r.short} ★${r.rating} ${r.territory} ${r.created.slice(
+        0,
+        10,
+      )} ${r.title.slice(0, 40)}`;
+      if (known.has(askKey(r.short))) {
+        console.log(`${head} — already asked`);
+        continue;
+      }
+      const draft = String(drafts[r.short] || '').trim();
+      if (!draft) {
+        console.log(`${head} — no draft in ${draftsFile}; not filed`);
+        continue;
+      }
+      if (hasLink(draft))
+        throw new Error(`${r.short}: no links in a store reply`);
+      if (draft.length > APP_STORE_LIMIT)
+        throw new Error(
+          `${r.short}: draft is ${draft.length} chars; the App Store allows ${APP_STORE_LIMIT}`,
+        );
+      const f = join(dir, `${r.short}.md`);
+      writeFileSync(f, askBody(r, draft));
+      const cli = [
+        join(ROOT, 'scripts/owner-queue.mjs'),
+        'ask',
+        '--kind=decision',
+        `--key=${askKey(r.short)}`,
+        `--title=${askTitle(r)}`,
+        `--body-file=${f}`,
+        `--reply=${askReply(r.short)}`,
+        `--run=${run}`,
+        `--do=Read the review and the draft, then type send review ${r.short} or skip review ${r.short}.`,
+        ...(DRY ? ['--dry-run'] : []),
+      ];
+      const out = execFileSync(process.execPath, cli, {encoding: 'utf8'});
+      console.log(
+        `${head} — ${DRY ? 'DRY RUN' : out.trim().split('\n').pop()}`,
+      );
+      if (DRY) console.log(out);
+    }
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+}
+
+async function postAsk() {
+  const n = Number(args.item);
+  if (!n) usage();
+  const issue = getIssue(n, {comments: true});
+  if (!issue.labels.some(l => l.name === QUEUE_LABEL))
+    throw new Error(`#${n} is not an owner-queue item`);
+  if (issue.state !== 'open') throw new Error(`#${n} is not open`);
+  const ask = parseAsk(issue.body);
+  if (!ask)
+    throw new Error(`#${n} has no App Store review id or no reply-text block`);
+  if (!ask.draft) throw new Error(`#${n}: the draft is empty`);
+  if (hasLink(ask.draft)) throw new Error('no links in a store reply');
+  if (ask.draft.length > APP_STORE_LIMIT)
+    throw new Error(
+      `draft is ${ask.draft.length} chars; the App Store allows ${APP_STORE_LIMIT}`,
+    );
+  const verdict = ownerVerdict(issue.comments, ask.short, {
+    owner: ownerOf(GH_REPO),
+  });
+  if (verdict !== 'send')
+    throw new Error(
+      `#${n}: the owner has not written "send review ${ask.short}" (${
+        verdict ? `he wrote "${verdict}"` : 'no answer yet'
+      }). Nothing posted.`,
+    );
+  // Apple keeps one response for each review: refuse when one exists.
+  const jwt = ascJwt();
+  const live = await ascGet(
+    `/v1/customerReviews/${ask.reviewId}?include=response`,
+    jwt,
+  );
+  if (live?.data?.relationships?.response?.data)
+    throw new Error(
+      `review ${ask.short} already has a reply in App Store Connect. Nothing posted.`,
+    );
+  console.log(
+    `▶ post-ask #${n} → App Store review ${ask.reviewId} (${
+      ask.draft.length
+    } chars)${DRY ? '  (DRY RUN)' : ''}\n---\n${ask.draft}\n---`,
+  );
+  if (DRY) return;
+  const result = await postAppStore(ask.reviewId, ask.draft);
+  const at = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+  closeIssue(n, {
+    reason: 'completed',
+    comment: answerBody({
+      by: 'steward',
+      text: `Reply posted to App Store Connect at ${at} by \`scripts/review-reply.mjs post-ask\` (${result}), after the owner's \`send review ${ask.short}\`.`,
+      at,
+    }),
+  });
+  console.log(`✓ posted — ${result}; closed #${n}`);
+}
+
 (async () => {
   if (cmd === 'list') list();
   else if (cmd === 'draft') draft();
   else if (cmd === 'post') await post();
+  else if (cmd === 'asks') await asks();
+  else if (cmd === 'post-ask') await postAsk();
   else usage();
 })().catch(e => {
   console.error(`❌ ${e.message}`);

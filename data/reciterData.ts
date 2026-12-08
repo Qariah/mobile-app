@@ -23,6 +23,8 @@ export interface Reciter {
   bio_ar?: string | null;
   /** Translation tag (for example "English"). */
   translation?: string | null;
+  /** Qariah (#531): catalog tags, for example `memorize-with-me`. A missing field means no tag. */
+  tags?: string[] | null; // @ai
 }
 
 export interface Rewayat {
@@ -31,6 +33,8 @@ export interface Rewayat {
   name: string; // e.g., "Hafs A'n Assem"
   style: string; // 'murattal', 'mojawwad', 'molim' (with optional number for duplicates)
   server: string;
+  /** Qariah (#197): the folder of the smaller Lite mode copy, same shape as `server`; see `services/lite/liteAudio.ts`. */
+  server_lite?: string | null; // @ai
   surah_total: number;
   surah_list: (number | null)[];
   source_type: string;

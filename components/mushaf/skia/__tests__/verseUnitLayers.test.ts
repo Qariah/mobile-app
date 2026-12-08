@@ -65,6 +65,7 @@ import {
   type LineHighlight,
   type PageVerseLayerSources,
   type PlaybackBand,
+  type StoredRowRef,
 } from '../verseHighlightLayers';
 
 const dk = digitalKhattDataService as unknown as FakeDKService;
@@ -380,10 +381,11 @@ describe('unitKeyedVerseLayers', () => {
     // Rows of other rewayat: a Warsh row saved before verse units at '1:7'
     // (all of Hafs 1:7), Warsh 1:6 written now at '1:7:1', Warsh 1:7 at
     // '1:7:5' and a Qalun row at '1:7:9' (verses holding part of Hafs 1:7).
-    // The Hafs sheet and the Hafs list rows read rows by their exact key,
-    // so the Hafs page does too: the word anchors name no Hafs verse and
-    // are not painted (a tint the Hafs sheet could neither show nor
-    // remove), as before verse units.
+    // The Hafs list rows read rows by their exact key, so the Hafs page
+    // does too for a colour: the word anchors name no Hafs verse and are
+    // not painted. A bookmark at such an anchor tints the Hafs verse that
+    // holds it (#1138, TECH_DEBT #414), which the Hafs sheet shows and
+    // removes (hafsStoredRows.test.tsx).
     const rows = {
       '1:7': {verseKey: '1:7', rewayahId: 'warsh'},
       '1:7:1': {verseKey: '1:7:1', rewayahId: 'warsh'},
@@ -406,12 +408,50 @@ describe('unitKeyedVerseLayers', () => {
         highlightRows: rows,
       }),
     );
-    expect([...out.bookmarkedVerseKeys]).toEqual(['1:7', '103:2']);
+    expect([...out.bookmarkedVerseKeys]).toEqual(['1:7', '103:2', '103:3']);
     expect(out.persistentHighlights).toEqual({'103:2': 'yellow'});
     for (const row of Object.values(rows)) {
       expect(HAFS_SHOWN_UNITS.unitKeysForStoredVerse(row)).toEqual(
         row.verseKey.split(':').length === 2 ? [row.verseKey] : [],
       );
+    }
+  });
+
+  // @ai Qariah (#1138, TECH_DEBT #414)
+  it('Hafs: a Warsh bookmark at a word anchor tints the Hafs verse that holds it; a Warsh colour there paints nothing', () => {
+    const one = (
+      verseKey: string,
+      rewayahId: StoredRowRef['rewayahId'] | 'no record',
+    ) => {
+      const rows =
+        rewayahId === 'no record'
+          ? undefined
+          : {[verseKey]: {verseKey, rewayahId}};
+      return unitKeyedVerseLayers(
+        HAFS_SHOWN_UNITS,
+        sources({
+          bookmarkedVerseKeys: new Set([verseKey]),
+          bookmarkRows: rows,
+          persistentHighlights: {[verseKey]: 'green'},
+          highlightRows: rows,
+        }),
+      );
+    };
+    // Warsh 1:7 is stored at '1:7:5', Warsh 1:6 at '1:7:1'.
+    const warsh17 = one('1:7:5', 'warsh');
+    expect([...warsh17.bookmarkedVerseKeys]).toEqual(['1:7']);
+    expect(warsh17.persistentHighlights).toEqual({});
+    expect([...one('1:7:1', 'warsh').bookmarkedVerseKeys]).toEqual(['1:7']);
+    expect([...one('2:255:3', 'qalun').bookmarkedVerseKeys]).toEqual(['2:255']);
+    // A row of the shown rewayah (Hafs, legacy null, or read as shown when
+    // its record is missing) keeps the exact-key rule: no tint.
+    for (const rewayahId of ['hafs', null, undefined, 'no record'] as const) {
+      expect([...one('1:7:5', rewayahId).bookmarkedVerseKeys]).toEqual([]);
+    }
+    // An anchor that no Hafs verse holds paints nothing.
+    for (const key of ['1:8:2', '01:7:5', '1:7:05', '115:1:2', 'x']) {
+      expect(HAFS_SHOWN_UNITS.unitKeyForAnchor(key)).toBeNull();
+      expect([...one(key, 'warsh').bookmarkedVerseKeys]).toEqual([]);
     }
   });
 
@@ -766,8 +806,13 @@ describe('Hafs: the unit pipeline paints exactly what the Hafs pipeline painted'
               {verseKey, rewayahId: rewayat[(i + n) % rewayat.length]},
             ]),
           );
+        // @ai Qariah (#1138): a bookmark of another rewayah at a word
+        // anchor also tints the Hafs verse that holds it.
+        const midRewayah = rewayat[(i + 1) % rewayat.length];
+        const holds =
+          midRewayah === 'hafs' || midRewayah === null ? [] : [at(1)];
         const before = paintHafsBefore(page, {
-          bookmarkedVerseKeys: new Set(bookmarked),
+          bookmarkedVerseKeys: new Set([...bookmarked, ...holds]),
           persistentHighlights: Object.fromEntries(highlighted),
           playbackVerseKeys: [],
           selectedVerseKeys: null,

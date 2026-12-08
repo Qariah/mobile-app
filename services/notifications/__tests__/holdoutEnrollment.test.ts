@@ -14,6 +14,7 @@ import {
   NOTIFICATIONS_HOLDOUT_FLAG,
   NOTIF_HOLDOUT_SUPER_PROPERTY,
   decideHoldoutAssignment,
+  isHoldoutReleased,
   notifHoldoutValue,
   readHoldoutAssignment,
   startHoldoutEnrollment,
@@ -66,24 +67,31 @@ function fakeConsent(initial: ConsentState): ConsentSource & {
   };
 }
 
-function fakeClient(flag?: unknown): HoldoutFlagClient & {
-  setFlag(value: unknown): void;
+function fakeClient(
+  flag?: unknown,
+  flagPayload?: unknown,
+): HoldoutFlagClient & {
+  setFlag(value: unknown, payload?: unknown): void;
   getFeatureFlag: jest.Mock;
+  getFeatureFlagPayload: jest.Mock;
   register: jest.Mock;
   listeners: Set<(flags: unknown) => void>;
 } {
   let value = flag;
+  let payload = flagPayload;
   const listeners = new Set<(flags: unknown) => void>();
   return {
     listeners,
     getFeatureFlag: jest.fn(() => value),
+    getFeatureFlagPayload: jest.fn(() => payload),
     onFeatureFlags: callback => {
       listeners.add(callback);
       return () => listeners.delete(callback);
     },
     register: jest.fn(async () => undefined),
-    setFlag: next => {
+    setFlag: (next, nextPayload) => {
       value = next;
+      payload = nextPayload;
       listeners.forEach(listener => listener({}));
     },
   };
@@ -210,12 +218,12 @@ describe('the stored arm and the super property', () => {
 });
 
 describe('startHoldoutEnrollment', () => {
-  it('a written arm: sets the super property, reports it as not new, reads no flag', () => {
+  it('a written notify arm: sets the super property, reports it as not new, reads no flag', () => {
     const storage = memoryStorage({
-      [NOTIFICATIONS_HOLDOUT_ARM_KEY]: 'holdout',
+      [NOTIFICATIONS_HOLDOUT_ARM_KEY]: 'notify',
       [NOTIFICATIONS_HOLDOUT_ENROLLMENT_KEY]: 'flag',
     });
-    const client = fakeClient('notify');
+    const client = fakeClient('holdout');
     const consent = fakeConsent('granted');
     const onAssigned = jest.fn();
     startHoldoutEnrollment({
@@ -226,13 +234,14 @@ describe('startHoldoutEnrollment', () => {
       onAssigned,
     });
     expect(client.register).toHaveBeenCalledWith({
-      [NOTIF_HOLDOUT_SUPER_PROPERTY]: 'holdout',
+      [NOTIF_HOLDOUT_SUPER_PROPERTY]: 'notify',
     });
     expect(onAssigned).toHaveBeenCalledWith(
-      {arm: 'holdout', enrollment: 'flag'},
+      {arm: 'notify', enrollment: 'flag'},
       false,
     );
     expect(client.getFeatureFlag).not.toHaveBeenCalled();
+    expect(client.getFeatureFlagPayload).not.toHaveBeenCalled();
     expect(consent.listeners.size).toBe(0);
     expect(client.listeners.size).toBe(0);
   });
@@ -532,5 +541,185 @@ describe('the 7-day timeout (review of Task 16, M1)', () => {
     expect(storage.values[NOTIFICATIONS_HOLDOUT_FIRST_ATTEMPT_KEY]).toBe(
       String(T0),
     );
+  });
+});
+
+// @ai (TECH_DEBT #416, issue #1127): the end of the experiment releases the
+// users with a written holdout arm.
+describe('the release of a written holdout arm', () => {
+  const heldOut = (): ReturnType<typeof memoryStorage> =>
+    memoryStorage({
+      [NOTIFICATIONS_HOLDOUT_ARM_KEY]: 'holdout',
+      [NOTIFICATIONS_HOLDOUT_ENROLLMENT_KEY]: 'flag',
+    });
+
+  it('accepts only the variant notify with the payload ended: true', () => {
+    expect(isHoldoutReleased('notify', {ended: true})).toBe(true);
+    expect(isHoldoutReleased('notify', '{"ended": true}')).toBe(true);
+    for (const [flag, payload] of [
+      ['notify', undefined],
+      ['notify', null],
+      ['notify', {ended: false}],
+      ['notify', {ended: 'true'}],
+      ['notify', 'not json'],
+      ['holdout', {ended: true}],
+      [false, {ended: true}],
+      [undefined, undefined],
+    ] as const) {
+      expect(isHoldoutReleased(flag, payload)).toBe(false);
+    }
+  });
+
+  it('maps the released arm to notify, and reads it back', () => {
+    expect(notifHoldoutValue({arm: 'notify', enrollment: 'released'})).toBe(
+      'notify',
+    );
+    const storage = memoryStorage();
+    writeHoldoutAssignment({arm: 'notify', enrollment: 'released'}, storage);
+    expect(readHoldoutAssignment(storage)).toEqual({
+      arm: 'notify',
+      enrollment: 'released',
+    });
+  });
+
+  it('consent ON, flag notify with ended: true: the arm becomes notify, released', () => {
+    const storage = heldOut();
+    const client = fakeClient('notify', {ended: true});
+    const consent = fakeConsent('granted');
+    const onAssigned = jest.fn();
+    startHoldoutEnrollment({
+      client,
+      analyticsAvailable: true,
+      consent,
+      storage,
+      onAssigned,
+    });
+    expect(client.getFeatureFlagPayload).toHaveBeenCalledWith(
+      NOTIFICATIONS_HOLDOUT_FLAG,
+    );
+    expect(storage.values).toMatchObject({
+      [NOTIFICATIONS_HOLDOUT_ARM_KEY]: 'notify',
+      [NOTIFICATIONS_HOLDOUT_ENROLLMENT_KEY]: 'released',
+    });
+    // First the stored holdout, then the release.
+    expect(client.register).toHaveBeenNthCalledWith(1, {
+      notif_holdout: 'holdout',
+    });
+    expect(client.register).toHaveBeenLastCalledWith({notif_holdout: 'notify'});
+    expect(onAssigned).toHaveBeenCalledWith(
+      {arm: 'holdout', enrollment: 'flag'},
+      false,
+    );
+    const newCalls = onAssigned.mock.calls.filter(call => call[1] === true);
+    expect(newCalls).toEqual([[{arm: 'notify', enrollment: 'released'}, true]]);
+    expect(isNotificationsHoldout(storage, false)).toBe(false);
+    // Stopped: a later event does not release again.
+    expect(consent.listeners.size).toBe(0);
+    expect(client.listeners.size).toBe(0);
+
+    // The next start reads the released arm and reads no flag.
+    const next = fakeClient('notify', {ended: true});
+    const later = jest.fn();
+    startHoldoutEnrollment({
+      client: next,
+      analyticsAvailable: true,
+      consent: fakeConsent('granted'),
+      storage,
+      onAssigned: later,
+    });
+    expect(next.getFeatureFlag).not.toHaveBeenCalled();
+    expect(next.register).toHaveBeenCalledWith({notif_holdout: 'notify'});
+    expect(later).toHaveBeenCalledWith(
+      {arm: 'notify', enrollment: 'released'},
+      false,
+    );
+  });
+
+  it('a later flag response with the payload releases the user once', () => {
+    const storage = heldOut();
+    const client = fakeClient('holdout');
+    const onAssigned = jest.fn();
+    startHoldoutEnrollment({
+      client,
+      analyticsAvailable: true,
+      consent: fakeConsent('granted'),
+      storage,
+      onAssigned,
+    });
+    expect(storage.values[NOTIFICATIONS_HOLDOUT_ARM_KEY]).toBe('holdout');
+    expect(client.listeners.size).toBe(1);
+    client.setFlag('notify', {ended: true});
+    client.setFlag('notify', {ended: true});
+    expect(storage.values[NOTIFICATIONS_HOLDOUT_ENROLLMENT_KEY]).toBe(
+      'released',
+    );
+    expect(onAssigned.mock.calls.filter(call => call[1] === true)).toHaveLength(
+      1,
+    );
+  });
+
+  it('flag notify with no payload: the arm stays holdout', () => {
+    const storage = heldOut();
+    const client = fakeClient('notify');
+    const onAssigned = jest.fn();
+    startHoldoutEnrollment({
+      client,
+      analyticsAvailable: true,
+      consent: fakeConsent('granted'),
+      storage,
+      onAssigned,
+    });
+    expect(client.getFeatureFlag).toHaveBeenCalled();
+    expect(storage.values[NOTIFICATIONS_HOLDOUT_ARM_KEY]).toBe('holdout');
+    expect(onAssigned).toHaveBeenCalledTimes(1);
+    expect(onAssigned).toHaveBeenCalledWith(
+      {arm: 'holdout', enrollment: 'flag'},
+      false,
+    );
+    expect(isNotificationsHoldout(storage, false)).toBe(true);
+  });
+
+  it('consent OFF: no flag read, the arm stays holdout', () => {
+    const storage = heldOut();
+    const client = fakeClient('notify', {ended: true});
+    const consent = fakeConsent('denied');
+    const onAssigned = jest.fn();
+    startHoldoutEnrollment({
+      client,
+      analyticsAvailable: true,
+      consent,
+      storage,
+      onAssigned,
+    });
+    client.setFlag('notify', {ended: true});
+    expect(client.getFeatureFlag).not.toHaveBeenCalled();
+    expect(client.getFeatureFlagPayload).not.toHaveBeenCalled();
+    expect(storage.values[NOTIFICATIONS_HOLDOUT_ARM_KEY]).toBe('holdout');
+    expect(onAssigned).toHaveBeenCalledTimes(1);
+
+    // A later consent ON releases the user.
+    consent.set('granted');
+    expect(storage.values[NOTIFICATIONS_HOLDOUT_ENROLLMENT_KEY]).toBe(
+      'released',
+    );
+  });
+
+  it('the stop function ends the listening for the release', () => {
+    const client = fakeClient('holdout');
+    const consent = fakeConsent('granted');
+    const storage = heldOut();
+    const stop = startHoldoutEnrollment({
+      client,
+      analyticsAvailable: true,
+      consent,
+      storage,
+    });
+    expect(client.listeners.size).toBe(1);
+    expect(consent.listeners.size).toBe(1);
+    stop();
+    expect(client.listeners.size).toBe(0);
+    expect(consent.listeners.size).toBe(0);
+    client.setFlag('notify', {ended: true});
+    expect(storage.values[NOTIFICATIONS_HOLDOUT_ARM_KEY]).toBe('holdout');
   });
 });

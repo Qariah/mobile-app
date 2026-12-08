@@ -813,7 +813,7 @@ describe('the build scripts copy and check the widget fonts', () => {
       text,
       'node "$SCRIPT_DIR/check-widget-fonts.mjs" "$AAB_PATH"',
     );
-    const env = at(text, 'ENV_LOCAL="$REPO_ROOT/.env.local"');
+    const env = at(text, '\nqariah_load_env\n');
     const token = at(text, 'Requesting OAuth2 access token');
     const upload = at(text, '/bundles?ackBundleInstallationWarning');
     assert.ok(missing < check && check < env && env < token && token < upload);
@@ -835,15 +835,23 @@ describe('android-upload-play.sh with the widget font check', () => {
     for (const name of ['android-upload-play.sh', 'check-widget-fonts.mjs']) {
       copyFileSync(path.join(ROOT, 'scripts', name), path.join(scripts, name));
     }
-    copyFileSync(
-      path.join(ROOT, 'scripts', 'lib', 'widget-fonts.mjs'),
-      path.join(scripts, 'lib', 'widget-fonts.mjs'),
-    );
+    for (const name of ['widget-fonts.mjs', 'env.sh']) {
+      copyFileSync(
+        path.join(ROOT, 'scripts', 'lib', name),
+        path.join(scripts, 'lib', name),
+      );
+    }
     const home = path.join(dir, 'home');
     mkdirSync(home);
     const aab = path.join(dir, 'app-release.aab');
     writeZip(aab, aabEntries);
-    const base = {...process.env, HOME: home, SKIP_WIDGET_FONT_CHECK: ''};
+    // QARIAH_ENV_FILES='' : the env loader reads no .env.local, wherever the tree is.
+    const base = {
+      ...process.env,
+      HOME: home,
+      SKIP_WIDGET_FONT_CHECK: '',
+      QARIAH_ENV_FILES: '',
+    };
     delete base.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON;
     const result = spawnSync(
       'bash',

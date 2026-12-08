@@ -1,6 +1,6 @@
 import {create} from 'zustand';
 import {persist} from 'zustand/middleware';
-import {guardedJSONStorage} from '@/services/storage/hydrationGuardedStorage';
+import {persistStorage} from '@/utils/storage'; // @ai
 // @ai-start
 import {
   defaultShowEnglishReadingAids,
@@ -67,7 +67,7 @@ export const useAdhkarSettingsStore = create<AdhkarSettingsState>()(
     }),
     {
       name: 'adhkar-settings',
-      storage: guardedJSONStorage('adhkar-settings'),
+      storage: persistStorage(), // @ai
     },
   ),
 );

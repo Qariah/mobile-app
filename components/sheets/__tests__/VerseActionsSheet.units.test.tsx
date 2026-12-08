@@ -52,6 +52,9 @@ jest.mock('../verse-actions/ThemeContent', () => ({
 jest.mock('../verse-actions/WBWContent', () => ({
   WBWContent: (props: Record<string, unknown>) => mockRecord('wbw', props),
 }));
+jest.mock('../verse-actions/IrabContent', () => ({
+  IrabContent: (props: Record<string, unknown>) => mockRecord('irab', props),
+}));
 jest.mock('../verse-actions/CommunityReflectionsContent', () => ({
   CommunityReflectionsContent: (props: Record<string, unknown>) =>
     mockRecord('reflections', props),
@@ -419,10 +422,15 @@ describe('Hafs (unchanged)', () => {
     expect(verseAnnotationService.addBookmark).not.toHaveBeenCalled();
   });
 
-  it('a row of another rewayah inside the Hafs verse is no Hafs mark', async () => {
+  // @ai (#1138, owner 2026-11-25): a bookmark row of another rewayah inside
+  // the Hafs verse marks it; a highlight row of another rewayah still does not.
+  it('a bookmark row of another rewayah inside the Hafs verse marks it; its highlight does not', async () => {
     setRows(['2:255:3'], {'2:255:3': 'yellow'});
     await openSheet(payload);
-    expect(texts()).toEqual(expect.arrayContaining(['Bookmark', 'Highlight']));
+    expect(texts()).toEqual(
+      expect.arrayContaining(['Remove Bookmark', 'Highlight']),
+    );
+    expect(texts()).not.toContain('Remove Highlight');
   });
 
   it('removes every selected Hafs highlight, as before', async () => {
@@ -492,6 +500,14 @@ describe('Hafs (unchanged)', () => {
       ayahNumber: 255,
       unitStart: undefined,
     });
+    await openSheet(payload);
+    await press("I'rab");
+    expect(last('irab')).toMatchObject({
+      surahNumber: 2,
+      ayahNumber: 255,
+      rewayah: 'hafs',
+      unitStart: undefined,
+    });
   });
 });
 
@@ -527,7 +543,9 @@ describe('Warsh verses in their own numbering', () => {
     expect(texts()).toContain('1:6-7');
     await press('Copy');
     expect(Clipboard.setStringAsync).toHaveBeenCalledWith(
-      `${warshText('1:6')}\n${warshText('1:7')}\n\nT(1:7)\n\nQuran 1:6-7 · Warsh`,
+      `${warshText('1:6')}\n${warshText(
+        '1:7',
+      )}\n\nT(1:7)\n\nQuran 1:6-7 · Warsh`,
     );
   });
 
@@ -571,6 +589,11 @@ describe('Warsh verses in their own numbering', () => {
     await press('Translation');
     const translation = last('translation');
     expect((translation.unitStart as {unit: {key: string}}).unit.key).toBe(
+      '1:7',
+    );
+    await openSheet(warshUnitPayload(['1:7']));
+    await press("I'rab");
+    expect((last('irab').unitStart as {unit: {key: string}}).unit.key).toBe(
       '1:7',
     );
   });

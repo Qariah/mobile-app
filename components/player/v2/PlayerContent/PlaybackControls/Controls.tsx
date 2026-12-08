@@ -17,6 +17,12 @@ import {localizeDigits} from '@/i18n/format';
 import {forceLTR} from '@/utils/rtl';
 import {useTranslation} from 'react-i18next'; // Qariah: the control labels
 import {usePlayerA11y} from '@/hooks/usePlayerA11y'; // @ai
+// Qariah: no UI change from the playback state while the app is in the background (#917).
+import {
+  selectForegroundPlaybackState,
+  selectForegroundQueue,
+  selectForegroundTrackLoading,
+} from '@/services/player/store/foregroundPlayerState';
 // @ai-end
 
 const SEEK_INTERVAL = 15; // seconds
@@ -27,10 +33,15 @@ export const Controls = () => {
   const {t} = useTranslation(['common', 'qariah']); // @ai Qariah: the control labels
   const a11y = usePlayerA11y(); // @ai
   const {play, pause, skipToNext, skipToPrevious, seekTo} = usePlayerActions();
-  const playbackState = usePlayerStore(s => s.playback.state);
-  const currentIndex = usePlayerStore(s => s.queue.currentIndex);
-  const tracksLength = usePlayerStore(s => s.queue.tracks.length);
-  const trackLoading = usePlayerStore(s => s.loading.trackLoading);
+  // @ai Qariah: the held values while the app is in the background (#917).
+  const playbackState = usePlayerStore(selectForegroundPlaybackState);
+  const currentIndex = usePlayerStore(
+    s => selectForegroundQueue(s).currentIndex,
+  );
+  const tracksLength = usePlayerStore(
+    s => selectForegroundQueue(s).tracks.length,
+  );
+  const trackLoading = usePlayerStore(selectForegroundTrackLoading);
 
   // Optimistic state for play/pause
   const [optimisticIsPlaying, setOptimisticIsPlaying] = useState(

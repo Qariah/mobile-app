@@ -2,8 +2,8 @@ import {create} from 'zustand';
 import {persist} from 'zustand/middleware';
 import {Reciter, RECITERS} from '@/data/reciterData';
 import {Surah, SURAHS} from '@/data/surahData';
+import {persistStorage} from '@/utils/storage'; // @ai
 import {usePlayerStore} from '@/services/player/store/playerStore';
-import {guardedJSONStorage} from '@/services/storage/hydrationGuardedStorage';
 
 export interface RecentlyPlayedTrack {
   reciter: Reciter;
@@ -304,7 +304,7 @@ export const useRecentlyPlayedStore = create<RecentlyPlayedState>()(
     }),
     {
       name: 'player-recently-played-storage',
-      storage: guardedJSONStorage('player-recently-played-storage'),
+      storage: persistStorage(), // @ai
       partialize: state =>
         ({
           recentTracks: state.recentTracks,

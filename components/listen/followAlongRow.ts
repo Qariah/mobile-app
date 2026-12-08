@@ -4,12 +4,28 @@
 // `follow-along` row of qariahs stays registered, switched off.
 import {RECITERS, type Reciter, type Rewayat} from '@/data/reciterData';
 import {
+  isLabUxPreview,
+  LAB_UX_PREVIEW_FOLLOW_ALONG_MIN_QARIAHS,
+} from '@/config/qariahLabUxPreview';
+import {
   listFollowAlongSurahs,
   type SurahCoverage,
 } from '@/utils/followAlongCoverage';
 
 /** The row shows only when this many qariahs have follow-along. */
 export const FOLLOW_ALONG_MIN_QARIAHS = 3;
+
+// @ai Qariah (#1278): a lab preview build shows the row from 1 qariah, so the
+// Release Auditor can compare it with the mock when the registry has fewer
+// than 3 (`config/qariahLabUxPreview.ts`).
+/** The default `minQariahs` of the row in this build. */
+export function followAlongMinQariahs(
+  labPreview: boolean = isLabUxPreview(),
+): number {
+  return labPreview
+    ? LAB_UX_PREVIEW_FOLLOW_ALONG_MIN_QARIAHS
+    : FOLLOW_ALONG_MIN_QARIAHS;
+}
 
 /** One card for each qariah, and at most this many cards. */
 export const FOLLOW_ALONG_ROW_LIMIT = 10;
@@ -88,7 +104,7 @@ export function selectFollowAlongRecitations(
   covers: SurahCoverage,
   {
     seed,
-    minQariahs = FOLLOW_ALONG_MIN_QARIAHS,
+    minQariahs = followAlongMinQariahs(),
     limit = FOLLOW_ALONG_ROW_LIMIT,
     reciters = RECITERS,
   }: FollowAlongRowOptions = {},

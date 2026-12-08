@@ -43,6 +43,11 @@ export interface LineHighlight {
   start: number;
   end: number;
   color: string;
+  /**
+   * 'band' (default): behind the words. 'underline': a dotted line under them.
+   * 'caret': a small mark in the gap before the run's first word.
+   */
+  style?: 'band' | 'underline' | 'caret';
 }
 
 export type LineHighlightMap = Map<number, LineHighlight[]>;
@@ -344,7 +349,10 @@ export interface PageVerseLayerSources {
    * the storage rule: a Hafs row marks every unit holding its Hafs verse.
    * (Shown in Hafs, a row of any rewayah marks the Hafs verse its key names
    * and a word anchor 'S:A:W' none, as the Hafs sheet reads rows: see
-   * HAFS_SHOWN_UNITS.unitKeysForStoredVerse.)
+   * HAFS_SHOWN_UNITS.unitKeysForStoredVerse. @ai Qariah (#1138, TECH_DEBT
+   * #414): a BOOKMARK row of another rewayah at such a word anchor tints the
+   * Hafs verse that holds it ('1:7:5' tints 1:7), and the Hafs sheet shows
+   * and removes it; a highlight row there is still not painted.)
    * Without them every row is read as saved in the shown rewayah (the units
    * its key names: "S:A:W" exactly one, a bare "S:A" every unit holding
    * words of that Hafs verse).
@@ -397,7 +405,9 @@ const NO_UNIT_LAYERS: UnitKeyedVerseLayers = Object.freeze({
  * painted as a verse. For Hafs the result equals the inputs, for rows of
  * any rewayah, less the keys that name no Hafs verse (another rewayah's
  * word anchors 'S:A:W', malformed keys), which the Hafs pipeline before
- * verse units never painted either.
+ * verse units never painted either. @ai Qariah (#1138): except that a
+ * bookmark row of another rewayah at a word anchor tints the Hafs verse
+ * that holds it.
  */
 export function unitKeyedVerseLayers(
   shown: ShownVerseUnits | null,
@@ -420,9 +430,20 @@ export function unitKeyedVerseLayers(
   const bookmarkedVerseKeys = new Set<string>();
   for (const verseKey of sources.bookmarkedVerseKeys) {
     const row = rowOf(sources.bookmarkRows, verseKey);
-    for (const key of shown.unitKeysForStoredVerse(row)) {
+    const keys = shown.unitKeysForStoredVerse(row);
+    for (const key of keys) {
       bookmarkedVerseKeys.add(key);
     }
+    // @ai Qariah (#1138, TECH_DEBT #414) start: a bookmark row of another
+    // rewayah that marks no unit here (shown in Hafs: a word anchor 'S:A:W',
+    // Warsh 1:7 is '1:7:5') tints the unit that holds its anchor (Hafs
+    // 1:7). Bookmarks only: a highlight row keeps the rule above. The Hafs
+    // verse sheet reads and removes the same rows (selectionAnnotations).
+    if (keys.length === 0 && row.rewayahId !== shown.rewayah) {
+      const holder = shown.unitKeyForAnchor(verseKey);
+      if (holder !== null) bookmarkedVerseKeys.add(holder);
+    }
+    // @ai Qariah (#1138) end
   }
 
   const persistentHighlights: Record<string, string> = {};

@@ -6,18 +6,35 @@
 // and writes the verdict. This script decides what it audits, picks what it
 // checks at random, and refuses a READY line that cannot be true.
 //
-//   node scripts/release-audit.mjs candidate --action=public-beta [--json]
-//       exit 0 = audit this commit; exit 3 = skip, with the reason.
+//   node scripts/release-audit.mjs candidate --action=public-beta [--rerun] [--json]
+//       exit 0 = audit this commit; exit 3 = skip, with the reason. The JSON has `mode`:
+//       full (every gate), partial (re-run `gates` on the build `build` and commit `sha` of
+//       the last NOT READY: the same commit with --rerun, or a later commit that changed only
+//       the audit tools), or rebuild (an app change after a NOT READY: build head, run
+//       `gates` = 1-4, 7 and the failed gates). Owner, 2026-12-08, D3 A.
+//   node scripts/release-audit.mjs artifacts --build=<n> --ipa=<path> --aab=<path> [--out=<f>]
+//       the Gate 2 store files (D4 A): each must be under ~/qariah-releases/. Prints (or
+//       writes) the `### Artifacts` section with the sha256 of each, for the report.
 //   node scripts/release-audit.mjs sample --kind=artifacts|cases [--since=YYYY-MM-DD] [--n=5]
-//       reads ~/qariah-releases/evidence/*/results.ndjson since the last public beta,
+//       reads ~/qariah-releases/evidence/*/results.ndjson since the last audit verdict
+//       (READY or NOT READY; before 2026-12-08: the last public beta, D1 A),
 //       and prints n claims, chosen by crypto.randomInt, not by the agent.
 //       An Android artifact claim also prints its android-<device>-install.txt
 //       (scripts/android-evidence-install.sh), or MISSING when it is absent.
+//       A claim prints its note and its "PASS (…)" text. A PASS whose result or note
+//       says that a step or data did not run is PARTIAL, and is not sampled (#1342).
+//   node scripts/release-audit.mjs holds [--json]
+//       the cases that a train put on hold (owner, 2026-11-30, D1 A: a HOLD line in a
+//       results.ndjson) and that have no PASS on the held build or a later one. A hold does
+//       not expire. Exit 0 = none, 3 = open holds. READY is refused while one is open, and
+//       the Promoter does not start a public beta (owner-reply.mjs promotion start).
 //   node scripts/release-audit.mjs what-to-test --build=<n> --out=<path>
 //       writes the tester text of the newest READY comment for that build.
 //   node scripts/release-audit.mjs post --verdict=READY|NOT-READY --action=public-beta
 //       --build=<n> --commit=<sha> --version=<x.y.z> --report-file=<path> [--dry-run]
-//       posts the verdict on the Daily card. Omar's reply is what publishes.
+//       posts the verdict on the Daily card. A NOT READY line names the failed gates of the
+//       report table (`gates=5a,9`), for the partial re-audit (D3 A). A READY needs the
+//       `### Artifacts` section (D4 A).
 //       READY is refused when the commit is not on qariah-main, when App Store
 //       Connect already has a build at or above this number, or when Apple has
 //       closed the TestFlight train of this version (a new tag is the fix).
@@ -26,7 +43,13 @@
 
 import {execFileSync} from 'node:child_process';
 import {randomInt} from 'node:crypto';
-import {existsSync, readFileSync, readdirSync, writeFileSync} from 'node:fs';
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
 import {homedir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -43,9 +66,20 @@ import {
 import {ascJwt} from './lib/asc-client.mjs';
 import {
   claimsFrom,
+  installDirs,
   decideCandidate,
+  failedGates,
+  holdRefusals,
+  lastVerdict,
+  notReadyMeta,
   readyReportProblems,
 } from './lib/release-audit.mjs';
+import {
+  artifactPathProblems,
+  renderArtifacts,
+  sha256File,
+} from './lib/release-artifacts.mjs';
+import {readOpenHolds} from './lib/evidence-holds.mjs';
 import {GH_REPO, commentOnIssue, ghApi} from './lib/triage-common.mjs';
 import {latestBuildNumber, trainState} from './testflight-public-beta.mjs';
 
@@ -69,7 +103,7 @@ const [cmd] = argv.filter(a => !a.startsWith('--'));
 function usage(msg) {
   console.error(`❌ ${msg}`);
   console.error(
-    'usage: release-audit.mjs candidate --action=<a> | sample --kind=<artifacts|cases> [--since=<date>] [--n=5] | what-to-test --build=<n> --out=<f> | post --verdict=<v> --action=<a> --build=<n> --commit=<sha> --version=<x.y.z> --report-file=<f> [--dry-run]',
+    'usage: release-audit.mjs candidate --action=<a> [--rerun] | artifacts --build=<n> --ipa=<f> --aab=<f> [--out=<f>] | sample --kind=<artifacts|cases> [--since=<date>] [--n=5] | holds [--json] | what-to-test --build=<n> --out=<f> | post --verdict=<v> --action=<a> --build=<n> --commit=<sha> --version=<x.y.z> --report-file=<f> [--dry-run]',
   );
   process.exit(2);
 }
@@ -147,18 +181,35 @@ async function main() {
     if (!ACTIONS.includes(flags.action)) usage('--action is required');
     git('fetch', '-q', 'origin', 'qariah-main');
     const head = git('rev-parse', 'origin/qariah-main');
-    const {events} = readEvents();
+    const {events, comments} = readEvents();
     const base = lastPublicBeta(events);
-    const changed = base
-      ? git('diff', '--name-only', `${base.sha}..${head}`)
-          .split('\n')
-          .filter(Boolean)
-      : null;
+    const diff = from =>
+      git('diff', '--name-only', `${from}..${head}`)
+        .split('\n')
+        .filter(Boolean);
+    const changed = base ? diff(base.sha) : null;
+    // The newest verdict. After a NOT READY, the partial re-audit needs its commit, its
+    // failed gates, and the paths from its commit to head (D3 A).
+    let last = lastVerdict(events, flags.action);
+    if (last && last.kind === 'not-ready') {
+      const meta = notReadyMeta(
+        (comments.find(c => c.id === last.id) || {}).body,
+      );
+      let since = null;
+      try {
+        if (meta.sha) since = diff(meta.sha);
+      } catch {
+        since = null; // the commit is not in this clone: audit in full
+      }
+      last = since ? {...last, ...meta, changed: since} : null;
+    }
     const r = decideCandidate({
       action: flags.action,
       head,
       changed,
       events,
+      last,
+      rerun: Boolean(flags.rerun),
       everyDays: policy().publicBetaEveryDays ?? 2,
     });
     console.log(
@@ -170,20 +221,32 @@ async function main() {
   } else if (cmd === 'sample') {
     if (!['artifacts', 'cases'].includes(flags.kind))
       usage('--kind must be artifacts or cases');
-    const since =
-      typeof flags.since === 'string'
-        ? flags.since
-        : (lastPublicBeta(readEvents().events) || {}).date || '';
+    // The pool starts at the last audit verdict, not at the last public beta (owner,
+    // 2026-12-08, D1 A): a day with no public beta no longer adds older evidence to it.
+    let since = typeof flags.since === 'string' ? flags.since : '';
+    if (!since) {
+      const {events} = readEvents();
+      const v = lastVerdict(events, 'public-beta');
+      since = v
+        ? String(v.at).slice(0, 10)
+        : (lastPublicBeta(events) || {}).date || '';
+    }
     const dir = join(homedir(), 'qariah-releases', 'evidence');
     const items = [];
     for (const d of existsSync(dir) ? readdirSync(dir).sort() : []) {
       const f = join(dir, d, 'results.ndjson');
       if (d.replace(/^auto-/, '') >= since && existsSync(f)) {
         const lines = readFileSync(f, 'utf8').split('\n').filter(Boolean);
-        // An Android claim also prints its install file (issue #832).
-        const readInstall = name => {
-          const p = join(dir, d, name);
-          return existsSync(p) ? readFileSync(p, 'utf8') : null;
+        // An Android claim also prints its install file (issue #832). A change set in a
+        // sub-directory of the run (`train-<date>/cs-1143/`) has its own install file,
+        // so the directory of the artifact comes first.
+        const runDir = join(dir, d);
+        const readInstall = (name, r) => {
+          for (const dir of installDirs(r && r.artifact, runDir)) {
+            const p = join(dir, name);
+            if (existsSync(p)) return readFileSync(p, 'utf8');
+          }
+          return null;
         };
         items.push(...claimsFrom(lines, flags.kind, {readInstall}));
       }
@@ -195,6 +258,47 @@ async function main() {
       [items[i], items[j]] = [items[j], items[i]];
       console.log(items[i]);
     }
+  } else if (cmd === 'artifacts') {
+    if (!/^\d+$/.test(String(flags.build)))
+      usage('artifacts needs --build=<n>');
+    if (typeof flags.ipa !== 'string' || typeof flags.aab !== 'string')
+      usage('artifacts needs --ipa=<path> and --aab=<path>');
+    const releases = realpathSync(join(homedir(), 'qariah-releases'));
+    const items = {};
+    const problems = [];
+    for (const [kind, path] of [
+      ['ios-ipa', flags.ipa],
+      ['android-aab', flags.aab],
+    ]) {
+      if (!existsSync(path)) {
+        problems.push(`${path} does not exist`);
+        continue;
+      }
+      const real = realpathSync(path);
+      const p = artifactPathProblems(kind, real, releases);
+      if (p.length) problems.push(...p);
+      else items[kind] = {sha256: sha256File(real), path: real};
+    }
+    if (problems.length) throw new Error(`refused: ${problems.join('; ')}`);
+    const text = `${renderArtifacts(items)}\n`;
+    if (typeof flags.out === 'string') {
+      writeFileSync(flags.out, text);
+      console.log(`✓ ${flags.out}`);
+    } else process.stdout.write(text);
+  } else if (cmd === 'holds') {
+    const open = readOpenHolds();
+    if (flags.json) console.log(JSON.stringify({open}));
+    else if (!open.length) console.log('no open hold');
+    else
+      for (const h of open)
+        console.log(
+          `HOLD ${h.case}${h.part ? ` part="${h.part}"` : ''} device="${
+            h.device
+          }" (id ${h.deviceKey}) build="${h.build}" step="${h.step}"${
+            h.issue ? ` #${h.issue}` : ''
+          } proof ${h.proof} (${h.file})`,
+        );
+    process.exit(open.length ? 3 : 0);
   } else if (cmd === 'what-to-test') {
     if (typeof flags.out !== 'string' || !/^\d+$/.test(String(flags.build)))
       usage('what-to-test needs --build=<n> and --out=<path>');
@@ -222,6 +326,9 @@ async function main() {
     if (verdict === 'READY') {
       const problems = readyReportProblems(report);
       if (problems.length) throw new Error(`refused: ${problems.join('; ')}`);
+      // A case that a train put on hold stays required for a public beta (D1 A).
+      const held = holdRefusals(readOpenHolds());
+      if (held.length) throw new Error(`refused: ${held.join('; ')}`);
       git('fetch', '-q', 'origin', 'qariah-main');
       try {
         git('merge-base', '--is-ancestor', commit, 'origin/qariah-main');
@@ -242,13 +349,19 @@ async function main() {
           `refused: the TestFlight train ${version} is closed (App Store state ${train.state}). Tag the next version on this commit.`,
         );
     }
+    // A NOT READY names its failed gates, so the next audit re-runs only those (D3 A).
+    const gates = failedGates(report);
     const first =
       verdict === 'READY'
         ? readyLine({action, build, sha: commit})
-        : `${notReadyLine({action, build})} commit=${commit}`;
+        : `${notReadyLine({action, build})} commit=${commit}${
+            gates.length ? ` gates=${gates.join(',')}` : ''
+          }`;
     const ask =
       verdict === 'READY'
-        ? `\n\n---\n\n**To publish, add this exact comment on this issue:**\n\n\`\`\`\n${approvalReply({action, build})}\n\`\`\`\n\nThe reply is valid for 7 days. The Promoter reads it at 08:00 and 23:00 PT. To stop after a reply: \`owner-reply: cancel ${build}\`.`
+        ? `\n\n---\n\n**To publish at once, add this exact comment on this issue:**\n\n\`\`\`\n${approvalReply(
+            {action, build},
+          )}\n\`\`\`\n\nWith no reply, this public beta goes out by itself 4 hours after this comment (owner, 2026-12-08, D5 A). The reply above publishes it at once. To stop it: \`hold public-beta ${build}\`. The Dispatcher starts the Promoter within 30 minutes.`
         : '';
     const body = `${first}\n\n${report}${ask}`;
     if (flags['dry-run']) {

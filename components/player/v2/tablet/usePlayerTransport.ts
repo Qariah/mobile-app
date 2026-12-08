@@ -2,7 +2,11 @@
 import {useCallback, useEffect, useState} from 'react';
 import {usePlayerActions} from '@/hooks/usePlayerActions';
 import {usePlayerStore} from '@/services/player/store/playerStore';
-import {selectForegroundQueue} from '@/services/player/store/foregroundPlayerState'; // @ai Qariah: no new views in the background
+import {
+  selectForegroundPlaybackState,
+  selectForegroundQueue,
+  selectForegroundTrackLoading,
+} from '@/services/player/store/foregroundPlayerState'; // @ai Qariah: no new views or button updates in the background (#917)
 import {useProgress} from '@/services/player/store/progressStore';
 
 export const SEEK_INTERVAL = 15;
@@ -16,11 +20,11 @@ export function usePlayerTransport() {
   const {play, pause, skipToNext, skipToPrevious, seekTo, updateSettings} =
     usePlayerActions();
   const queue = usePlayerStore(selectForegroundQueue);
-  const playbackState = usePlayerStore(s => s.playback.state);
+  const playbackState = usePlayerStore(selectForegroundPlaybackState); // @ai #917
   const playbackRate = usePlayerStore(s => s.playback.rate);
   const repeatMode = usePlayerStore(s => s.settings.repeatMode);
   const sleepTimerEnd = usePlayerStore(s => s.settings.sleepTimerEnd);
-  const trackLoading = usePlayerStore(s => s.loading.trackLoading);
+  const trackLoading = usePlayerStore(selectForegroundTrackLoading); // @ai #917
   const progress = useProgress();
 
   const currentTrack = queue?.tracks?.[queue?.currentIndex ?? -1];
@@ -67,7 +71,7 @@ export function usePlayerTransport() {
   const [seekValue, setSeekValue] = useState(0);
   const position = isSeeking
     ? seekValue
-    : (progress.seekPosition ?? progress.position);
+    : progress.seekPosition ?? progress.position;
   const onSlidingStart = useCallback(() => {
     setIsSeeking(true);
     setSeekValue(progress.seekPosition ?? progress.position);

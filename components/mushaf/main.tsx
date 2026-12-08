@@ -9,7 +9,7 @@ import {
   type ListViewToken,
   StatusBar,
   BackHandler,
-  Platform,
+  Platform, // @ai Sprint 52 AP-19
   useWindowDimensions,
   type LayoutChangeEvent,
 } from 'react-native';
@@ -44,10 +44,11 @@ import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {
   getJuzForPage,
   getPageEdgeLayout,
-  getPageLabelOffsets,
+  getPageLabelOffsets, // @ai
+  READER_HEADER_FALLBACK_HEIGHT, // @ai #382
+  readerHeaderBodyHeight, // @ai #382
   singlePageLayout, // @ai
   useMushafLayout,
-  usesSymmetricPageEdges, // @ai
   type MushafLayoutMetrics,
 } from './constants';
 import {digitalKhattDataService} from '@/services/mushaf/DigitalKhattDataService';
@@ -67,9 +68,16 @@ import {
 import type {RewayahId} from '@/services/rewayah/RewayahIdentity'; // @ai
 import {useMushafAutoPageTurn} from '@/hooks/useMushafAutoPageTurn';
 import {MushafPlayerBar} from './MushafPlayerBar';
+import {
+  midPageSurahStartKey,
+  setAskedSurahStart,
+} from '@/utils/mushafSurahStart'; // @ai
 import {evenHitSlop, headerIconSize} from './mushafHitSlop'; // @ai Qariah
+import {useRecitationFollowAlong} from './RecitationMicButton';
 import SkiaPage from './skia/SkiaPage';
-import QCFPage from './qcf/QCFPage';
+import QCFPage, {type QCFPageFrame} from './qcf/QCFPage';
+import {useDrawsQCF} from './qcf/useDrawsQCF'; // @ai
+import {qcfDataService} from '@/services/mushaf/QCFDataService'; // @ai
 import ReadingPageView from './reading/ReadingPageView';
 import ContinuousListView, {
   type ContinuousListViewHandle,
@@ -88,6 +96,8 @@ import {
 import {mushafPreloadService} from '@/services/mushaf/MushafPreloadService';
 // @ai-start
 import {pagerDirectionProps} from './pagerDirection'; // @ai Qariah (TECH_DEBT #315)
+import {useFirstContent} from '@/hooks/useFirstContent';
+import {sideInsetsFor, screenTreeIsRTL} from './readerSideInsets'; // @ai Qariah (TECH_DEBT #386)
 import {useTranslation} from 'react-i18next';
 import i18n from '@/i18n';
 import {getSurahDisplayName, localizeDigits} from '@/i18n/format';
@@ -116,10 +126,6 @@ import {
 } from './ayah-panel/useAyahPanelPresentation';
 // @ai-end
 import {pageFrameKey, usePageDrawReport} from './pageDrawReport'; // @ai
-import {
-  noteReaderPageDrawn,
-  readerViewReportsNoDraw,
-} from '@/services/mushaf/readerRestoreGate'; // @ai
 // @ai-start
 import {ReaderKeyCommands} from '@/components/keyboard/ReaderKeyCommands';
 import {keyCommandsSupported} from '@/services/keyboard/keyCommands';
@@ -169,12 +175,22 @@ function spreadPageToKeep(spread: Spread, current: number): number {
 // ============================================================================
 
 // @ai-start
-function getSurahNamesForPage(pageNumber: number): string {
-  const lines = digitalKhattDataService.getPageLines(pageNumber);
+function getSurahNamesForPage(pageNumber: number, mushaf1440 = false): string {
+  // The surahs whose title is on the page. Mushaf 1440's print places some
+  // titles on another page than the DigitalKhatt layout does (a title that
+  // ended a 1421H page opens the next 1441H page).
+  const titleSurahs = mushaf1440
+    ? qcfDataService
+        .getPage(pageNumber)
+        .lines.map(line =>
+          line.kind === 'surah_name' ? (line.surahNumber ?? 0) : 0,
+        )
+    : digitalKhattDataService
+        .getPageLines(pageNumber)
+        .map(line => line.surah_number);
   const seen = new Set<number>();
   const names: string[] = [];
-  for (const line of lines) {
-    const num = line.surah_number;
+  for (const num of titleSurahs) {
     if (num >= 1 && num <= 114 && !seen.has(num)) {
       seen.add(num);
       names.push(getSurahDisplayName(SURAHS[num - 1]));
@@ -218,6 +234,7 @@ const DKPageViewBase: React.FC<{
   isBookLayout: boolean;
   metrics: MushafLayoutMetrics;
   onTap?: () => void;
+  onFirstContent?: () => void;
 }> = ({
   pageNumber,
   textColor,
@@ -231,6 +248,7 @@ const DKPageViewBase: React.FC<{
   isBookLayout,
   metrics,
   onTap,
+  onFirstContent,
 }) => {
   const [pageReady, setPageReady] = useState(false);
   // @ai-start
@@ -239,7 +257,6 @@ const DKPageViewBase: React.FC<{
   const handleReady = useCallback(() => {
     setPageReady(true);
     rotationStage.notePagePainted(pageNumber);
-    noteReaderPageDrawn(); // @ai Qariah: Listen may render now (readerRestoreGate.ts).
   }, [rotationStage, pageNumber]);
   const insets = useSafeAreaInsets();
   // Each later draw of the page drops the stage's portrait snapshot (#272).
@@ -249,8 +266,15 @@ const DKPageViewBase: React.FC<{
     pageFrameKey(metrics, insets),
   );
   // @ai-end
-  const mushafRenderer = useMushafSettingsStore(s => s.mushafRenderer);
-  const isQCF = mushafRenderer === 'qcf_v2';
+  // @ai — Mushaf 1440's glyphs (Hafs); another rewayah draws with the
+  // Madani font on the same page.
+  const isQCF = useDrawsQCF();
+  const shownSurahLabel = isQCF
+    ? getSurahNamesForPage(pageNumber, true)
+    : surahLabel;
+  // A Skia page has opacity 0 until it is ready, so this reports after the
+  // commit that shows it. QCFPage reports for itself.
+  useFirstContent(pageReady && !isQCF, onFirstContent);
 
   const {isRightPage, contentMarginLeft} = useMemo(
     () => getPageEdgeLayout(pageNumber),
@@ -263,8 +287,8 @@ const DKPageViewBase: React.FC<{
   // with all four corners rounded instead. `facingPages` is still the source
   // of truth: once we add the real two-page spread, that path will use the
   // asymmetric decoration on each half of the spread.
-  // Phone landscape (`scrollContainerHeight`) keeps the book-edge look, though its page is inset (#349).
-  const useSymmetricEdges = usesSymmetricPageEdges(metrics, isBookLayout); // @ai
+  // @ai getMushafLayout marks those layouts with `symmetricEdges`.
+  const useSymmetricEdges = isBookLayout && metrics.symmetricEdges; // @ai
 
   // In fullscreen mode, use symmetric padding; in book mode the content sits
   // against the spine. When we force symmetric edges on tablet single-page
@@ -281,7 +305,32 @@ const DKPageViewBase: React.FC<{
       ? contentMarginLeft + 8
       : metrics.paddingHorizontal + 8;
 
-  // The label offsets live in constants.ts, so the #475 test asserts them against the gutters.
+  // @ai — where Mushaf 1440 draws: the same text block as SkiaPage.
+  const qcfContentLeft = effectiveMarginLeft ?? metrics.paddingHorizontal;
+  const qcfFrame = useMemo<QCFPageFrame>(
+    () => ({
+      width: metrics.pageWidth,
+      height: metrics.screenHeight,
+      contentLeft: qcfContentLeft,
+      contentTop: metrics.paddingTop,
+      contentWidth: metrics.contentWidth,
+      contentHeight: metrics.contentHeight,
+      lineHeight: metrics.baseLineHeight,
+      centerOpeningPages: metrics.centerShortPages, // @ai
+    }),
+    [
+      metrics.pageWidth,
+      metrics.screenHeight,
+      qcfContentLeft,
+      metrics.paddingTop,
+      metrics.contentWidth,
+      metrics.contentHeight,
+      metrics.baseLineHeight,
+      metrics.centerShortPages,
+    ],
+  );
+
+  // @ai The label offsets live next to the gutter floors in constants.ts.
   const {labelTop, pageNumberBottom} = getPageLabelOffsets(metrics, {
     isBookLayout,
     insetTop: insets.top,
@@ -339,16 +388,14 @@ const DKPageViewBase: React.FC<{
       )}
       {isQCF ? (
         <QCFPage
-          metrics={metrics} // @ai
           pageNumber={pageNumber}
           textColor={textColor}
           dividerColor={labelColor}
-          contentMarginLeft={effectiveMarginLeft}
+          frame={qcfFrame} // @ai
           onReady={handleReady} // @ai
           onDraw={handleDraw} // @ai
           onTap={onTap}
-          // DO NOT DROP (#358): the same value as the SkiaPage branch below (main.metrics-parity.test.ts).
-          centerShortPages={!metrics.scrollContainerHeight}
+          onFirstContent={onFirstContent}
         />
       ) : (
         <SkiaPage
@@ -366,8 +413,7 @@ const DKPageViewBase: React.FC<{
           baseLineHeight={metrics.baseLineHeight}
           paddingHorizontal={metrics.paddingHorizontal}
           paddingTop={metrics.paddingTop}
-          // #358: centring pages 1-2 in the tall phone-landscape page puts them below the fold.
-          centerShortPages={!metrics.scrollContainerHeight}
+          centerShortPages={metrics.centerShortPages} // @ai
         />
       )}
       {isBookLayout && (
@@ -389,7 +435,7 @@ const DKPageViewBase: React.FC<{
           },
         ]}
         numberOfLines={1}>
-        {surahLabel}
+        {shownSurahLabel}
       </Text>
       {/* Juz number — top right */}
       <Text
@@ -450,6 +496,7 @@ const DKSpreadView: React.FC<{
   isBookLayout: boolean;
   metrics: MushafLayoutMetrics;
   onTap?: () => void;
+  onFirstContent?: () => void;
 }> = ({
   pageNumber,
   leftPageNumber,
@@ -462,12 +509,26 @@ const DKSpreadView: React.FC<{
   isBookLayout,
   metrics,
   onTap,
+  onFirstContent,
 }) => {
   const spreadBg = isBookLayout ? edgeBg : cardColor;
   const rotationStage = useMushafRotationStage(); // @ai
+  // Two facing pages report once, when both have content: half a spread is not
+  // the page the user asked for. A page can report again (a remount of
+  // QCFPage), so this counts pages, not reports.
+  const pagesWithContentRef = useRef(new Set<number>());
+  const facingPageContent = (page: number) =>
+    onFirstContent &&
+    (() => {
+      const pages = pagesWithContentRef.current;
+      if (pages.has(page)) return;
+      pages.add(page);
+      if (pages.size === 2) onFirstContent();
+    });
 
-  // Phone landscape: scrollable page, padded past the left cutout inset `pageOffsetX` (#349).
-  // The `inverted` FlatList flips the scroll view and each cell, so left is still physically left.
+  // Phone landscape: scrollable page, offset past the cutout.
+  // @ai pageOffsetX is the left cutout inset, and 0 where there is none. The
+  // inverted list flips both the list and each cell, so left stays left.
   if (metrics.scrollContainerHeight) {
     return (
       <ScrollView
@@ -478,7 +539,11 @@ const DKSpreadView: React.FC<{
         }}
         contentContainerStyle={{
           height: metrics.screenHeight,
-          paddingLeft: metrics.pageOffsetX,
+          paddingLeft: metrics.pageOffsetX, // @ai
+          // @ai TECH_DEBT #386: `pageOffsetX` is a physical left inset, and
+          // the page draws in physical coordinates; in an RTL pager the
+          // padding went to the right (the page under the navigation bar).
+          direction: 'ltr',
         }}
         showsVerticalScrollIndicator={false}
         // @ai — the rotation stage maps the page text from where it shows.
@@ -500,6 +565,7 @@ const DKSpreadView: React.FC<{
           isBookLayout={isBookLayout}
           metrics={metrics}
           onTap={onTap}
+          onFirstContent={onFirstContent}
         />
       </ScrollView>
     );
@@ -524,6 +590,7 @@ const DKSpreadView: React.FC<{
         isBookLayout={isBookLayout}
         metrics={metrics}
         onTap={onTap}
+        onFirstContent={onFirstContent}
       />
     );
   }
@@ -557,6 +624,7 @@ const DKSpreadView: React.FC<{
           isBookLayout={isBookLayout}
           metrics={metrics}
           onTap={onTap}
+          onFirstContent={facingPageContent(leftPageNumber)}
         />
         <View style={{width: metrics.facingGap, height: '100%'}} />
         <DKPageView
@@ -572,6 +640,7 @@ const DKSpreadView: React.FC<{
           isBookLayout={isBookLayout}
           metrics={metrics}
           onTap={onTap}
+          onFirstContent={facingPageContent(pageNumber)}
         />
       </View>
     );
@@ -599,6 +668,7 @@ const DKSpreadView: React.FC<{
         isBookLayout={isBookLayout}
         metrics={metrics}
         onTap={onTap}
+        onFirstContent={onFirstContent}
       />
     </View>
   );
@@ -613,6 +683,11 @@ interface MushafViewerProps {
   /** Surah the viewer was opened for, when `pageNumber` was derived from it. */
   initialSurahId?: number; // @ai
   initialVerseKey?: string;
+  /**
+   * Called once, when the page that the viewer opens on has content (RFC-023
+   * step 5). Only that page reports: the list mounts it first.
+   */
+  onFirstContent?: () => void; // @ai
 }
 
 /** A surah the reader was explicitly sent to, pinned to the page it starts on. */
@@ -622,6 +697,7 @@ export default function MushafViewer({
   pageNumber: initialPage,
   initialSurahId,
   initialVerseKey, // @ai TECH_DEBT #411: the List views start at it
+  onFirstContent, // @ai
 }: MushafViewerProps) {
   // QARIAHV2-C: an OEM can destroy the Activity in the background; ignore the benign deactivate rejection.
   useKeepAwake(undefined, {suppressDeactivateWarnings: true});
@@ -647,6 +723,17 @@ export default function MushafViewer({
   useEffect(() => {
     setAskedSurah(prev => (prev && prev.page !== currentPage ? null : prev));
   }, [currentPage]);
+  // Play starts at the asked surah while its page shows, when the surah
+  // starts mid-page (utils/mushafSurahStart.ts).
+  useEffect(() => {
+    const verseKey = askedSurah
+      ? midPageSurahStartKey(askedSurah.surahId, digitalKhattDataService)
+      : undefined;
+    setAskedSurahStart(
+      askedSurah && verseKey ? {page: askedSurah.page, verseKey} : null,
+    );
+    return () => setAskedSurahStart(null);
+  }, [askedSurah]);
   // @ai-end
   const [isImmersive, setIsImmersive] = useState(false);
   const [isSearchMode, setIsSearchModeRaw] = useState(false);
@@ -687,14 +774,9 @@ export default function MushafViewer({
     s => s.rewayahFallbackFrom,
   ); // @ai
   // @ai Qariah (#847): the word mark, in the Skia page and scroll views only.
-  useMushafWordTracking(mushafRenderer !== 'qcf_v2' && viewMode === 'mushaf');
+  const drawsQCF = useDrawsQCF(); // @ai
+  useMushafWordTracking(!drawsQCF && viewMode === 'mushaf');
   const isVertical = scrollDirection === 'vertical';
-  // @ai Qariah: the continuous views and the reading view report no page draw;
-  // Listen renders after them (services/mushaf/readerRestoreGate.ts).
-  const reportsNoDraw = readerViewReportsNoDraw(scrollDirection, viewMode);
-  useEffect(() => {
-    if (reportsNoDraw) noteReaderPageDrawn();
-  }, [reportsNoDraw]);
   const isBookLayout = pageLayout === 'book';
   const edgeBg = isDarkMode ? '#000' : readingColors.card;
   const pageBg = isDarkMode ? readingColors.card : readingColors.background;
@@ -784,6 +866,26 @@ export default function MushafViewer({
     setContainerSize(null);
   }, [windowWidth, windowHeight]);
 
+  // @ai TECH_DEBT #386: the header and the bottom bar take the physical side
+  // insets on their own side in the Arabic UI.
+  const chromeSides = sideInsetsFor(insets, screenTreeIsRTL());
+
+  // @ai-start Qariah (TECH_DEBT #382, issue #901)
+  // The phone header is taller than the 60 the layout assumed (73 on the
+  // Pixel 3), so phone landscape measures it: its labels go below it. The
+  // inset of the render that laid the header out is the one to subtract.
+  const insetTopRef = useRef(insets.top);
+  insetTopRef.current = insets.top;
+  const [headerBodyHeight, setHeaderBodyHeight] = useState<number | null>(null);
+  const onHeaderLayout = useCallback((e: LayoutChangeEvent) => {
+    const body = readerHeaderBodyHeight(
+      e.nativeEvent.layout.height,
+      insetTopRef.current,
+    );
+    setHeaderBodyHeight(prev => (prev === body ? prev : body));
+  }, []);
+  // @ai-end
+
   // Live mushaf layout metrics — tracks rotation / iPad / safe area.
   // On non-glass devices the `MushafPlayerBar` renders as a fixed-height
   // absolute bar; account for it so the page never sits underneath.
@@ -793,8 +895,24 @@ export default function MushafViewer({
   // Tablet path: always use measured dims (falls back to window on first frame).
   const metrics = useMushafLayout({
     insets,
+    // @ai-start
+    // The side insets the page keeps clear of, as the header and toolbar
+    // below do. On iOS they are the cutout (the sensor housing, 59/59 on a
+    // Dynamic Island phone in landscape). On Android they are the display
+    // cutout (a punch-hole camera) and, with button navigation, the
+    // translucent navigation bar of the edge-to-edge app.
+    sideInsets: {left: insets.left, right: insets.right},
+    // @ai-end
     toolbarHeight: USE_GLASS ? 0 : 60,
-    headerHeight: USE_GLASS ? 0 : 60,
+    // @ai-start #382: phone landscape uses the measured header (measured
+    // already in portrait, so a turn changes the metrics once). Portrait and
+    // tablets keep 60, so their metrics do not change when it is measured.
+    headerHeight: USE_GLASS
+      ? 0
+      : !isTablet && windowWidth > windowHeight
+        ? (headerBodyHeight ?? READER_HEADER_FALLBACK_HEIGHT)
+        : READER_HEADER_FALLBACK_HEIGHT,
+    // @ai-end
     // @ai — beside the ayah panel the pane is narrower than the window, also
     // before onLayout measures it.
     containerWidth: isTablet
@@ -871,7 +989,9 @@ export default function MushafViewer({
   // A tap on the status bar scrolls a vertical reader back to page 1. On
   // iPad the toolbar sits close enough to the status bar (the mini in
   // landscape) that tapping its buttons did that too, so iPads turn it off.
-  const scrollsToTop = !isTablet;
+  // Qariah (#1377): phones turn it off too. On the iPhone a tap on the
+  // settings button sent the List from page 440 to page 1.
+  const scrollsToTop = false;
   // @ai-end
   // @ai Sprint 52 Task 8: the vertical list keeps its verse while its text
   // column keeps its width (the ayah panel opening beside a 680 pt column).
@@ -916,6 +1036,10 @@ export default function MushafViewer({
       }),
     [],
   );
+  // @ai — the report of the first content goes only to the item that shows
+  // the page the viewer opens on.
+  const firstContentOf = (...shownPages: (number | null)[]) =>
+    shownPages.includes(initialPage) ? onFirstContent : undefined;
 
   // DK data is pre-initialized by MushafPreloadService (AppInitializer priority 5)
   // before this tab mounts, so the synchronous check is safe.
@@ -925,6 +1049,8 @@ export default function MushafViewer({
   const surahStartPages = digitalKhattDataService.initialized
     ? digitalKhattDataService.getSurahStartPages()
     : {};
+
+  useRecitationFollowAlong(currentPage);
 
   const currentSurahId =
     askedSurah && askedSurah.page === currentPage
@@ -1216,17 +1342,20 @@ export default function MushafViewer({
     (targetPage: number) => {
       setIsSearchMode(false);
       // Preload QCF page font immediately, overlapping with the scroll/animation
-      if (mushafRenderer === 'qcf_v2') {
-        const fm = mushafPreloadService.fontMgr;
-        // @ai-start
+      // @ai-start
+      // (Mushaf 1440 draws its glyphs for Hafs only.)
+      if (
+        mushafRenderer === 'qcf_v2' &&
+        digitalKhattDataService.initialized &&
+        digitalKhattDataService.rewayah === 'hafs'
+      ) {
         const variant = getQCFFontVariant(
           useMushafSettingsStore.getState().showTajweed,
           Color(readingColors.text).isLight(),
         );
-        if (fm)
-          qcfFontLoader.ensure(targetPage, fm, variant).catch(() => undefined);
-        // @ai-end
+        qcfFontLoader.ensure(targetPage, variant).catch(() => undefined);
       }
+      // @ai-end
       // Explicit navigation = start a new chain (preserves old position)
       const surahId = digitalKhattDataService.initialized
         ? digitalKhattDataService.getPageToSurah()[targetPage]
@@ -1516,6 +1645,7 @@ export default function MushafViewer({
             onCurrentPageChange={handleContinuousPageChange}
             metrics={scrollMetrics} // @ai
             scrollsToTop={scrollsToTop} // @ai
+            onFirstContent={onFirstContent} // @ai
           />
         ) : isVertical && viewMode === 'list' ? (
           <ContinuousListView
@@ -1530,6 +1660,7 @@ export default function MushafViewer({
             width={readingPageSize?.width} // @ai
             scrollsToTop={scrollsToTop} // @ai
             initialVerseKey={initialVerseKey} // @ai TECH_DEBT #411
+            onFirstContent={onFirstContent} // @ai
           />
         ) : metrics.facingPages && viewMode === 'mushaf' ? (
           <FlatList
@@ -1549,6 +1680,7 @@ export default function MushafViewer({
                 isBookLayout={isBookLayout}
                 metrics={metrics}
                 onTap={toggleImmersive}
+                onFirstContent={firstContentOf(item.right, item.left)} // @ai
               />
             )}
             keyExtractor={item => `spread-${item.right}`}
@@ -1607,6 +1739,7 @@ export default function MushafViewer({
                     startVerseKey={
                       item === initialPage ? initialVerseKey : undefined
                     }
+                    onFirstContent={firstContentOf(item)} // @ai
                   />
                 );
               }
@@ -1622,6 +1755,7 @@ export default function MushafViewer({
                   isBookLayout={isBookLayout}
                   metrics={metrics}
                   onTap={toggleImmersive}
+                  onFirstContent={firstContentOf(item)} // @ai
                 />
               );
             }}
@@ -1667,13 +1801,18 @@ export default function MushafViewer({
                 overlayAnimatedStyle,
                 {
                   paddingTop: insets.top + moderateScale(8),
-                  paddingLeft: Math.max(insets.left, moderateScale(12)),
-                  paddingRight: Math.max(insets.right, moderateScale(12)),
+                  // @ai-start TECH_DEBT #386: the physical insets on their
+                  // own side in the Arabic UI (readerSideInsets.ts).
+                  direction: screenTreeIsRTL() ? 'rtl' : 'ltr',
+                  paddingLeft: Math.max(chromeSides.left, moderateScale(12)),
+                  paddingRight: Math.max(chromeSides.right, moderateScale(12)),
+                  // @ai-end
                   backgroundColor: theme.colors.background,
                   borderBottomWidth: StyleSheet.hairlineWidth,
                   borderBottomColor: theme.colors.border,
                 },
               ]}
+              onLayout={onHeaderLayout} // @ai #382
               pointerEvents={isImmersive ? 'none' : 'auto'}>
               <View style={styles.headerRow}>
                 {/* Left: back button */}
@@ -1789,8 +1928,11 @@ export default function MushafViewer({
                 overlayAnimatedStyle,
                 {
                   paddingBottom: insets.bottom + 8,
-                  paddingLeft: insets.left,
-                  paddingRight: insets.right,
+                  // @ai-start TECH_DEBT #386 (readerSideInsets.ts)
+                  direction: screenTreeIsRTL() ? 'rtl' : 'ltr',
+                  paddingLeft: chromeSides.left,
+                  paddingRight: chromeSides.right,
+                  // @ai-end
                   backgroundColor: theme.colors.background,
                   borderTopWidth: StyleSheet.hairlineWidth,
                   borderTopColor: theme.colors.border,

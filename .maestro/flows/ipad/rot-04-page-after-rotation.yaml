@@ -1,0 +1,94 @@
+# @ai
+# ROT-04 on the iPad simulator (the release train, owner 2026-12-04). Run it through
+# scripts/ipad-sim-case.sh. Portrait page N -> landscape -> portrait: the page is N again, not
+# N-1 (`pageForSpread`). Pages 50, 2 and 51. The reader gives each page the id
+# `mushaf-page-<n>`; landscape shows the spread of N (two page ids).
+# Not checked here: "0 bad frames" (a frame count needs a screen recording). Write the case
+# PARTIAL with that reason (a gap; it does not hold the build).
+appId: com.qariah.app
+tags:
+  - ipad
+  - train
+---
+- launchApp:
+    clearState: true
+- runFlow: ../../subflows/skip-onboarding.yaml
+- setOrientation: PORTRAIT
+
+# Page 50
+- openLink: qariah://mushaf/50
+- tapOn:
+    text: "Open"
+    optional: true
+- extendedWaitUntil:
+    visible:
+      id: "mushaf-page-50"
+    timeout: 15000
+- setOrientation: LANDSCAPE_LEFT
+- waitForAnimationToEnd:
+    timeout: 5000
+- assertVisible:
+    id: "mushaf-page-50"
+    label: "ROT-04 page 50: the landscape spread holds page 50"
+- setOrientation: PORTRAIT
+- waitForAnimationToEnd:
+    timeout: 5000
+- assertVisible:
+    id: "mushaf-page-50"
+    label: "ROT-04 page 50: back in portrait the page is 50"
+- assertNotVisible:
+    id: "mushaf-page-49"
+- tapOn:
+    id: "BackButton"
+
+# Page 2
+- openLink: qariah://mushaf/2
+- tapOn:
+    text: "Open"
+    optional: true
+- extendedWaitUntil:
+    visible:
+      id: "mushaf-page-2"
+    timeout: 15000
+- setOrientation: LANDSCAPE_LEFT
+- waitForAnimationToEnd:
+    timeout: 5000
+- assertVisible:
+    id: "mushaf-page-2"
+    label: "ROT-04 page 2: the landscape spread holds page 2"
+- setOrientation: PORTRAIT
+- waitForAnimationToEnd:
+    timeout: 5000
+- assertVisible:
+    id: "mushaf-page-2"
+    label: "ROT-04 page 2: back in portrait the page is 2"
+- assertNotVisible:
+    id: "mushaf-page-1"
+- tapOn:
+    id: "BackButton"
+
+# Page 51
+- openLink: qariah://mushaf/51
+- tapOn:
+    text: "Open"
+    optional: true
+- extendedWaitUntil:
+    visible:
+      id: "mushaf-page-51"
+    timeout: 15000
+- setOrientation: LANDSCAPE_LEFT
+- waitForAnimationToEnd:
+    timeout: 5000
+- assertVisible:
+    id: "mushaf-page-51"
+    label: "ROT-04 page 51: the landscape spread holds page 51"
+- setOrientation: PORTRAIT
+- waitForAnimationToEnd:
+    timeout: 5000
+- assertVisible:
+    id: "mushaf-page-51"
+    label: "ROT-04 page 51: back in portrait the page is 51"
+- assertNotVisible:
+    id: "mushaf-page-50"
+- tapOn:
+    id: "BackButton"

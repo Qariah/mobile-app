@@ -5,6 +5,7 @@ import type {TranslationProvider} from '@/types/TranslationProvider';
 import type {TafsirProvider} from '@/types/TafsirProvider';
 import type {CommunityReflectionsProvider} from '@/types/CommunityReflection';
 import type {AyahTimestamp} from '@/types/timestamps';
+import type {UpdateSource} from '@/services/updateCheck';
 import type {SettingsSection} from '@/components/settings/settingsItems';
 
 /** Catalog source config for the active branding. */
@@ -41,6 +42,7 @@ export type HomeRowId =
   | 'paradise'
   | 'newly-added-recitations'
   | 'follow-along-recitations' // #847: recitations with follow-along
+  | 'memorize-with-me' // #531: qariahs with the catalog tag `memorize-with-me`
   | 'full-recording';
 
 /** Per-row toggle for the Listen-tab home rows. */
@@ -397,6 +399,27 @@ export interface Branding {
    */
   githubUrl?: string;
   /**
+   * RFC-025 — optional source for the "update available" card on the Listen
+   * tab. It resolves the newest build number that the tenant recommends for
+   * each platform (`{ios?: {recommended}, android?: {recommended}}`). When it
+   * is higher than the installed build, the card shows, with a link to the
+   * store page (`appStoreId` on iOS, `bundleId.android` on Android).
+   *
+   * Field absent → no check, no request, no card. Bayaan ships this unset.
+   * A rejected or slow source (over 3 s) counts as "no update".
+   *
+   * See docs/rfcs/025-update-available-check.md.
+   */
+  updateSource?: UpdateSource;
+  /**
+   * RFC-025 — optional handler for the card's "Update" button, for a tenant
+   * that starts the update itself (for example the Play in-app update
+   * sheet). It gets the store link of this platform. Resolve true when it
+   * handled the update. False, a rejection, or an absent field opens the
+   * store link instead. Bayaan ships this unset.
+   */
+  openUpdate?: (storeUrl: string) => Promise<boolean>;
+  /**
    * A fork's own Settings pages: the route name in `app/(tabs)/(d.settings)/`
    * of each page, by the item `type` of the row that opens it. They join
    * `SETTINGS_ROUTE_NAMES`, and the Settings stack declares a screen for
@@ -507,6 +530,13 @@ export interface QariahBranding extends Branding {
    * `Branding` field, default off).
    */
   whatsNewOnPatchUpdate?: boolean;
+
+  /**
+   * TECH_DEBT #405: the error screen (`components/ErrorBoundary.tsx`) shows "Reference <first 8
+   * characters of the Sentry event id>" under the message, so a tester can quote the exact event.
+   * Absent or false: no line (upstream's screen). Upstream candidate (a `Branding` field, default off).
+   */
+  errorScreenShowsReference?: boolean;
 
   /**
    * GitHub #731: the file name of the "Share as Image" PNG that `components/share/captureShareCard.ts`

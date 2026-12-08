@@ -22,10 +22,22 @@
 // The public-beta and production approval (scripts/lib/promotion-approval.mjs):
 //
 //   node scripts/owner-reply.mjs promotion list [--json]
-//   node scripts/owner-reply.mjs promotion next --action=public-beta [--write] [--json]
-//   node scripts/owner-reply.mjs promotion start
+//   node scripts/owner-reply.mjs promotion next --action=public-beta|prod [--write] [--json]
+//   node scripts/owner-reply.mjs promotion start    (a public beta: refused while a train hold
+//                                                   is open, scripts/release-audit.mjs holds)
 //   node scripts/owner-reply.mjs promotion end --state=DONE|FAILED [--note=<text>]
-//   node scripts/owner-reply.mjs promotion verify
+//   node scripts/owner-reply.mjs promotion verify [--artifact=<abs path>]
+//   node scripts/owner-reply.mjs promotion due [--mark] [--json]
+//
+// Auto public beta (owner, 2026-12-08, D5 A): with `promotion.publicBetaAuto` on (read from
+// origin/qariah-main), a READY public beta with no owner hold is approved 4 hours after its
+// READY line, and the file says `mode: auto`. `due` is the Dispatcher's check, every 30
+// minutes: exit 0 when a public beta is approved now (an owner `go`, or the hold window
+// ended) and no start was triggered for it in the last TRIGGER_HOURS hours; exit 3 when not.
+// `--mark` records the trigger in <main checkout>/.claude/.promoter-trigger.
+// Build once (D4 A): `verify --artifact=<path>` also checks that the file is the store file
+// that the READY comment names (`### Artifacts`: the path and the sha256). The publish guard
+// runs it before each upload of an audited file.
 //
 // `next` finds the newest approved build (exit 3 = none) and, with --write,
 // writes <main checkout>/.claude/.promotion-approval. It also closes a publish
@@ -33,6 +45,11 @@
 // line, which uses up the reply. `verify` is the publish guard's check: it reads
 // the file, reads GitHub again, and prints `<action> <build> <sha>`. `post`
 // refuses the approval text: Omar writes that comment himself.
+//
+// `next --action=prod` takes an owner `go prod` reply first. With none, it takes the weekly
+// production candidate (Graph v2, D5 A; `weeklyProduction` in the policy) when it is
+// approved, and the file then says `mode: weekly`. scripts/weekly-prod.mjs posts the PLANNED
+// notice that this path needs.
 
 import {execFileSync} from 'node:child_process';
 import {existsSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
@@ -43,16 +60,30 @@ import {
   loadOwnerActions,
   readOwnerReplies,
 } from './lib/owner-actions-facts.mjs';
-import {PREFIX, ownerOf, replyLine} from './lib/owner-replies.mjs';
+import {PREFIX, replyLine} from './lib/owner-replies.mjs';
 import {
   ACTIONS,
   candidates,
+  evaluateWeekly,
   isApprovalText,
   nextApproved,
-  parseEvents,
   promotionLine,
   verifyFile,
+  weeklyCandidate,
 } from './lib/promotion-approval.mjs';
+import {
+  readAutoRule,
+  readCardEvents,
+  readWeeklyRule,
+  weeklyClean,
+} from './lib/weekly-io.mjs';
+import {
+  checkArtifact,
+  parseArtifacts,
+  sha256File,
+} from './lib/release-artifacts.mjs';
+import {readOpenHolds} from './lib/evidence-holds.mjs';
+import {promotionHoldRefusal} from './lib/release-audit.mjs';
 import {
   DAILY_CARD_TITLE,
   GH_REPO,
@@ -74,7 +105,7 @@ const [cmd, sub] = argv.filter(a => !a.startsWith('--'));
 function usage(msg) {
   console.error(`❌ ${msg}`);
   console.error(
-    'usage: owner-reply.mjs list [--days=N] [--json] | post (--text-file=<path> | --text=<text>) [--dry-run] | promotion (list | next --action=<a> [--write] | start | end --state=<s> | verify)',
+    'usage: owner-reply.mjs list [--days=N] [--json] | post (--text-file=<path> | --text=<text>) [--dry-run] | promotion (list | next --action=<a> [--write] | start | end --state=<s> | verify [--artifact=<f>] | due [--mark] [--json])',
   );
   process.exit(2);
 }
@@ -107,20 +138,45 @@ function readApproval() {
 }
 
 function readEvents() {
-  const issue = cardIssueOrExit(dailyCardIssue());
-  // The approval is valid for 7 days, so 60 days of comments hold every event that counts.
-  const since = new Date(Date.now() - 60 * 864e5).toISOString();
-  const comments = ghApi(`repos/${GH_REPO}/issues/${issue.number}/comments`, {
-    query: {per_page: 100, since},
-    paginate: true,
-  });
-  return {issue, events: parseEvents(comments, {owner: ownerOf(GH_REPO)})};
+  const r = readCardEvents();
+  return r;
+}
+
+// Weekly production (Graph v2, D5 A): the `weeklyProduction` block of the policy, raised to
+// the floors of the rule (WEEKLY_FLOOR). A missing or unreadable block = no weekly path.
+// The weekly rule comes from origin/qariah-main after a fetch, never from the working tree: an
+// edit of the file in a checkout must not turn the standing approval on (review of D5).
+const HERE = dirname(fileURLToPath(import.meta.url));
+const TREE = join(HERE, '..');
+const readWeekly = () => readWeeklyRule(TREE);
+const readAuto = () => readAutoRule(TREE);
+// The Dispatcher starts the Promoter at most once in this many hours for one build. A Promoter
+// run has a wall clock of 5 hours (STALE_RUN_HOURS is 6).
+const TRIGGER_HOURS = 6;
+function triggerPath() {
+  return join(dirname(approvalPath()), '.promoter-trigger');
+}
+
+// The clean checks of a weekly approval (scripts/lib/weekly-clean.mjs). They run at next,
+// start and verify, so the publish guard runs them on each production command. → '' = clean.
+function weeklyDirty(w, ctx) {
+  return weeklyClean({
+    tree: TREE,
+    w,
+    comments: ctx.comments,
+    owner: ctx.owner,
+    events: ctx.events,
+  }).failure;
 }
 
 function promotion() {
+  const weekly = readWeekly();
+  const auto = readAuto();
   if (sub === 'list') {
     const {events} = readEvents();
-    const list = candidates(events);
+    const list = candidates(events, {auto});
+    const w = weeklyCandidate(events, {rule: weekly});
+    if (w) list.push(w);
     const ignored = events.filter(e => e.kind === 'ignored');
     if (flags.json) {
       console.log(JSON.stringify({candidates: list, ignored}));
@@ -134,14 +190,21 @@ function promotion() {
   } else if (sub === 'next') {
     if (!ACTIONS.includes(flags.action))
       usage(`--action must be one of ${ACTIONS.join(', ')}`);
-    const {issue, events} = readEvents();
-    const stale = candidates(events).find(
+    const ctx = readEvents();
+    const {issue, events} = ctx;
+    const stale = candidates(events, {auto}).find(
       c => c.action === flags.action && c.state === 'stale',
     );
     if (stale) {
       const url = commentOnIssue(
         issue.number,
-        `${promotionLine({state: 'FAILED', action: stale.action, build: stale.build})} the run stopped with no end line (${stale.reason}). Check which store has the build.`,
+        `${promotionLine({
+          state: 'FAILED',
+          action: stale.action,
+          build: stale.build,
+        })} the run stopped with no end line (${
+          stale.reason
+        }). Check which store has the build.`,
       );
       rmSync(approvalPath(), {force: true});
       console.log(
@@ -149,13 +212,23 @@ function promotion() {
       );
       process.exit(4);
     }
-    const next = nextApproved(events, {action: flags.action});
+    const next = nextApproved(events, {action: flags.action, weekly, auto});
     if (!next) {
       if (flags.json) console.log('null');
       else console.log(`no approved ${flags.action} build`);
       process.exit(3);
     }
+    if (next.mode === 'weekly') {
+      const dirty = weeklyDirty(next, ctx);
+      if (dirty) {
+        console.error(`weekly ${next.build} is not clean: ${dirty}`);
+        process.exit(3);
+      }
+    }
     const file = {
+      ...(next.mode === 'weekly' || next.mode === 'auto'
+        ? {mode: next.mode}
+        : {}),
       action: next.action,
       build: next.build,
       sha: next.ready.sha,
@@ -163,6 +236,7 @@ function promotion() {
       approvalUrl: next.approval.url,
       approvedAt: next.approval.at,
       readyUrl: next.ready.url,
+      readyId: next.ready.id,
     };
     if (flags.write)
       writeFileSync(approvalPath(), `${JSON.stringify(file, null, 2)}\n`);
@@ -175,18 +249,32 @@ function promotion() {
     const file = readApproval();
     if (!file)
       throw new Error('no approval file: run `promotion next --write`');
-    const {issue, events} = readEvents();
-    const next = nextApproved(events, {action: file.action});
+    // A case that a train put on hold stays required for a public beta (owner, 2026-11-30,
+    // D1 A). Before the point of no return, so a refusal uses up nothing.
+    const held = promotionHoldRefusal(file.action, readOpenHolds());
+    if (held) throw new Error(held);
+    const ctx = readEvents();
+    const {issue, events} = ctx;
+    const next = nextApproved(events, {action: file.action, weekly, auto});
     if (
       !next ||
+      (next.mode || '') !== (file.mode || '') ||
       next.build !== String(file.build) ||
       next.approval.id !== file.approvalId
     )
       throw new Error(`${file.action} ${file.build} is no longer approved`);
+    if (next.mode === 'weekly') {
+      const dirty = weeklyDirty(next, ctx);
+      if (dirty) throw new Error(`weekly ${file.build} is not clean: ${dirty}`);
+    }
     const posted = ghApi(`repos/${GH_REPO}/issues/${issue.number}/comments`, {
       method: 'POST',
       body: {
-        body: `${promotionLine({state: 'STARTED', action: file.action, build: file.build})} commit=${file.sha}`,
+        body: `${promotionLine({
+          state: 'STARTED',
+          action: file.action,
+          build: file.build,
+        })} commit=${file.sha}`,
       },
     });
     file.startedId = posted.id;
@@ -202,18 +290,113 @@ function promotion() {
     const note = typeof flags.note === 'string' ? ` ${flags.note}` : '';
     const url = commentOnIssue(
       issue.number,
-      `${promotionLine({state: flags.state, action: file.action, build: file.build})}${note}`,
+      `${promotionLine({
+        state: flags.state,
+        action: file.action,
+        build: file.build,
+      })}${note}`,
     );
     rmSync(approvalPath(), {force: true});
     console.log(`✓ ${url}`);
   } else if (sub === 'verify') {
-    const {events} = readEvents();
-    const r = verifyFile(readApproval(), events);
+    const ctx = readEvents();
+    const {events} = ctx;
+    const file = readApproval();
+    const r = verifyFile(file, events, {weekly, auto});
     if (!r.ok) {
       console.error(r.reason);
       process.exit(1);
     }
+    if (typeof flags.artifact === 'string') {
+      // D4 A: the file must be the store file of the READY comment, by path and sha256.
+      const path = flags.artifact;
+      const kind = path.endsWith('.ipa')
+        ? 'ios-ipa'
+        : path.endsWith('.aab')
+        ? 'android-aab'
+        : '';
+      const ready =
+        ctx.comments.find(c => c.id === file.readyId) ||
+        ctx.comments.find(c => c.html_url === file.readyUrl);
+      const expected = ready
+        ? parseArtifacts(ready.body).items[kind]
+        : undefined;
+      let sha = '';
+      try {
+        sha = existsSync(path) ? sha256File(path) : '';
+      } catch {
+        sha = '';
+      }
+      const c = sha
+        ? checkArtifact({kind, path, sha256: sha, expected})
+        : {ok: false, reason: `${path} cannot be read`};
+      if (!kind || !c.ok) {
+        console.error(kind ? c.reason : `${path} is not an .ipa or an .aab`);
+        process.exit(1);
+      }
+    }
+    if (file.mode === 'weekly') {
+      const w = evaluateWeekly(events, {build: file.build, rule: weekly});
+      const dirty = weeklyDirty(w, ctx);
+      if (dirty) {
+        console.error(`weekly ${file.build} is not clean: ${dirty}`);
+        process.exit(1);
+      }
+    }
     console.log(`${r.action} ${r.build} ${r.sha}`);
+  } else if (sub === 'due') {
+    // The Dispatcher's check (D5 A). Read only, except --mark.
+    const {events} = readEvents();
+    const next = nextApproved(events, {action: 'public-beta', auto});
+    if (!next) {
+      const waiting = candidates(events, {auto}).find(
+        c => c.action === 'public-beta' && c.state === 'waiting',
+      );
+      console.log(
+        flags.json
+          ? 'null'
+          : waiting
+          ? `not due: public-beta ${waiting.build} ${waiting.reason}`
+          : 'not due: no approved public beta',
+      );
+      process.exit(3);
+    }
+    let last = null;
+    try {
+      last = JSON.parse(readFileSync(triggerPath(), 'utf8'));
+    } catch {
+      last = null;
+    }
+    const hours = last ? (Date.now() - Date.parse(last.at)) / 36e5 : Infinity;
+    if (last && last.build === next.build && hours < TRIGGER_HOURS) {
+      console.log(
+        flags.json
+          ? 'null'
+          : `not due: the Promoter was started for public-beta ${
+              next.build
+            } ${hours.toFixed(1)} hours ago`,
+      );
+      process.exit(3);
+    }
+    if (flags.mark)
+      writeFileSync(
+        triggerPath(),
+        `${JSON.stringify({
+          build: next.build,
+          at: new Date().toISOString(),
+        })}\n`,
+      );
+    const out = {
+      action: 'public-beta',
+      build: next.build,
+      mode: next.mode || 'owner',
+      reason: next.reason,
+    };
+    console.log(
+      flags.json
+        ? JSON.stringify(out)
+        : `due: public-beta ${out.build} (${out.mode}): ${out.reason}`,
+    );
   } else {
     usage(sub ? `unknown promotion command "${sub}"` : 'no promotion command');
   }
@@ -234,7 +417,9 @@ try {
     } else {
       const phrases = (loadOwnerActions() || {}).replies || [];
       console.log(
-        `OWNER REPLIES · ${DAILY_CARD_TITLE} #${issue.number} · since ${from}: ${recent.length || 'none'}`,
+        `OWNER REPLIES · ${DAILY_CARD_TITLE} #${
+          issue.number
+        } · since ${from}: ${recent.length || 'none'}`,
       );
       for (const r of recent) console.log(`  ${replyLine(r, phrases)}`);
     }

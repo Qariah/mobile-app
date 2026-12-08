@@ -1,0 +1,24 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'expo.modules.qariahagefeatures'
+version = '0.1.0'
+
+android {
+  namespace "expo.modules.qariahagefeatures"
+  defaultConfig {
+    versionCode 1
+    versionName "0.1.0"
+  }
+  lintOptions {
+    abortOnError false
+  }
+}
+
+dependencies {
+  // @ai 0.0.6 adds getApplicableAgeFeatures(). expo-age-range 58.0.3 asks for
+  // 0.0.4; Gradle resolves both to this one version (0.0.6 only adds API).
+  implementation 'com.google.android.play:age-signals:0.0.6'
+}

@@ -204,6 +204,93 @@ describe('check-branding.sh', () => {
     assert.match(r.out, /components\/Fixture\.tsx:2:/);
   });
 
+  // GitHub #1311: the scan reads the files that git knows. A git-ignored
+  // session worktree (.claude/worktrees/<name>/, a full checkout) and an
+  // untracked nested repository are not part of this tree. The `before` hook
+  // makes both, so each test stands alone.
+  describe('the files that the scan reads (GitHub #1311)', () => {
+    const git = (...args) => {
+      const r = spawnSync('git', args, {cwd: root, encoding: 'utf8'});
+      assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+    };
+    const BRAND_TEXT = `export const W = () => <Text>${NAME}</Text>;\n`;
+    before(() => {
+      write('.gitignore', '.claude/worktrees/\n');
+      write('.claude/worktrees/x/components/Foo.tsx', BRAND_TEXT);
+      write('nested/components/Bar.tsx', BRAND_TEXT);
+      git('init', '-q', 'nested');
+    });
+    after(() => {
+      for (const rel of ['.gitignore', '.claude', 'nested']) {
+        rmSync(join(root, rel), {recursive: true, force: true});
+      }
+    });
+
+    it('skips a git-ignored worktree and an untracked nested repository', () => {
+      const r = check('export const I = 1;\n');
+      assert.equal(r.status, 0, r.out);
+    });
+
+    it('fails on a tracked file with the brand', () => {
+      const rel = 'tracked/components/Baz.tsx';
+      write(rel, BRAND_TEXT);
+      git('add', rel);
+      try {
+        const r = check('export const J = 1;\n');
+        assert.equal(r.status, 1, r.out);
+        assert.match(r.out, /\.\/tracked\/components\/Baz\.tsx:1:/);
+        assert.doesNotMatch(r.out, /worktrees|nested/);
+      } finally {
+        git('rm', '-q', '--cached', rel);
+        rmSync(join(root, 'tracked'), {recursive: true, force: true});
+      }
+    });
+
+    it('fails on a new file that git does not ignore yet', () => {
+      const r = check(BRAND_TEXT);
+      assert.equal(r.status, 1, r.out);
+      assert.match(r.out, /\.\/components\/Fixture\.tsx:1:/);
+    });
+
+    it('reads a file name that holds a quote, a backslash and a tab', () => {
+      const rel = 'components/odd "name\\\tx.tsx';
+      write(rel, BRAND_TEXT);
+      try {
+        const r = check('export const K = 1;\n');
+        assert.equal(r.status, 1, r.out);
+        assert.match(r.out, /odd "name/);
+      } finally {
+        rmSync(join(root, rel), {force: true});
+      }
+    });
+  });
+
+  // GitHub #1311 (review): outside a git checkout there is no file list, so
+  // the gate must fail loudly, not pass with nothing scanned.
+  it('fails outside a git checkout', () => {
+    const parent = mkdtempSync(join(tmpdir(), 'check-branding-nogit-'));
+    try {
+      const dir = join(parent, 'tree');
+      for (const rel of [
+        'scripts/check-branding.sh',
+        'scripts/lib/branding-comment-filter.awk',
+      ]) {
+        mkdirSync(dirname(join(dir, rel)), {recursive: true});
+        copyFileSync(join(REPO, rel), join(dir, rel));
+      }
+      const run = spawnSync('bash', ['scripts/check-branding.sh'], {
+        cwd: dir,
+        encoding: 'utf8',
+        env: {...process.env, GIT_CEILING_DIRECTORIES: parent},
+      });
+      const out = `${run.stdout}${run.stderr}`;
+      assert.notEqual(run.status, 0, out);
+      assert.match(out, /must run inside a git checkout/);
+    } finally {
+      rmSync(parent, {recursive: true, force: true});
+    }
+  });
+
   describe("upstream's identifier in RecitersView (LSN-S5)", () => {
     const ID = `get${NAME}OriginalsReciters`;
     const reciters = lines =>

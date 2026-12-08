@@ -1,8 +1,8 @@
 import {create} from 'zustand';
 import {persist} from 'zustand/middleware';
+import {persistStorage} from '@/utils/storage'; // @ai
 import {ThemeMode, PrimaryColor, Theme, createTheme} from '@/utils/themeUtils';
 import {Appearance, Platform} from 'react-native';
-import {guardedJSONStorage} from '@/services/storage/hydrationGuardedStorage';
 
 interface ThemeState {
   themeMode: ThemeMode;
@@ -72,7 +72,7 @@ export const useThemeStore = create<ThemeState>()(
     }),
     {
       name: 'theme-storage',
-      storage: guardedJSONStorage('theme-storage'),
+      storage: persistStorage(), // @ai
       partialize: state => ({
         themeMode: state.themeMode,
         primaryColor: state.primaryColor,

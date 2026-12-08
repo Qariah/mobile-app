@@ -12,10 +12,10 @@
 
 import {create} from 'zustand';
 import {persist} from 'zustand/middleware';
+import {persistStorage} from '@/utils/storage'; // @ai
 import {AmbientSoundType, DEFAULT_AMBIENT_VOLUME} from '@/types/ambient';
 import {ambientAudioService} from '@/services/audio/AmbientAudioService';
 import {analyticsService} from '@/services/analytics/AnalyticsService';
-import {guardedJSONStorage} from '@/services/storage/hydrationGuardedStorage';
 
 const STORAGE_KEY = 'ambient-store';
 
@@ -94,7 +94,7 @@ export const useAmbientStore = create<AmbientStoreState>()(
     }),
     {
       name: STORAGE_KEY,
-      storage: guardedJSONStorage(STORAGE_KEY),
+      storage: persistStorage(), // @ai
       partialize: state => ({
         // Only persist preferences, not runtime state
         currentSound: state.currentSound,

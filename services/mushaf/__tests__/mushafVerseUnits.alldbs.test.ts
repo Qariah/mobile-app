@@ -648,10 +648,12 @@ run('mushaf verse units on every page of every words DB (local only)', () => {
           // A row of any rewayah marks, on the Hafs page, the Hafs verse its
           // verse_key names, exactly as the base pipeline painted it; a
           // mid-verse anchor (the later part of a split Hafs verse: Warsh
-          // 1:7 at '1:7:5') names none and is not painted, as the Hafs
-          // verse sheet reports and removes rows by their exact key too.
+          // 1:7 at '1:7:5') names none and its colour is not painted. @ai
+          // Qariah (#1138, TECH_DEBT #414): a BOOKMARK row at a mid-verse
+          // anchor tints the Hafs verse that holds it (the Hafs verse sheet
+          // reports and removes it too).
           const byHafsVerse = new Map<string, [string, RewayahId][]>();
-          const midVerse = new Set<string>();
+          const midVerse = new Map<string, string>(); // @ai anchor -> Hafs verse
           for (const [other, otherRewayah] of present) {
             if (otherRewayah === 'hafs') continue;
             const slots = readRows(
@@ -674,7 +676,9 @@ run('mushaf verse units on every page of every words DB (local only)', () => {
               const list = byHafsVerse.get(anchor.hafsKey) ?? [];
               list.push([anchor.key, otherRewayah]);
               byHafsVerse.set(anchor.hafsKey, list);
-              if (anchor.key !== anchor.hafsKey) midVerse.add(anchor.key);
+              if (anchor.key !== anchor.hafsKey) {
+                midVerse.set(anchor.key, anchor.hafsKey); // @ai (#1138)
+              }
             }
           }
           const colours = ['yellow', 'green', 'blue'];
@@ -700,12 +704,19 @@ run('mushaf verse units on every page of every words DB (local only)', () => {
             const bookmarked = new Set(
               Object.keys(bookmarkRows).filter((_, n) => n % 3 !== 1),
             );
+            // @ai Qariah (#1138): the base set plus the Hafs verse holding
+            // each mid-verse bookmark (every row here is of another rewayah),
+            // in the order the unit pipeline adds it.
+            const bookmarkedBefore = new Set<string>();
+            for (const key of bookmarked) {
+              bookmarkedBefore.add(midVerse.get(key) ?? key);
+            }
             const before =
               baseComputePageHighlightLayers({
                 getVerseSegments: vk => baseVerseSegmentsForPage(dk, page, vk),
                 diffHighlights: new Map(),
                 themes: null,
-                bookmarkedVerseKeys: bookmarked,
+                bookmarkedVerseKeys: bookmarkedBefore,
                 bookmarkColor: COLORS.bookmark,
                 persistentHighlights: highlights,
                 highlightColors: COLORS.highlight,
@@ -729,7 +740,9 @@ run('mushaf verse units on every page of every words DB (local only)', () => {
           }
           expect(compared).toBe(TOTAL_PAGES);
           // Every mid-verse anchor of every DB here was in some page's rows.
-          expect([...midVerse].filter(key => !included.has(key))).toEqual([]);
+          expect(
+            [...midVerse.keys()].filter(key => !included.has(key)),
+          ).toEqual([]);
         });
 
         it('Hafs differential: the verse-actions payload of every selection', () => {

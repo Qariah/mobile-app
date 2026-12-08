@@ -275,10 +275,12 @@ describe('bookmarks', () => {
   });
 
   it('Hafs: adds and removes exactly the selected keys, as before', async () => {
-    // A row of another rewayah inside Hafs 2:255 is not a Hafs bookmark.
+    // @ai Qariah (#1138, TECH_DEBT #414): a bookmark row of another rewayah
+    // inside Hafs 2:255 marks it (the Hafs page tints the verse that holds
+    // it); bookmark on still writes the Hafs key.
     setRows(['2:255:3'], {}, 'warsh');
     const marks = renderMarks(hafsSelection('2:255'));
-    expect(marks.current().bookmarked).toBe(false);
+    expect(marks.current().bookmarked).toBe(true);
     await run(() => setSelectionBookmarked(hafsSelection('2:255'), true));
     expect(service.addBookmark.mock.calls).toEqual([['2:255', 2, 255, 'hafs']]);
     expect(marks.current().bookmarked).toBe(true);

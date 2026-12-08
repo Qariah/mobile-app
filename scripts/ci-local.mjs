@@ -29,12 +29,14 @@ const REPO = fileURLToPath(new URL('..', import.meta.url));
 /** [workflow file, step name]: the blocking gate steps, in run order. */
 export const STEPS = [
   ['url-leak-guard.yml', 'Scan for storage-origin tokens'],
+  ['url-leak-guard.yml', 'No git conflict marker in a tracked file'],
   ['qariah-checks.yml', 'Duplicate object keys (JS)'],
   ['qariah-checks.yml', 'ESLint (Qariah-owned files)'],
   ['lint.yml', 'TypeScript'],
   ['qariah-checks.yml', 'Branding (no hardcoded Bayaan brand strings)'],
   ['test.yml', 'Jest'],
   ['qariah-checks.yml', 'Script tests (node --test)'],
+  ['qariah-checks.yml', 'Guard hook tests'],
 ];
 
 // Steps that CI needs and a local checkout does not (or does differently).

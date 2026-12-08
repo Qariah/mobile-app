@@ -31,8 +31,8 @@
       "permissionOff": "الإشعارات معطّلة لتطبيق {{appName}} في إعدادات هاتفك.",
       "allow": "السماح بالإشعارات",
       "readFailed": "تعذّرت قراءة اختياراتك للإشعارات. حاول مرة أخرى لاحقًا.",
-      "followAlong": "New follow-along",
-      "followAlongDesc": "When a surah of a qariah gets follow-along"
+      "followAlong": "الجديد في المتابعة مع التلاوة",
+      "followAlongDesc": "عند إتاحة المتابعة مع التلاوة لسورة بصوت إحدى القارئات"
     }
   },
   "a11y": {
@@ -53,8 +53,9 @@
     },
     "reciterProfile": {
       "lovedOnly": "المحبّبة فقط",
-      "gridView": "Grid view"
-    }
+      "gridView": "عرض شبكي"
+    },
+    "memorize": "احفظ معي: قارئة للتعلّم منها"
   },
   "listenTop": {
     "eyebrow": "ابدأ الاستماع",
@@ -371,7 +372,7 @@
       "kahfFriday": "تذكير سورة الكهف يوم الجمعة",
       "continueListening": "متابعة الاستماع",
       "whatsNew": "الميزات الجديدة",
-      "followAlong": "New follow-along"
+      "followAlong": "الجديد في المتابعة مع التلاوة"
     },
     "softPrompt": {
       "allow": "السماح",
@@ -380,16 +381,20 @@
       "choose": "اختيار الإشعارات"
     },
     "followAlong": {
-      "title": "New follow-along",
-      "body": "{{reciterName}} · {{surahName}} now has follow-along."
+      "title": "الجديد في المتابعة مع التلاوة",
+      "body": "{{reciterName}} · {{surahName}}: المتابعة مع التلاوة متاحة الآن."
     },
     "followAlongSummary": {
-      "body_zero": "{{count}} surahs now have follow-along, including {{reciterName}} · {{surahName}}.",
-      "body_one": "{{count}} surahs now have follow-along, including {{reciterName}} · {{surahName}}.",
-      "body_two": "{{count}} surahs now have follow-along, including {{reciterName}} · {{surahName}}.",
-      "body_few": "{{count}} surahs now have follow-along, including {{reciterName}} · {{surahName}}.",
-      "body_many": "{{count}} surahs now have follow-along, including {{reciterName}} · {{surahName}}.",
-      "body_other": "{{count}} surahs now have follow-along, including {{reciterName}} · {{surahName}}."
+      "body_zero": "المتابعة مع التلاوة متاحة الآن في {{count}} سورة، منها {{reciterName}} · {{surahName}}.",
+      "body_one": "المتابعة مع التلاوة متاحة الآن في {{count}} سورة، منها {{reciterName}} · {{surahName}}.",
+      "body_two": "المتابعة مع التلاوة متاحة الآن في سورتين، منهما {{reciterName}} · {{surahName}}.",
+      "body_few": "المتابعة مع التلاوة متاحة الآن في {{count}} سور، منها {{reciterName}} · {{surahName}}.",
+      "body_many": "المتابعة مع التلاوة متاحة الآن في {{count}} سورة، منها {{reciterName}} · {{surahName}}.",
+      "body_other": "المتابعة مع التلاوة متاحة الآن في {{count}} سورة، منها {{reciterName}} · {{surahName}}."
+    },
+    "appUpdate": {
+      "title": "تحديث متاح",
+      "body": "إصدار جديد من تطبيق {{appName}} جاهز. اضغط للتحديث."
     }
   },
   "storage": {
@@ -448,7 +453,9 @@
       "ipadTitle": "تطبيق قارئة على iPad",
       "ipadBody": "تخطيط مصمَّم للشاشة الأكبر: «مكتبتي» في شريط جانبي، و«الإعدادات» في عمودين، والمشغّل بعرض مقسّم. اقرأ التفسير والتدبّرات وملاحظاتك بجانب صفحة المصحف.",
       "fixesTitle": "إصلاحات على iPhone",
-      "fixesBody": "يُصلح هذا التحديث تجمّد التطبيق عند بدء تشغيل تلاوة، وإغلاقًا مفاجئًا في شاشة قراءة القرآن."
+      "fixesBody": "يُصلح هذا التحديث تجمّد التطبيق عند بدء تشغيل تلاوة، وإغلاقًا مفاجئًا في شاشة قراءة القرآن.",
+      "androidTitle": "أسرع وأكثر ثباتًا على Android",
+      "androidBody": "لم تعد شاشة البدء تنتظر بيانات المصحف، ولا يتجمّد التطبيق عند العودة إليه بعد استماع طويل. وعلى هاتف بذاكرة أقل من 3 غيغابايت، يُبقي الوضع الخفيف الشاشات سريعة."
     }
   },
   "counts": {
@@ -531,7 +538,7 @@
   },
   "mushafSettings": {
     "arabicOnly": "النص العربي فقط",
-    "arabicOnlyPageView": "The Mushaf view shows the Arabic text only. Choose List to see the translation."
+    "arabicOnlyPageView": "يعرض خيار «المصحف» النص العربي فقط. اختر «قائمة» لعرض الترجمة."
   },
   "deepLink": {
     "recitationUnavailableTitle": "التلاوة غير متاحة",
@@ -907,6 +914,15 @@
         "6": "إصلاح مشكلات متنوعة في أنواع TypeScript"
       }
     }
+  },
+  "badges": {
+    "memorize": "احفظ معي"
+  },
+  "reciterCard": {
+    "rewayahWithEra": "{{rewayah}} · {{era}}"
+  },
+  "privacy": {
+    "analyticsOffMinor": "متوقفة للمستخدمين دون الثامنة عشرة."
   },
   "countries": {
     "DZ": "الجزائر",

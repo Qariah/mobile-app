@@ -1,5 +1,6 @@
 import {create} from 'zustand';
 import {persist} from 'zustand/middleware';
+import {persistStorage} from '@/utils/storage'; // @ai
 import {Track} from '@/types/audio';
 import {shuffleArray} from '@/utils/arrayUtils'; // @ai
 import {
@@ -14,15 +15,18 @@ import {
 import {createDefaultUnifiedPlayerState} from './validation';
 import {diagBreadcrumb} from '@/services/diagnostics/diagnostics';
 import {notePlaybackAutoPlayLoad} from '@/services/diagnostics/playbackHealth';
+// @ai Report-only: why a play did not work.
+import {
+  reportPlaybackFailure,
+  reportPlayRequested,
+  setFailureTrackLookup,
+  type FailureTrackInfo,
+} from '@/services/analytics/failureTelemetry';
 import {computeQueueRemoval} from './queueRemoval'; // @ai
 import {expoAudioService} from '@/services/audio/ExpoAudioService';
 import {audioCoordinator} from '@/services/audio/AudioCoordinator';
 import {analyticsService} from '@/services/analytics/AnalyticsService';
-import {
-  markAutoplayStart,
-  noteSeek,
-} from '@/services/analytics/qariahEventGates'; // @ai Qariah (TECH_DEBT #391)
-import {guardedJSONStorage} from '@/services/storage/hydrationGuardedStorage';
+import {noteSeek} from '@/services/analytics/qariahEventGates'; // @ai Qariah (TECH_DEBT #391)
 
 const STORAGE_KEY = 'player-store';
 
@@ -54,8 +58,7 @@ export interface PlayerStoreState extends Omit<UnifiedPlayerState, 'ui'> {
   // Playback Actions
   play: () => Promise<void>;
   pause: () => Promise<void>;
-  /** @ai Qariah (TECH_DEBT #391): `auto` = the queue advanced by itself; no playback_skipped. */
-  skipToNext: (options?: {auto?: boolean}) => Promise<void>;
+  skipToNext: () => Promise<void>;
   skipToPrevious: () => Promise<void>;
   seekTo: (position: number) => Promise<void>;
   setRate: (rate: number) => Promise<void>;
@@ -139,6 +142,8 @@ async function pauseForEmptyQueue(): Promise<number> {
  */
 export type TrackUrlResolver = (track: Track) => string | null;
 let trackUrlResolver: TrackUrlResolver | null = null;
+// @ai Report-only: the track of the newest load, so a failure report can name it.
+let lastLoadedTrack: Track | null = null;
 
 export function setTrackUrlResolver(resolver: TrackUrlResolver | null): void {
   trackUrlResolver = resolver;
@@ -221,6 +226,8 @@ async function loadTrackAtIndex(
     });
 
   if (autoPlay) notePlaybackAutoPlayLoad(track.url); // @ai playback-health
+  lastLoadedTrack = track; // @ai failure report
+  if (autoPlay) reportPlayRequested(track.url, 'load_and_play', false); // @ai
   await expoAudioService.loadTrack(track.url);
   if (opId !== playOpId) {
     // cleanup() or a newer load landed while we awaited the network — do NOT
@@ -302,6 +309,12 @@ export const usePlayerStore = create<PlayerStoreState>()(
         // first, else play() shows Pause with no audio. Never reload a held source (TECH_DEBT #207).
         const {queue} = get();
         const shown = queue.tracks[queue.currentIndex];
+        // @ai Report-only: the play intent, before any load or wait.
+        reportPlayRequested(
+          shown?.url,
+          'play',
+          !!shown?.url && expoAudioService.holdsSource(shown.url),
+        );
         if (shown?.url && !expoAudioService.holdsSource(shown.url)) {
           // A 'loading' state that is gone after the wait means a pause: no play.
           const settleNoPlay = () =>
@@ -421,26 +434,11 @@ export const usePlayerStore = create<PlayerStoreState>()(
         }
       },
 
-      skipToNext: async (options?: {auto?: boolean}) => {
+      skipToNext: async () => {
         diagBreadcrumb('playback', {action: 'skipToNext'});
         const state = get();
         const {tracks, currentIndex} = state.queue;
         const {repeatMode} = state.settings;
-        const auto = options?.auto === true; // @ai Qariah (TECH_DEBT #391)
-
-        // Fire analytics before advancing
-        const currentTrack = tracks[currentIndex];
-        // @ai Qariah (TECH_DEBT #391): an automatic advance is not a skip.
-        if (!auto && currentTrack?.surahId && !currentTrack.isUserUpload) {
-          analyticsService.trackPlaybackSkipped({
-            surah_id: parseInt(currentTrack.surahId, 10),
-            reciter_id: currentTrack.reciterId,
-            reciter_name: currentTrack.reciterName,
-            position_ms: Math.round(state.playback.position * 1000),
-            listened_ms: Math.round(state.playback.position * 1000),
-            direction: 'next',
-          });
-        }
 
         try {
           let nextIndex = currentIndex + 1;
@@ -462,8 +460,14 @@ export const usePlayerStore = create<PlayerStoreState>()(
             }
           }
 
-          // @ai Qariah (TECH_DEBT #391): the next playback_started says 'autoplay'.
-          markAutoplayStart(auto ? tracks[nextIndex]?.id : null);
+          // @ai-start
+          // Below the end-of-queue return: there the audio plays on, so the
+          // press sends nothing. After a completion the session already ended.
+          analyticsService.listenSession.end('skipped', {
+            direction: 'next',
+            positionMs: Math.round(state.playback.position * 1000),
+          });
+          // @ai-end
 
           // Optimistic update: set currentIndex immediately so UI updates instantly
           set(state => ({
@@ -513,18 +517,12 @@ export const usePlayerStore = create<PlayerStoreState>()(
         const {repeatMode} = state.settings;
         const position = expoAudioService.getPosition();
 
-        // Fire analytics before going back
-        const currentTrack = tracks[currentIndex];
-        if (currentTrack?.surahId && !currentTrack.isUserUpload) {
-          analyticsService.trackPlaybackSkipped({
-            surah_id: parseInt(currentTrack.surahId, 10),
-            reciter_id: currentTrack.reciterId,
-            reciter_name: currentTrack.reciterName,
-            position_ms: Math.round(state.playback.position * 1000),
-            listened_ms: Math.round(state.playback.position * 1000),
-            direction: 'prev',
-          });
-        }
+        // @ai-start
+        analyticsService.listenSession.end('skipped', {
+          direction: 'prev',
+          positionMs: Math.round(state.playback.position * 1000),
+        });
+        // @ai-end
 
         try {
           // If more than 3 seconds into the track, restart it (no index change needed)
@@ -1119,7 +1117,7 @@ export const usePlayerStore = create<PlayerStoreState>()(
     }),
     {
       name: STORAGE_KEY,
-      storage: guardedJSONStorage(STORAGE_KEY),
+      storage: persistStorage(), // @ai
       partialize: state => ({
         settings: {
           ...state.settings,
@@ -1160,6 +1158,28 @@ export const usePlayerStore = create<PlayerStoreState>()(
 
 // Export singleton instance for use in service worker
 export const playerStore = usePlayerStore;
+
+// @ai-start Report-only: name the track of a failed load, and send the failure.
+function failureTrackInfo(track: Track): FailureTrackInfo {
+  const surah = track.surahId ? parseInt(track.surahId, 10) : NaN;
+  return {
+    reciterId: track.reciterId || null,
+    rewayahId: track.rewayatId || null,
+    surahId: Number.isFinite(surah) ? surah : null,
+    isUserUpload: !!track.isUserUpload,
+  };
+}
+
+setFailureTrackLookup(url => {
+  if (lastLoadedTrack?.url === url) return failureTrackInfo(lastLoadedTrack);
+  const found = usePlayerStore.getState().queue.tracks.find(t => t.url === url);
+  return found ? failureTrackInfo(found) : null;
+});
+
+expoAudioService.setLoadFailureListener?.(failure => {
+  reportPlaybackFailure(failure).catch(() => undefined);
+});
+// @ai-end
 
 // @ai A late load error: show Play again so the next Play reloads (TECH_DEBT #271); no reload here (#207).
 expoAudioService.setSourceLostHandler?.(url => {

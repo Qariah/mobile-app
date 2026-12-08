@@ -761,6 +761,50 @@ test('own build output (run-end.sh): only android/app/build and ios/build of tha
   }
 });
 
+test('own build output (run-end.sh): ios/build/generated stays (the pod install codegen, #1117)', () => {
+  const f = fakeHome();
+  try {
+    const {t} = f;
+    const iosBuild = join(t.autoToday, 'ios', 'build');
+    const codegen = join(
+      iosBuild,
+      'generated',
+      'ios',
+      'ReactCodegen',
+      'safeareacontext',
+      'safeareacontext-generated.mm',
+    );
+    mkdirSync(dirname(codegen), {recursive: true});
+    writeFileSync(codegen, '// codegen\n');
+    const items = plan({...f.ctx, own: t.autoToday});
+    const ios = items.find(i => i.path === iosBuild);
+    assert.equal(ios.action, 'delete');
+    assert.deepEqual(ios.keepInside, ['generated']);
+    assert.ok(
+      describePlan(items).some(l =>
+        l.includes(`${iosBuild}, except generated/`),
+      ),
+      'the dry run names the kept folder',
+    );
+    apply(items, {log: () => undefined});
+    assert.equal(existsSync(codegen), true, 'the codegen stays');
+    assert.equal(
+      existsSync(join(iosBuild, 'Build')),
+      false,
+      'the rest of ios/build goes',
+    );
+    assert.deepEqual(readdirSync(iosBuild), ['generated']);
+    // The android output has no folder to keep: it goes as a whole.
+    assert.equal(
+      items.find(i => i.path.endsWith(join('android', 'app', 'build')))
+        .keepInside,
+      undefined,
+    );
+  } finally {
+    f.cleanup();
+  }
+});
+
 test('the command line refuses an unknown argument', () => {
   const r = spawnSync(process.execPath, [SCRIPT, '--purge-everything'], {
     encoding: 'utf8',
@@ -1296,11 +1340,16 @@ test('only disk-floor.sh passes --releases (below the floor); run-end.sh never d
     calls.map(l => l.trim()),
     ['(cd "$tree" && node "$tree/scripts/disk-purge.mjs" --releases)'],
   );
-  // The call sits in the block that runs only when free disk is below the build floor.
+  // The call sits in the block that runs only when free disk is below a build floor
+  // (`build` or `build-ios`, issue #944). `other` never purges.
   const before = floor.slice(0, floor.indexOf(calls[0]));
   assert.match(
     before.slice(before.lastIndexOf('if [')),
-    /^if \[ "\$gb" -lt "\$floor_gb" \] && \[ "\$kind" = build \]; then/,
+    /^if \[ "\$gb" -lt "\$floor_gb" \] && \[ "\$purge" -eq 1 \]; then/,
+  );
+  assert.match(
+    floor,
+    /^case "\$kind" in build \| build-ios\) purge=1 ;; esac$/m,
   );
   assert.equal(/--releases/.test(read('run-end.sh')), false);
 });

@@ -54,6 +54,7 @@ jest.mock('@/services/analytics/AnalyticsService', () => ({
     trackPlaybackSkipped: jest.fn(),
     trackPlaybackSeeked: jest.fn(),
     trackRateChanged: jest.fn(),
+    listenSession: {end: jest.fn(), start: jest.fn()},
     trackDownloadDeleted: jest.fn(),
   },
 }));
@@ -266,7 +267,10 @@ function surah(id: number) {
 
 /** The remote URL that utils/audioUtils builds from the rewayah server. */
 function cdnUrl(rewayatId: string, surahId: number): string {
-  return `https://cdn.example.test/${rewayatId}/${String(surahId).padStart(3, '0')}.mp3`;
+  return `https://cdn.example.test/${rewayatId}/${String(surahId).padStart(
+    3,
+    '0',
+  )}.mp3`;
 }
 
 /** The track that utils/track createTrack() builds (playlist, collection). */
@@ -1366,6 +1370,9 @@ describe('playerStore.play() — a load of the shown track still runs (second re
       await jest.advanceTimersByTimeAsync(10);
       await first;
       expect(expoAudioService.holdsSource(cdnUrl('rw-a', 2))).toBe(true);
+      // @ai TECH_DEBT #347: only a player that played can send an old status.
+      await expoAudioService.play();
+      await expoAudioService.pause();
 
       player.replace.mockImplementationOnce(async (src: {uri: string}) => {
         player.sources.push(src.uri);

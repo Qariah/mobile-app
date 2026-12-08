@@ -4,6 +4,8 @@ import * as Sentry from '@sentry/react-native';
 import {createJSONStorage, type StateStorage} from 'zustand/middleware';
 import {remapMergedReciterJson} from '@/utils/reciterMerges';
 // @ai-end
+// @ai Qariah: the #457 replay guard (see persistStorage below).
+import {createHydrationGuardedStateStorage} from '@/services/storage/hydrationGuardedStorage';
 
 export const storage = AsyncStorage;
 
@@ -128,8 +130,42 @@ const hydrationGuardedStorage: StateStorage = {
  * with no write to a key before it has been read (see above).
  * Generic so each store's `persist` options infer their own state type.
  */
-export const persistStorage = <S>() =>
+// @ai Qariah: upstream's persistStorage keeps its name below, for upstream's tests.
+export const upstreamPersistStorage = <S>() =>
   createJSONStorage<S>(() => hydrationGuardedStorage);
+// @ai-end
+
+// @ai-start Qariah (TECH_DEBT #359, DIVERGENCE_LEDGER "persistStorage routes to
+// the #457 replay guard"). Every store calls persistStorage(), as upstream's
+// copies do, and it routes to Qariah's guard in
+// services/storage/hydrationGuardedStorage. That guard holds a write made while
+// the read is in flight and replays it stored-wins (GitHub #457), shows the
+// out-of-storage notice (#398), and reports per store. The persist key is the
+// store name, so there is one guard for each key, made at its first call.
+const qariahGuards = new Map<string, StateStorage>();
+
+function qariahGuardFor(name: string): StateStorage {
+  let guard = qariahGuards.get(name);
+  if (!guard) {
+    guard = createHydrationGuardedStateStorage(name, AsyncStorage);
+    qariahGuards.set(name, guard);
+  }
+  return guard;
+}
+
+const qariahReplayStorage: StateStorage = {
+  getItem: name => qariahGuardFor(name).getItem(name),
+  setItem: (name, value) => qariahGuardFor(name).setItem(name, value),
+  removeItem: name => qariahGuardFor(name).removeItem(name),
+};
+
+/** Lets a test start with no guard: each key is unread again. */
+export function resetPersistGuardsForTests(): void {
+  qariahGuards.clear();
+}
+
+export const persistStorage = <S>() =>
+  createJSONStorage<S>(() => qariahReplayStorage);
 // @ai-end
 
 export const clearStorage = async () => {

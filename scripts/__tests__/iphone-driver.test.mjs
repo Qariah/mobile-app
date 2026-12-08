@@ -12,7 +12,10 @@ import {
   fullMatch,
 } from '../iphone/lib/hierarchy.mjs';
 import {parseFlow, commandOf} from '../iphone/lib/flow-runner.mjs';
-import {flowsForCase} from '../iphone/run.mjs';
+import {flowsForCase, isAndroidOnly, iosFlows} from '../iphone/run.mjs';
+import {readFileSync, readdirSync} from 'node:fs';
+import {join, dirname, basename} from 'node:path';
+import {fileURLToPath} from 'node:url';
 
 const rect = (x, y, width, height) => ({x, y, width, height});
 
@@ -323,4 +326,425 @@ test('tap: a regular expression, an index or a second key needs the tree', async
   assert.equal(Wda.fastId({id: 'reciter-.*'}), null);
   assert.equal(Wda.fastId({id: 'a', text: 'b'}), null);
   assert.equal(Wda.fastId('Play'), null);
+});
+
+// #1007: a directory run on the iPhone skips a flow with the tag `android-only`.
+const FLOWS = join(
+  dirname(fileURLToPath(import.meta.url)),
+  '../../.maestro/flows/regression',
+);
+
+test('isAndroidOnly reads the tags of the flow config', () => {
+  const read = f => readFileSync(join(FLOWS, f), 'utf8');
+  assert.equal(isAndroidOnly(read('settings/lite-mode.yaml')), true);
+  assert.equal(isAndroidOnly(read('player/clear-cache-stops.yaml')), true);
+  assert.equal(isAndroidOnly(read('listen/newly-added.yaml')), false);
+  assert.equal(isAndroidOnly('appId: a\n---\n- launchApp\n'), false);
+  assert.equal(
+    isAndroidOnly('appId: a\ntags:\n  - ios-only\n---\n- launchApp\n'),
+    false,
+  );
+});
+
+test('iosFlows drops the android-only flows and keeps the order', () => {
+  const dir = join(FLOWS, 'player');
+  const all = readdirSync(dir)
+    .filter(f => f.endsWith('.yaml'))
+    .sort()
+    .map(f => join(dir, f));
+  const kept = iosFlows(all).map(f => basename(f));
+  assert.ok(!kept.includes('clear-cache-stops.yaml'));
+  assert.ok(!kept.includes('clear-cache-replay.yaml'));
+  assert.equal(kept.length, all.length - 2);
+  assert.deepEqual(kept, [...kept].sort());
+});
+
+// #1212: QP-05 leaves two pushed screens on the Listen tab: "All Surahs" with the search
+// "Mulk" open (a Close button, no Back button), and "Browse Qariahs - Al-Mulk". QP-08 then
+// looked for a recitation card on a pushed screen and failed. A fake stack of screens: each
+// screen is a list of labels and ids. A tap on the selected tab pops the stack to its root,
+// as on iOS; a tap on Back pops one screen.
+async function fakeStack(screens) {
+  const {popToRoot} = await import('../iphone/cases.mjs');
+  const stack = [...screens];
+  const taps = [];
+  const wda = {
+    async find(selector) {
+      const top = stack[stack.length - 1];
+      const hit =
+        typeof selector === 'string'
+          ? top.find(e => fullMatch(selector).test(e))
+          : top.find(e => e === selector.id);
+      return {node: hit ? {label: hit} : null};
+    },
+    async tapNode(node) {
+      taps.push(node.label);
+      if (node.label === 'Listen') stack.splice(1);
+      else stack.pop();
+    },
+  };
+  return {popToRoot, wda, stack, taps};
+}
+
+const ROOT = ['recitation-card', 'Listen'];
+const ALL_SURAHS_SEARCH = ['All Surahs', 'Close', 'Listen'];
+const BROWSE_AL_MULK = ['BackButton', 'Browse Qariahs - Al-Mulk', 'Listen'];
+
+test('popToRoot taps the selected tab once: it pops to the root (#1212)', async () => {
+  const {popToRoot, wda, stack, taps} = await fakeStack([
+    ROOT,
+    ALL_SURAHS_SEARCH,
+    BROWSE_AL_MULK,
+  ]);
+  const n = await popToRoot(
+    wda,
+    {id: 'recitation-card'},
+    {tab: '.*Listen', settleMs: 0},
+  );
+  assert.equal(n, 1);
+  assert.deepEqual(taps, ['Listen']);
+  assert.deepEqual(stack, [ROOT]);
+});
+
+test('popToRoot without a tab stops on a screen with no Back button', async () => {
+  // The cause of #1212 after the first fix: Back alone cannot leave the search mode.
+  const {popToRoot, wda, stack, taps} = await fakeStack([
+    ROOT,
+    ALL_SURAHS_SEARCH,
+    BROWSE_AL_MULK,
+  ]);
+  assert.equal(await popToRoot(wda, {id: 'recitation-card'}, {settleMs: 0}), 1);
+  assert.deepEqual(taps, ['BackButton']);
+  assert.deepEqual(stack, [ROOT, ALL_SURAHS_SEARCH]);
+});
+
+test('popToRoot taps Back when the tab is not on screen', async () => {
+  const {popToRoot, wda, stack, taps} = await fakeStack([
+    ['recitation-card'],
+    ['Back', 'All Surahs'],
+    ['BackButton', 'Browse Qariahs - Al-Mulk'],
+  ]);
+  assert.equal(
+    await popToRoot(
+      wda,
+      {id: 'recitation-card'},
+      {tab: '.*Listen', settleMs: 0},
+    ),
+    2,
+  );
+  assert.deepEqual(taps, ['BackButton', 'Back']);
+  assert.deepEqual(stack, [['recitation-card']]);
+});
+
+test('popToRoot does nothing on the root, and stops after maxPops', async () => {
+  const root = await fakeStack([ROOT]);
+  assert.equal(
+    await root.popToRoot(
+      root.wda,
+      {id: 'recitation-card'},
+      {tab: '.*Listen', settleMs: 0},
+    ),
+    0,
+  );
+  assert.deepEqual(root.taps, []);
+  const deep = await fakeStack(
+    Array.from({length: 8}, () => ['BackButton', 'Browse']),
+  );
+  assert.equal(
+    await deep.popToRoot(
+      deep.wda,
+      {id: 'recitation-card'},
+      {maxPops: 3, settleMs: 0},
+    ),
+    3,
+  );
+  assert.equal(deep.taps.length, 3);
+});
+
+// #1212: settings/notifications.yaml on the test iPhone. A hidden row gives SKIPPED, not a
+// FAIL. After the force-quit, the flow leaves a Mushaf reader that the app opens again.
+test('notifications.yaml: a hidden row cannot fail it; the relaunch leaves the reader', () => {
+  const ROW = '.*Choose the notifications you get.*';
+  const read = f => parseFlow(readFileSync(join(FLOWS, f), 'utf8')).commands;
+  const commands = read('settings/notifications.yaml');
+  let scrolls = 0;
+  const walk = (list, inRowBranch) => {
+    for (const entry of list) {
+      const [name, args] = commandOf(entry);
+      if (
+        name === 'scrollUntilVisible' &&
+        args.element === ROW &&
+        !inRowBranch
+      ) {
+        scrolls += 1;
+        assert.equal(args.optional, true, 'a scroll before the row check');
+      }
+      if (name === 'runFlow' && args && args.commands)
+        walk(args.commands, inRowBranch || args.when?.visible === ROW);
+    }
+  };
+  walk(commands, false);
+  assert.equal(scrolls, 2);
+
+  const branch = commands
+    .map(commandOf)
+    .find(([n, a]) => n === 'runFlow' && a.when?.visible === ROW)[1]
+    .commands.map(commandOf);
+  const relaunch = branch.findIndex(
+    ([n, a]) => n === 'launchApp' && a.clearState === false,
+  );
+  assert.ok(relaunch > 0);
+  assert.equal(branch[relaunch + 1][0], 'runFlow');
+  assert.match(branch[relaunch + 1][1], /leave-restored-reader\.yaml$/);
+
+  const sub = read('../../subflows/leave-restored-reader.yaml').map(commandOf);
+  assert.equal(sub.length, 1);
+  assert.equal(sub[0][1].when.platform, 'iOS');
+});
+
+test('the LST-06 range pattern matches the track line without case (#1007)', () => {
+  // The matcher is not the cause of the LST-06 iOS failure: the pattern matches the text.
+  assert.ok(
+    fullMatch('.* • ayahs 1–141').test('Hafs • Murattal • Ayahs 1–141'),
+  );
+});
+
+// ---- #1327: the iOS 27.2.1 lock and the QP-07 start state (@ai) ----
+
+test('waitReady with a version waits for the runner of that version (#1327)', async () => {
+  const {Wda} = await import('../iphone/lib/wda.mjs');
+  const wda = new Wda({udid: 'mock', baseUrl: 'http://mock'});
+  // The old runner still answers while `wda.sh start` replaces it; then the new one answers.
+  const answers = ['down', '16.14.0', '16.18.5'];
+  wda.status = async () => {
+    const v = answers.shift();
+    if (v === 'down') throw new Error('ECONNREFUSED');
+    return {build: {version: v}, ready: true};
+  };
+  const s = await wda.waitReady(5000, {version: '16.18.5', intervalMs: 0});
+  assert.equal(s.build.version, '16.18.5');
+  assert.equal(answers.length, 0);
+});
+
+test('waitReady with no version takes the first answer; a wrong version times out', async () => {
+  const {Wda} = await import('../iphone/lib/wda.mjs');
+  const wda = new Wda({udid: 'mock', baseUrl: 'http://mock'});
+  wda.status = async () => ({build: {version: '16.14.0'}, ready: true});
+  assert.equal((await wda.waitReady(5000)).build.version, '16.14.0');
+  await assert.rejects(
+    wda.waitReady(30, {version: '16.18.5', intervalMs: 5}),
+    /16\.14\.0 answers, not 16\.18\.5/,
+  );
+});
+
+/**
+ * A fake client with a mini player: a tap on its button toggles Pause and Play. `track` is the
+ * label of the mini player.
+ */
+function miniPlayerWda(steps) {
+  const state = {label: null, track: 'Al-Mulk, Zaynab Talha'}; // no mini player before a play
+  const nodesNow = () =>
+    flatten({
+      type: 'XCUIElementTypeApplication',
+      rect: rect(0, 0, 393, 852),
+      children: state.label
+        ? [
+            {
+              type: 'XCUIElementTypeButton',
+              rawIdentifier: 'mini-player-expand',
+              label: state.track,
+              rect: rect(20, 700, 300, 50),
+              isAccessible: '1',
+            },
+            {
+              type: 'XCUIElementTypeButton',
+              rawIdentifier: 'mini-player-play-pause',
+              label: state.label,
+              rect: rect(330, 705, 40, 40),
+              isAccessible: '1',
+            },
+          ]
+        : [],
+    });
+  const wda = {
+    async find(selector) {
+      const list = nodesNow();
+      return {node: findOne(list, selector, screenOf(list)), nodes: list};
+    },
+    async waitFor(selector) {
+      const hit = await this.find(selector);
+      if (!hit.node)
+        throw new Error(`not visible: ${JSON.stringify(selector)}`);
+      return hit;
+    },
+    async tapNode(node) {
+      steps.push(`tap ${node.label}`);
+      if (node.id === 'mini-player-play-pause')
+        state.label = state.label === 'Pause' ? 'Play' : 'Pause';
+    },
+  };
+  return {wda, state};
+}
+
+/** Runs the QP-07 start state on the fake; `play` sets what the mini player shows. */
+async function startState(play) {
+  const {playLongSurahThenPause} = await import('../iphone/cases.mjs');
+  const steps = [];
+  const logs = [];
+  const {wda, state} = miniPlayerWda(steps);
+  const ctx = {
+    wda,
+    log: m => logs.push(m),
+    shot: async label => steps.push(`shot ${label}`),
+  };
+  const run = playLongSurahThenPause(ctx, {
+    playMs: 0,
+    prepare: async () => steps.push('prepare'),
+    play: async () => {
+      steps.push('play');
+      play(state);
+    },
+  });
+  return {run, steps, logs, state};
+}
+
+test('QP-07 start state: a long surah plays, then it pauses mid-track (#1327)', async () => {
+  const {run, steps, logs, state} = await startState(s => {
+    s.label = 'Pause'; // the audio plays
+  });
+  await run;
+  assert.deepEqual(steps, [
+    'prepare',
+    'play',
+    'tap Pause',
+    'shot start-state-paused',
+  ]);
+  assert.equal(state.label, 'Play');
+  assert.match(logs.join('\n'), /"Al-Mulk, Zaynab Talha" paused/);
+});
+
+test('QP-07 start state: no playing audio, or another track, fails the case', async () => {
+  const silent = await startState(s => {
+    s.label = 'Play'; // a mini player, but the audio does not play
+  });
+  await assert.rejects(silent.run, /not visible/);
+  const other = await startState(s => {
+    s.label = 'Pause';
+    s.track = 'Al-Qalam, Zaynab Talha'; // the play went to the mini player's track
+  });
+  await assert.rejects(
+    other.run,
+    /plays "Al-Qalam, Zaynab Talha", not Al-Mulk by Zaynab Talha/,
+  );
+  assert.ok(!other.steps.includes('tap Pause'));
+});
+
+test('aboveMiniPlayer: a text that the mini player also shows matches only the row (#1327)', async () => {
+  const {aboveMiniPlayer} = await import('../iphone/cases.mjs');
+  const row = (label, y) => ({
+    type: 'XCUIElementTypeButton',
+    label,
+    rect: rect(20, y, 350, 70),
+    isAccessible: '1',
+  });
+  const bar = {
+    type: 'XCUIElementTypeOther',
+    rawIdentifier: 'mini-player-bar',
+    rect: rect(10, 690, 373, 70),
+    children: [
+      {
+        type: 'XCUIElementTypeButton',
+        rawIdentifier: 'mini-player-expand',
+        label: 'Al-Qalam, Zaynab Talha',
+        rect: rect(20, 695, 300, 60),
+        isAccessible: '1',
+      },
+    ],
+  };
+  const screenWith = children =>
+    flatten({
+      type: 'XCUIElementTypeApplication',
+      rect: rect(0, 0, 393, 852),
+      children,
+    });
+  const at = list => aboveMiniPlayer(list, '.*Zaynab Talha.*', screenOf(list));
+  // Only the mini player shows the name: no match, so the list scrolls on.
+  assert.equal(at(screenWith([row('Hajar Boussaq, Warsh', 400), bar])), null);
+  // The row is behind the mini player or under the header: not reachable.
+  assert.equal(at(screenWith([row('Zaynab Talha, Hafs', 720), bar])), null);
+  assert.equal(at(screenWith([row('Zaynab Talha, Hafs', 120), bar])), null);
+  // The row is in the open area: it matches, not the mini player.
+  assert.equal(
+    at(screenWith([row('Zaynab Talha, Hafs', 450), bar])).label,
+    'Zaynab Talha, Hafs',
+  );
+});
+
+// 2026-12-04: QP-07 failed its first try at each train, because a stale reader flag restored
+// the reader at the case's relaunch. clearReaderRestore opens and closes the reader first.
+function readerWda({opensReader = true, hasBack = true} = {}) {
+  const state = {reader: false, taps: []};
+  const wda = {
+    find: async sel => {
+      if (sel && sel.id === 'mushaf-settings-button')
+        return {node: state.reader ? {id: sel.id} : null};
+      if (sel === 'Mushaf') return {node: {label: 'Mushaf'}};
+      if (sel === '.*Al-Fatihah.*') return {node: {label: 'Al-Fatihah'}};
+      if (sel && sel.id === 'BackButton') return {node: null};
+      if (sel === 'Back')
+        return {node: state.reader && hasBack ? {label: 'Back'} : null};
+      return {node: null};
+    },
+    tapNode: async n => {
+      state.taps.push(n.label || n.id);
+      if (n.label === 'Mushaf' && opensReader) state.reader = true;
+      if (n.label === 'Al-Fatihah') state.reader = true;
+      if (n.label === 'Back') state.reader = false;
+    },
+    waitFor: async sel => {
+      if (sel && sel.id === 'mushaf-settings-button' && state.reader)
+        return {node: {id: sel.id}};
+      throw new Error('timeout');
+    },
+  };
+  return {wda, state};
+}
+
+test('clearReaderRestore: opens the reader from the Mushaf tab, then closes it with Back', async () => {
+  const {clearReaderRestore} = await import('../iphone/cases.mjs');
+  const {wda, state} = readerWda();
+  const logs = [];
+  await clearReaderRestore(
+    {wda, log: m => logs.push(m)},
+    {prepare: async () => {}, settleMs: 0},
+  );
+  assert.deepEqual(state.taps, ['Mushaf', 'Back']);
+  assert.equal(state.reader, false);
+  assert.match(
+    logs.join('\n'),
+    /reader restore cleared \(Mushaf tab, reader opened, 1 Back\)/,
+  );
+});
+
+test('clearReaderRestore: a Mushaf tab with the surah list opens the reader from Al-Fatihah', async () => {
+  const {clearReaderRestore} = await import('../iphone/cases.mjs');
+  const {wda, state} = readerWda({opensReader: false});
+  await clearReaderRestore(
+    {wda, log: () => {}},
+    {prepare: async () => {}, settleMs: 0, openMs: 0},
+  );
+  assert.deepEqual(state.taps, ['Mushaf', 'Al-Fatihah', 'Back']);
+  assert.equal(state.reader, false);
+});
+
+test('clearReaderRestore: a reader that does not close fails the case', async () => {
+  const {clearReaderRestore} = await import('../iphone/cases.mjs');
+  const {wda} = readerWda({hasBack: false});
+  await assert.rejects(
+    clearReaderRestore(
+      {wda, log: () => {}},
+      {prepare: async () => {}, settleMs: 0},
+    ),
+    /still open after Back/,
+  );
 });

@@ -1,8 +1,9 @@
 // @ai-generated
 // Qariah (Sprint 48, S48.6 and S48.7): the notification preferences.
 //
-// A persisted zustand store on `guardedJSONStorage`, like the other 17
-// persisted stores (see `services/storage/hydrationGuardedStorage.ts`, GitHub
+// A persisted zustand store on `persistStorage()`, like the other 17 persisted
+// stores. It routes to the guard in
+// `services/storage/hydrationGuardedStorage.ts` (GitHub
 // #329, #457 and Sentry QARIAHV2-20). The guard keeps a failed read from
 // writing the defaults over the stored toggles.
 //
@@ -20,7 +21,7 @@
 // each process. The engine writes nothing after a failed read
 // (`markNotifiedToday()` refuses). The first toggle change that the user makes
 // on the Notifications page replaces the unreadable value: that is the
-// self-repair of `guardedJSONStorage` (a parse failure above the guard leaves
+// self-repair of the guard (a parse failure above the guard leaves
 // writes open), and the user's own choice is the best value there is.
 //
 // The state is flat (one top-level key for each type), not a map: zustand's
@@ -34,7 +35,7 @@
 import * as Sentry from '@sentry/react-native';
 import {create} from 'zustand';
 import {persist} from 'zustand/middleware';
-import {guardedJSONStorage} from '@/services/storage/hydrationGuardedStorage';
+import {persistStorage} from '@/utils/storage';
 import {localDay} from './localDay';
 import type {
   NotificationPrefsSource,
@@ -123,7 +124,7 @@ export const useNotificationPrefsStore = create<NotificationPrefsState>()(
     }),
     {
       name: NOTIFICATION_PREFS_STORAGE_KEY,
-      storage: guardedJSONStorage(NOTIFICATION_PREFS_STORAGE_KEY),
+      storage: persistStorage(),
       version: NOTIFICATION_PREFS_VERSION,
       // zustand calls this when a read starts (also for `persist.rehydrate()`),
       // and the function that it returns with `(state, undefined)` on success

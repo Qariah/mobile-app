@@ -27,10 +27,14 @@
  * write exactly the rows they did before, call for call (every selected
  * key is added or removed, stored or not), each optimistic row with its
  * rewayah. The Hafs mushaf page reads rows by the same keys
- * (HAFS_SHOWN_UNITS.unitKeysForStoredVerse), so a row of another rewayah
- * anchored at a word of a Hafs verse ("1:7:1", Warsh 1:6; "1:7:5", Warsh
- * 1:7) is neither painted nor reported in Hafs: never a tint the Hafs sheet
- * cannot show or remove.
+ * (HAFS_SHOWN_UNITS.unitKeysForStoredVerse), so a highlight row of another
+ * rewayah anchored at a word of a Hafs verse ("1:7:1", Warsh 1:6; "1:7:5",
+ * Warsh 1:7) is neither painted nor reported in Hafs: never a tint the Hafs
+ * sheet cannot show or remove.
+ * @ai Qariah (#1138, TECH_DEBT #414; owner 2026-11-25): a BOOKMARK row of
+ * another rewayah at such a word anchor tints, on the Hafs page, the Hafs
+ * verse that holds it (unitKeyedVerseLayers), so the Hafs sheet reports
+ * that verse as bookmarked and its unbookmark also deletes that row.
  */
 import {useMemo} from 'react';
 import {verseAnnotationService} from '@/services/verse-annotations/VerseAnnotationService';
@@ -40,6 +44,10 @@ import {
 } from '@/store/verseAnnotationsStore';
 import type {HighlightColor, VerseNote} from '@/types/verse-annotations';
 import type {ReadyVerseSelection} from '@/components/share/rewayahVerseSelection';
+// @ai Qariah (#1138): the Hafs page's anchor rule, for the Hafs sheet.
+import {HAFS_SHOWN_UNITS} from '@/services/mushaf/MushafVerseMapService';
+import type {RewayahId} from '@/services/rewayah/RewayahIdentity';
+import type {StoredVerseRow} from '@/services/verse-annotations/unitAnnotations';
 // @ai Qariah (TECH_DEBT #297): one analytics call per user action, after the write.
 import {
   trackVerseBookmarkToggled,
@@ -59,9 +67,37 @@ function useHafsKeys(selection: ReadyVerseSelection | null): string[] {
   );
 }
 
+// @ai-start Qariah (#1138, TECH_DEBT #414)
+/**
+ * The verse_keys of the bookmark rows of another rewayah than `rewayah`
+ * that sit at a word anchor "S:A:W" inside one of the Hafs verses
+ * `hafsKeys` (Warsh 1:7 at "1:7:5" is inside Hafs 1:7). The Hafs page tints
+ * the Hafs verse that holds such a row, by the same rule
+ * (HAFS_SHOWN_UNITS.unitKeyForAnchor, see unitKeyedVerseLayers). A row at
+ * a Hafs verse key, or of `rewayah` itself, is read by its key as before.
+ */
+function crossRewayahAnchorRows(
+  rows: Readonly<Record<string, StoredVerseRow>> | undefined,
+  hafsKeys: readonly string[],
+  rewayah: RewayahId,
+): string[] {
+  const found: string[] = [];
+  // A store or a test mock with no bookmarkRows has no such row.
+  if (hafsKeys.length === 0 || !rows) return found;
+  for (const row of Object.values(rows)) {
+    if ((row.rewayahId ?? 'hafs') === rewayah) continue;
+    const holder = HAFS_SHOWN_UNITS.unitKeyForAnchor(row.verseKey);
+    if (holder === null || holder === row.verseKey) continue;
+    if (hafsKeys.includes(holder)) found.push(row.verseKey);
+  }
+  return found;
+}
+// @ai-end
+
 /**
  * True when every selected verse is bookmarked (by any row that marks it);
- * false while the selection is pending.
+ * false while the selection is pending. Hafs (@ai #1138): a bookmark row of
+ * another rewayah at a word anchor inside a selected verse marks it too.
  */
 export function useSelectionBookmarked(
   selection: ReadyVerseSelection | null,
@@ -69,14 +105,23 @@ export function useSelectionBookmarked(
   const hafsKeys = useHafsKeys(selection);
   const units = selection?.units ?? null;
   const model = selection?.model ?? null;
+  const rewayah = selection?.rewayah ?? 'hafs'; // @ai (#1138)
   return useVerseAnnotationsStore(state => {
     if (units && model) {
       const marks = selectUnitAnnotations(state, model);
       return units.every(unit => marks.bookmarkedUnitKeys.has(unit.key));
     }
-    return (
-      hafsKeys.length > 0 && hafsKeys.every(key => state.isBookmarked(key))
+    // @ai-start Qariah (#1138): also the rows of another rewayah at a word
+    // anchor inside a selected verse (crossRewayahAnchorRows).
+    if (hafsKeys.length === 0) return false;
+    if (hafsKeys.every(key => state.isBookmarked(key))) return true;
+    const held = new Set(
+      crossRewayahAnchorRows(state.bookmarkRows, hafsKeys, rewayah).map(key =>
+        HAFS_SHOWN_UNITS.unitKeyForAnchor(key),
+      ),
     );
+    return hafsKeys.every(key => state.isBookmarked(key) || held.has(key));
+    // @ai-end
   });
 }
 
@@ -104,7 +149,8 @@ export function useSelectionHighlightColor(
  * Bookmark the selected verses: one row per verse at its anchor, except a
  * verse a row already marks. Or remove their bookmarks: every row that
  * marks one of them. Hafs: adds or removes each selected Hafs key, as
- * before.
+ * before; a removal (@ai #1138) also deletes the bookmark rows of another
+ * rewayah at a word anchor inside a selected verse.
  */
 export async function setSelectionBookmarked(
   selection: ReadyVerseSelection,
@@ -117,6 +163,14 @@ export async function setSelectionBookmarked(
     trackVerseBookmarkToggled(versesOfSelection(selection), bookmarked); // @ai
     return;
   }
+  // @ai Qariah (#1138): read before the loop changes the store.
+  const crossRows = bookmarked
+    ? []
+    : crossRewayahAnchorRows(
+        store.bookmarkRows,
+        selection.anchors.map(anchor => anchor.key),
+        selection.rewayah,
+      );
   for (const anchor of selection.anchors) {
     if (bookmarked) {
       await verseAnnotationService.addBookmark(
@@ -131,6 +185,12 @@ export async function setSelectionBookmarked(
       store.removeBookmark(anchor.key);
     }
   }
+  // @ai-start Qariah (#1138)
+  for (const verseKey of crossRows) {
+    await verseAnnotationService.removeBookmark(verseKey);
+    store.removeBookmark(verseKey);
+  }
+  // @ai-end
   trackVerseBookmarkToggled(versesOfSelection(selection), bookmarked); // @ai
 }
 

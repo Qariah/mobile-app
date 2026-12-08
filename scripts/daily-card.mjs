@@ -56,11 +56,17 @@
 
 import {existsSync, readFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
-import {classifyIntake, INTAKE_WINDOW_HOURS} from './lib/intake.mjs';
+import {
+  readFreshness,
+  sourceLines,
+  syncQuietQueue,
+} from './source-freshness.mjs';
 import {shallowWatchBuilds} from './lib/release-watch.mjs';
 import {cardSection, evaluateOwnerActions} from './lib/owner-actions.mjs';
 import {dropOverlap, needsYouLines} from './lib/owner-queue.mjs';
 import {ownerOf} from './lib/owner-replies.mjs';
+import {briefLines} from './lib/scoper.mjs';
+import {loadBriefs} from './lib/scoper-facts.mjs';
 import {
   approvalReply,
   candidates,
@@ -152,7 +158,9 @@ function windowEnd() {
   return at;
 }
 const AT = windowEnd();
-const AT_SQL = `toDateTime('${AT.toISOString().slice(0, 19).replace('T', ' ')}')`;
+const AT_SQL = `toDateTime('${AT.toISOString()
+  .slice(0, 19)
+  .replace('T', ' ')}')`;
 const RECEIVED = `created_at <= ${AT_SQL}`;
 /** "11:00": the end of the windows on the Los Angeles clock. */
 const AT_LA = AT.toLocaleTimeString('en-GB', {
@@ -339,7 +347,9 @@ async function collect(cfg) {
     throw new Error(
       'active-rollout.json names no production build (card.builds, sentryRelease)',
     );
-  const scope = `properties.$app_build IN (${sqlList(builds.map(b => b.build))}) AND ${labExclusionSQL()}`;
+  const scope = `properties.$app_build IN (${sqlList(
+    builds.map(b => b.build),
+  )}) AND ${labExclusionSQL()}`;
 
   // ACTIVE and USE count EVERY version, unlike the rest of the card. Scoping
   // them to the counted builds would measure rollout ADOPTION, not activity: a
@@ -667,6 +677,9 @@ const anrOptions = cfg =>
 //                 conflict — the loop's Step 3.5 queue
 //   RELEASE WATCH issues whose fix is built but not in production, and each new
 //                 build that no issue names as its fix build (releaseWatchLines)
+//   BRIEFS        the feature briefs (`brief` issues, scripts/scoper.mjs): the
+//                 ones that wait for the owner's reply, the approved, the held,
+//                 and a shipped one until its 28-day reading
 
 const GH_REPO = process.env.GH_REPO || 'omar-zarka/qariah-v2';
 const BUILD_DIR = process.env.QARIAH_BUILD_DIR || 'build';
@@ -688,14 +701,22 @@ function shippedLines() {
   if (a.skipped) return [`skipped — ${a.skipped}`];
   const L = [];
   L.push(
-    `${a.branch || '?'} → PR #${a.sprintPr || '?'} · merged: ${a.merged ? 'yes' : `no — ${a.mergeBlockedBy || 'gates not all green'}`}`,
+    `${a.branch || '?'} → PR #${a.sprintPr || '?'} · merged: ${
+      a.merged ? 'yes' : `no — ${a.mergeBlockedBy || 'gates not all green'}`
+    }`,
   );
   const b = a.builds || {};
   L.push(
-    `iOS ${b.ios || '?'} (${a.deliveryUuid || 'no delivery uuid'}) · Android ${b.android || '?'} (${a.playTrack || 'no track'})`,
+    `iOS ${b.ios || '?'} (${a.deliveryUuid || 'no delivery uuid'}) · Android ${
+      b.android || '?'
+    } (${a.playTrack || 'no track'})`,
   );
   L.push(
-    `fixed: ${(a.fixed || []).length ? (a.fixed || []).map(n => `#${n}`).join(' ') : 'none'} · adopted drafts: ${(a.adopted || []).length}`,
+    `fixed: ${
+      (a.fixed || []).length
+        ? (a.fixed || []).map(n => `#${n}`).join(' ')
+        : 'none'
+    } · adopted drafts: ${(a.adopted || []).length}`,
   );
   return L;
 }
@@ -732,7 +753,9 @@ function releaseLines() {
     for (const c of candidates(events)) {
       if (c.state === 'no-approval' && c.action) {
         out.push(
-          `READY ${c.action} ${c.build}: to publish, comment on this issue: ${approvalReply(c)}`,
+          `READY ${c.action} ${
+            c.build
+          }: to publish, comment on this issue: ${approvalReply(c)}`,
         );
       } else if (['approved', 'in-progress'].includes(c.state)) {
         out.push(`${c.action} ${c.build}: ${c.state}, the Promoter has it`);
@@ -741,6 +764,16 @@ function releaseLines() {
       }
     }
     return out.length ? out : ['none'];
+  } catch {
+    return ['unavailable (gh offline or unauthenticated)'];
+  }
+}
+
+// The feature briefs (the Scoper, docs/operations/feedback-graph.md). The owner
+// answers each one with one reply on this issue: go, later or drop feature <n>.
+function briefsLines() {
+  try {
+    return briefLines(loadBriefs());
   } catch {
     return ['unavailable (gh offline or unauthenticated)'];
   }
@@ -916,30 +949,21 @@ function releaseWatchLines(cfg) {
   return L;
 }
 
-// INTAKE. Does new work still enter the queue? (scripts/lib/intake.mjs)
-// Three REST reads: the last Diagnostics Watch runs, the issues updated in the
-// window, and the comments that github-actions[bot] wrote in the window.
-function intakeLines() {
+// SOURCES (work order #1358, replaces the INTAKE line). One line for each
+// feedback source: the date of its newest issue, the last Diagnostics Watch run
+// in which its collector passed, OK or QUIET (scripts/lib/source-freshness.mjs,
+// the limits in auto-sprint-policy.json → sourceFreshness). A posted card
+// (--post-issue) also files or answers the quiet-<source> owner-queue items.
+let freshnessRows = null;
+function sourcesLines() {
   try {
     const now = Date.now();
-    const since = new Date(now - INTAKE_WINDOW_HOURS * 3_600_000).toISOString();
-    const runs =
-      (
-        ghApi(`repos/${GH_REPO}/actions/workflows/diagnostics-watch.yml/runs`, {
-          query: {per_page: 10},
-        }) || {}
-      ).workflow_runs || [];
-    const issues = listIssues({state: 'all', since});
-    const botComments = ghApi(`repos/${GH_REPO}/issues/comments`, {
-      query: {since, per_page: 100},
-      paginate: true,
-    })
-      .filter(c => c.user && c.user.login === 'github-actions[bot]')
-      .map(c => ({issueNumber: Number(c.issue_url.split('/').pop())}));
-    return [classifyIntake({now, runs, issues, botComments}).line];
+    freshnessRows = readFreshness({now});
+    return sourceLines(freshnessRows, now);
   } catch (e) {
+    freshnessRows = null;
     return [
-      `Intake: unknown — could not read GitHub (${String(e.message).slice(0, 80)})`,
+      `unavailable — could not read GitHub (${String(e.message).slice(0, 80)})`,
     ];
   }
 }
@@ -972,13 +996,11 @@ function opsBlock(cfg) {
       L.push(...(cut ? [cutTo(`  ${l}`)] : wrap(`  ${l}`, 44, '    ')));
   };
   if (SECTIONS === 'all') section('SHIPPED', shippedLines());
-  // The lines start with "Intake:", which the title already says.
-  section(
-    'INTAKE',
-    intakeLines().map(l => l.replace(/^Intake: /, '')),
-  );
+  // Each line is at most 42 characters. `cut` keeps the column spaces (wrap() folds them).
+  section('SOURCES · last item · last good run', sourcesLines(), {cut: true});
   section('RELEASE', releaseLines());
   section('HELD (needs your decision)', heldLines(), {cut: true});
+  section('BRIEFS', briefsLines());
   section('REPLY DRAFTS', replyDraftLines());
   section('CI FOLLOW-UP', ciFollowUpLines());
   section('RELEASE WATCH', releaseWatchLines(cfg));
@@ -1010,7 +1032,9 @@ function postCard(text) {
   );
   if (issue.created)
     console.error(
-      `daily-card: created issue #${issue.number} "${title}"${issue.pinned ? ' (pinned)' : ' (could not pin it; pin it by hand)'}`,
+      `daily-card: created issue #${issue.number} "${title}"${
+        issue.pinned ? ' (pinned)' : ' (could not pin it; pin it by hand)'
+      }`,
     );
   const date = new Date().toLocaleDateString('en-CA', {timeZone: OWNER_TZ});
   const host = isCloudSession() ? 'cloud' : 'mac';
@@ -1129,7 +1153,9 @@ function render(
     L.push('⚠️ FAILURES');
     for (const f of failures) {
       L.push(
-        `${String(f.n).padStart(3)} ${f.platform} · ${f.what}, 7d (b${f.build})`,
+        `${String(f.n).padStart(3)} ${f.platform} · ${f.what}, 7d (b${
+          f.build
+        })`,
       );
     }
     for (const c of crashes || []) {
@@ -1161,7 +1187,19 @@ function render(
 
 function emit(text) {
   console.log(text);
-  if (ARGS['post-issue'] && !ARGS.json) postCard(text);
+  if (ARGS['post-issue'] && !ARGS.json) {
+    postCard(text);
+    // One owner-queue item for each QUIET source; a failure here does not
+    // fail the card, which is already posted.
+    if (freshnessRows)
+      try {
+        for (const l of syncQuietQueue(freshnessRows)) console.error(l);
+      } catch (e) {
+        console.error(
+          `daily-card: quiet-source items not synced (${e.message})`,
+        );
+      }
+  }
 }
 
 async function main() {

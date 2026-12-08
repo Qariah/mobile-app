@@ -12,10 +12,13 @@
 // only when the catalog entry has `audio_path: 'suffixed'`, so every other
 // entry keeps its URL.
 //
-// All the builders of a recitation URL call this function:
+// All the builders of a recitation URL call this function through
+// `playbackAudioUrl` (services/lite/liteAudio.ts, TECH_DEBT #197), which picks
+// the folder (`server`, or `server_lite` in Lite mode):
 // `generateAudioUrl` (utils/audioUtils.ts, the queue and the restore),
 // `resolveMushafAudioUrl` (utils/mushafAudioUtils.ts, the Mushaf player) and
-// `fetchAudioUrl` (services/dataService.ts, the download).
+// `fetchAudioUrl` (services/dataService.ts, the download). The upstream
+// `audioFileUrl` (utils/audioFileUrl.ts) has no caller in Qariah.
 import type {Rewayat, SurahMetadata} from '@/data/reciterData';
 
 /**
@@ -55,15 +58,18 @@ export function suffixedAudioRange(
  * The URL of the audio file of `surahId` in `rewayat`.
  *
  * `surahId` can be a number or a string ("2" or "002"). The legacy URL is
- * the same string that the old builders made.
+ * the same string that the old builders made. `base` is the folder of the
+ * files; the default is `rewayat.server`. The Lite copy (`server_lite`) has
+ * the same file names in its own folder (TECH_DEBT #197).
  */
 export function recitationAudioUrl(
   rewayat: Pick<Rewayat, 'server' | 'surah_metadata'>,
   surahId: number | string,
+  base: string = rewayat.server,
 ): string {
   const padded = String(surahId).padStart(3, '0');
   const range = suffixedAudioRange(rewayat.surah_metadata, Number(surahId));
   return range
-    ? `${rewayat.server}/${padded}-${range.from}-${range.to}.mp3`
-    : `${rewayat.server}/${padded}.mp3`;
+    ? `${base}/${padded}-${range.from}-${range.to}.mp3`
+    : `${base}/${padded}.mp3`;
 }

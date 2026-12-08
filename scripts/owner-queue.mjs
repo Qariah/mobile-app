@@ -14,11 +14,12 @@
 //        [--due=<ISO>] \
 //        [--run=<task>] [--issue=<n>] [--key=<a-z0-9->] [--priority=P0|P1|P2] [--dry-run] \
 //        [--do=<one line: what the owner does>] [--not-before=build>N|<ISO date>] \
-//        [--blocks=<steps, for example audit,promote>]
+//        [--blocks=<steps, for example audit,promote>] [--session=<local_…>]
 //   node scripts/owner-queue.mjs list [--json] [--kind=<k>]
 //   node scripts/owner-queue.mjs answer <n> --by=steward|owner --text-file=<path> [--dry-run]
 //   node scripts/owner-queue.mjs handover <n> --text-file=<path> [--dry-run]
 //   node scripts/owner-queue.mjs escalate <n> [--dry-run]
+//   node scripts/owner-queue.mjs disk <n> [--json] [--answer] [--dry-run]
 //   node scripts/owner-queue.mjs needs-you [--json]
 //
 // `ask` files one issue with the label `owner-queue` and the kind, with the
@@ -38,13 +39,28 @@
 // console's Pipeline page (scripts/lib/pipeline-flow.mjs): the one-line task,
 // the condition before which the item waits under "Later", and the steps that
 // it blocks (collect, triage, steward, fix, integrate, audit, go, promote, ramp, close).
+// `escalate` checks the state first (@ai 2026-11-30, work order #1332): it refuses a
+// disk shortfall (the Disk Janitor's work; the owner gets only the janitor's own
+// decision item), and a late-record item whose run opened a records PR that waits to
+// merge (#1317, #1328). `disk <n>` prints the Steward's answer to a disk shortfall
+// item from the live state (the Mac's newest `run-health … freeGB=` line on the Daily
+// card, the janitor's open decision item), and `--answer` records it and closes the item.
+// `--session=<local_…>` (Graph v2, Owner Inbox) is the id of the interactive
+// session that asks (mcp__ccd_session_mgmt__get_session "self"). The body gets
+// a `- session:` line and the issue the label `from:session`. A P0 or P1 from a
+// session is escalated at once (the assignment and the label `escalated`, so
+// owner-push.yml pushes it), because the session waits now. The Dispatcher
+// (scripts/dispatcher.mjs, on the Mac) delivers the answer to that session.
 //
 // REST only (scripts/lib/triage-common.mjs), so it works on the Mac and in a
 // cloud session. Shadow mode refuses every write. Exit 0 = done, 1 = GitHub
 // error or refusal, 2 = usage error.
 
 import {readFileSync} from 'node:fs';
+import {dirname, join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {
+  DAILY_CARD_TITLE,
   GH_REPO,
   addIssueLabels,
   closeIssue,
@@ -60,8 +76,16 @@ import {
 } from './lib/triage-common.mjs';
 import {
   LABEL,
+  DISK_JANITOR_KEY,
   ESCALATED_LABEL,
   FIXER_LABEL,
+  diskFloorOf,
+  diskPlan,
+  escalateRefusal,
+  escalatesOnAsk,
+  isDiskShortfall,
+  lateRecordOf,
+  macFreeReadings,
   QUEUE_PALETTE,
   answerBody,
   handoverRefusal,
@@ -74,6 +98,8 @@ import {
   validateAsk,
 } from './lib/owner-queue.mjs';
 import {ownerOf} from './lib/owner-replies.mjs';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 const argv = process.argv.slice(2);
 const flags = Object.fromEntries(
@@ -94,11 +120,12 @@ function usage(msg) {
       'usage:',
       '  owner-queue.mjs ask --kind=decision|action|info --title=<text> --body-file=<path>',
       '        [--reply=<text> | --reply-kind=promotion --build=<n>] [--due=<ISO>] [--run=<task>] [--issue=<n>] [--key=<k>] [--priority=P0|P1|P2] [--dry-run]',
-      '        [--do=<text>] [--not-before=build>N|<ISO>] [--blocks=<step,step>]',
+      '        [--do=<text>] [--not-before=build>N|<ISO>] [--blocks=<step,step>] [--session=<local_…>]',
       '  owner-queue.mjs list [--json] [--kind=<k>]',
       '  owner-queue.mjs answer <n> --by=steward|owner --text-file=<path> [--dry-run]',
       '  owner-queue.mjs handover <n> --text-file=<path> [--dry-run]',
       '  owner-queue.mjs escalate <n> [--dry-run]',
+      '  owner-queue.mjs disk <n> [--json] [--answer] [--dry-run]',
       '  owner-queue.mjs needs-you [--json]',
     ].join('\n'),
   );
@@ -148,12 +175,19 @@ function ask() {
     do: str('do'),
     notBefore: str('not-before'),
     blocks: str('blocks'),
+    session: str('session'),
   });
   if (!v.ok) usage(v.errors.join('; '));
   const f = v.fields;
   const asked = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
   const text = renderBody({...f, asked});
   const labels = labelsFor(f);
+  // @ai A disk shortfall from a session is not pushed to the owner: the session is on
+  // the Mac, so it runs the janitor itself.
+  if (f.session && isDiskShortfall(f))
+    console.log(
+      "· a disk shortfall is not escalated: run `node scripts/disk-janitor.mjs --now --target-gb=build` on the Mac. The owner gets only the janitor's own decision item.",
+    );
 
   // A dry run reads nothing: it prints what it would file.
   if (DRY) {
@@ -163,6 +197,10 @@ function ask() {
       }) [${labels.join(', ')}] "${f.title}"`,
     );
     console.log(text);
+    if (escalatesOnAsk(f))
+      console.log(
+        `· DRY RUN — would escalate it at once (a ${f.priority} from ${f.session})`,
+      );
     return;
   }
   // The issue to update: --issue, else the open issue with this key.
@@ -188,12 +226,18 @@ function ask() {
       } on ${asked}. The body is updated.`,
     );
     console.log(`✓ updated #${target.number} ${target.url}`);
-    console.log(`#${target.number}`);
   } else {
-    const made = createIssue({title: f.title, body: text, labels});
-    console.log(`✓ filed #${made.number} ${made.url}`);
-    console.log(`#${made.number}`);
+    target = createIssue({title: f.title, body: text, labels});
+    console.log(`✓ filed #${target.number} ${target.url}`);
   }
+  if (escalatesOnAsk(f)) {
+    const already = (target.labels || []).some(
+      l => (typeof l === 'string' ? l : l.name) === ESCALATED_LABEL,
+    );
+    if (already) console.log(`· #${target.number} is already escalated`);
+    else escalateIssue(target.number);
+  }
+  console.log(`#${target.number}`);
 }
 
 function list() {
@@ -293,19 +337,70 @@ function handover() {
   );
 }
 
-function escalate() {
+// @ai The live state of a late-record item (REST only): the records PRs that wait to
+// merge, and the newest record on qariah-main when the record is on time now. A read
+// that fails returns no state, with a warning: the check must not block a real miss.
+// The record rules load only here, so `ask` (the Mac hooks, the janitor) needs no more
+// files than before.
+async function lateState(item) {
+  const name = lateRecordOf(item.key);
+  if (!name) return {};
+  try {
+    const {RECORDS, freshness} = await import('./lib/digest-freshness.mjs');
+    const rec = RECORDS.find(r => r.name === name);
+    const files =
+      ghApi(`repos/${GH_REPO}/contents/${rec.dir.replace(/\/$/, '')}`, {
+        query: {ref: 'qariah-main'},
+      }) || [];
+    const prs =
+      ghApi(`repos/${GH_REPO}/pulls`, {
+        query: {state: 'open', per_page: 100},
+      }) || [];
+    const [v] = freshness({
+      paths: files.map(f => f.path),
+      now: Date.now(),
+      records: [rec],
+      prs,
+    });
+    return {
+      waiting: v.waiting || [],
+      onTimeNewest: v.newest && !v.late ? v.newest : null,
+    };
+  } catch (e) {
+    console.error(
+      `owner-queue: WARN could not read the ${name} record state: ${e.message}`,
+    );
+    return {};
+  }
+}
+
+async function escalate() {
   const n = Number(num);
   if (!Number.isInteger(n) || n <= 0) usage('escalate needs an issue number');
   const issue = getIssue(n);
   if (!(issue.labels || []).some(l => l.name === LABEL))
     usage(`#${n} is not an owner-queue issue`);
-  const owner = ownerOf(GH_REPO);
+  // @ai Check the state before the owner hears of it.
+  const item = parseQueueIssue(issue);
+  const why = escalateRefusal(item, await lateState(item));
+  if (why) {
+    console.error(`owner-queue: REFUSED escalate of #${n}: ${why}`);
+    process.exit(1);
+  }
   if (DRY) {
     console.log(
-      `· DRY RUN — would assign @${owner} and label ${ESCALATED_LABEL} on #${n}`,
+      `· DRY RUN — would assign @${ownerOf(
+        GH_REPO,
+      )} and label ${ESCALATED_LABEL} on #${n}`,
     );
     return;
   }
+  escalateIssue(n);
+}
+
+// The assignment, then the label `escalated` (it starts owner-push.yml).
+function escalateIssue(n) {
+  const owner = ownerOf(GH_REPO);
   ensureQueueLabels([ESCALATED_LABEL]);
   if (isShadowRun()) throw new Error(`SHADOW: refused to escalate #${n}`);
   ghApi(`repos/${GH_REPO}/issues/${n}/assignees`, {
@@ -316,6 +411,91 @@ function escalate() {
   console.log(
     `✓ escalated #${n}: assigned @${owner}, label ${ESCALATED_LABEL}`,
   );
+}
+
+// @ai The policy floor of a build (runLimits.diskFloorGB.build), the fallback of `disk`.
+function buildFloorGB() {
+  try {
+    const p = JSON.parse(
+      readFileSync(
+        join(ROOT, 'docs/operations/auto-sprint-policy.json'),
+        'utf8',
+      ),
+    );
+    const v = Number(p?.runLimits?.diskFloorGB?.build);
+    return Number.isFinite(v) && v > 0 ? v : 28;
+  } catch {
+    return 28;
+  }
+}
+
+// @ai The Mac's free-space readings since `since` (the Daily card's run-health lines).
+function cardReadings(since) {
+  const card = listIssues({state: 'open', labels: 'ops'}).find(
+    i => i.title === DAILY_CARD_TITLE,
+  );
+  if (!card) throw new Error('no open Daily card');
+  const rows = [];
+  for (let page = 1; page <= 20; page++) {
+    const r =
+      ghApi(`repos/${GH_REPO}/issues/${card.number}/comments`, {
+        query: {since, per_page: 100, page},
+      }) || [];
+    rows.push(...r);
+    if (r.length < 100) break;
+  }
+  return macFreeReadings(rows, {since});
+}
+
+// @ai `disk <n>`: the Steward's answer to a disk shortfall item, from the live state.
+function disk() {
+  const n = Number(num);
+  if (!Number.isInteger(n) || n <= 0) usage('disk needs an issue number');
+  const issue = getIssue(n);
+  if (!(issue.labels || []).some(l => l.name === LABEL))
+    usage(`#${n} is not an owner-queue issue`);
+  const item = parseQueueIssue(issue);
+  if (!item.disk) {
+    const out = {number: n, disk: false};
+    console.log(
+      flags.json
+        ? JSON.stringify(out, null, 2)
+        : `#${n} is not a disk shortfall item (an info or action item that names the disk floor); sort it in step 2.`,
+    );
+    return;
+  }
+  const since = item.asked || item.createdAt;
+  const readings = cardReadings(since);
+  const janitorItem =
+    openQueue().find(i => i.key === DISK_JANITOR_KEY && i.number !== n) || null;
+  const floorGB = diskFloorOf(`${issue.title}\n${issue.body}`, buildFloorGB());
+  const plan = diskPlan({item, readings, janitorItem, floorGB});
+  const out = {
+    number: n,
+    disk: true,
+    floorGB,
+    since,
+    reading: readings[0] || null,
+    janitorItem: janitorItem ? janitorItem.number : null,
+    ...plan,
+  };
+  if (flags.json) console.log(JSON.stringify(out, null, 2));
+  else
+    console.log(
+      `#${n} disk shortfall → lane ${plan.lane} (${plan.state})\n---\n${plan.text}\n---`,
+    );
+  if (!flags.answer) return;
+  const body = answerBody({
+    by: 'steward',
+    text: plan.text,
+    at: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+  });
+  if (DRY) {
+    console.log(`· DRY RUN — would answer and close #${n}`);
+    return;
+  }
+  closeIssue(n, {reason: 'completed', comment: body});
+  console.log(`✓ answered and closed #${n} ${issue.html_url || issue.url}`);
 }
 
 function needsYou() {
@@ -334,7 +514,8 @@ try {
   else if (cmd === 'list') list();
   else if (cmd === 'answer') answer();
   else if (cmd === 'handover') handover();
-  else if (cmd === 'escalate') escalate();
+  else if (cmd === 'escalate') await escalate();
+  else if (cmd === 'disk') disk();
   else if (cmd === 'needs-you') needsYou();
   else usage();
 } catch (e) {

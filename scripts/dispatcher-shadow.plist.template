@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The LaunchAgent of the shadow Dispatcher (docs/operations/graph-v2.md, Owner Inbox).
+  scripts/install-dispatcher-shadow.sh fills each field (a name between two at signs) and
+  writes the result to $HOME/Library/LaunchAgents/org.qariah.dispatcher-shadow.plist.
+  Do not edit the installed copy: run the install script again.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>@LABEL@</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>@LAUNCHER@</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>@PATH@</string>
+    <key>QARIAH_TASKS_TREE</key>
+    <string>@TASKS_TREE@</string>
+    <key>QARIAH_DISPATCHER_LOG</key>
+    <string>@LOG@</string>
+    <key>QARIAH_DISPATCHER_STATE_DIR</key>
+    <string>@STATE_DIR@</string>
+    <key>QARIAH_DISPATCHER_NODE</key>
+    <string>@NODE@</string>
+  </dict>
+  <key>StartInterval</key>
+  <integer>@INTERVAL_SECONDS@</integer>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>StandardOutPath</key>
+  <string>@LOG@</string>
+  <key>StandardErrorPath</key>
+  <string>@LOG@</string>
+</dict>
+</plist>

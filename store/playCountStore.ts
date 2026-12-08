@@ -1,6 +1,6 @@
 import {create} from 'zustand';
 import {persist} from 'zustand/middleware';
-import {guardedJSONStorage} from '@/services/storage/hydrationGuardedStorage';
+import {persistStorage} from '@/utils/storage'; // @ai
 
 interface PlayCount {
   surahId: number;
@@ -51,7 +51,7 @@ export const usePlayCountStore = create<PlayCountState>()(
     }),
     {
       name: 'play-count-storage',
-      storage: guardedJSONStorage('play-count-storage'),
+      storage: persistStorage(), // @ai
     },
   ),
 );

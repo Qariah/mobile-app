@@ -19,7 +19,8 @@
 # a change to docs/operations/active-rollout.json `androidMirror` takes effect
 # when it merges.
 #
-# Secrets: the main checkout's .env.local (untracked).
+# Secrets: the environment, else the 1Password vault (op-auto), else the main
+# checkout's .env.local (untracked), through scripts/lib/env.sh.
 # Output: $DIR/logs/<date>.log; a macOS notification for each rollout change
 # and for each failure.
 # End: when the mirror exits 3 (the Android release is completed, or
@@ -98,10 +99,15 @@ fi
 git -C "$TREE" checkout -q --detach origin/qariah-main
 echo "tree at $(git -C "$TREE" log --oneline -1)"
 
-set -a
+# The one loader (scripts/lib/env.sh): a value in the environment wins, then the
+# 1Password vault (op-auto, one request), then .env.local of the tree (none), then of
+# the main checkout $REPO. A vault that does not answer leaves .env.local to supply all.
 # shellcheck disable=SC1091
-. "$REPO/.env.local"
-set +a
+. "$TREE/scripts/lib/env.sh"
+vault_rc=0
+qariah_vault_load || vault_rc=$?
+[[ "$vault_rc" == 2 ]] && echo "the 1Password vault did not answer; .env.local supplies the settings"
+qariah_load_env
 
 cd "$TREE"
 set +e

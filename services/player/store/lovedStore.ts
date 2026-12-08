@@ -1,7 +1,7 @@
 import {create} from 'zustand';
 import {persist} from 'zustand/middleware';
+import {persistStorage} from '@/utils/storage'; // @ai
 import {analyticsService} from '@/services/analytics/AnalyticsService';
-import {guardedJSONStorage} from '@/services/storage/hydrationGuardedStorage';
 
 const STORAGE_KEY = 'loved-tracks-store';
 
@@ -189,7 +189,7 @@ export const useLovedStore = create<LovedTracksState>()(
     }),
     {
       name: STORAGE_KEY,
-      storage: guardedJSONStorage(STORAGE_KEY),
+      storage: persistStorage(), // @ai
       partialize: state => ({
         tracks: state.tracks,
         lastSynced: state.lastSynced,

@@ -9,7 +9,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Sentry from '@sentry/react-native';
 import {
-  persistStorage,
+  upstreamPersistStorage as persistStorage, // @ai Qariah: the app's persistStorage is tested in storage.qariah.test.ts
   resetStorageForTests,
   safeAsyncStorage,
 } from '../storage';

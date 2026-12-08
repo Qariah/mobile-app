@@ -24,6 +24,15 @@
 //
 // The input is the `androidMirror` block of docs/operations/active-rollout.json:
 //   {"enabled": true, "iosVersion": "3.2.3", "androidVersionCode": 3763}
+// or, for an Android release with no iOS release beside it (calendar mode):
+//   {"enabled": true, "schedule": "calendar", "day1": "2026-11-22",
+//    "androidVersionCode": 4920}
+// In calendar mode the script reads no App Store Connect data. Day d from day1
+// (day1 = day 1, the UTC date on which Play showed the release PUBLISHED) sets
+// the rung of day d; the script holds while the release is not PUBLISHED.
+// Leave day1 null: the first `mirror --apply` run that sees PUBLISHED records
+// that date in $QARIAH_ANDROID_RAMP_DIR/day1.json, and later runs use it. A
+// day1 in the block wins over the record.
 //
 // Exit codes: 0 = OK (a change, or nothing to change); 1 = an error;
 // 2 = a usage or input error; 3 = nothing more to do (the Android release is
@@ -35,24 +44,32 @@
 //   - Stop Android at once: `halt --apply` here, or halt the release in the
 //     Play Console. The mirror never changes a halted release.
 //
-// Env (from .env.local): APP_STORE_CONNECT_API_KEY_ID, _ISSUER_ID and
+// Env (from .env.local): APP_STORE_CONNECT_API_KEY_ID, _ISSUER_ID (not in
+// calendar mode) and
 // ~/.appstoreconnect/private_keys/AuthKey_<KID>.p8; a Play key with the
 // "Release manager" role (scripts/lib/google-play-auth.mjs finds it). The
 // cloud's Play key is view-only by design, so `mirror --apply` runs on the Mac.
 
 import {Buffer} from 'node:buffer';
 import {createSign} from 'node:crypto';
-import {readFileSync} from 'node:fs';
+import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {homedir} from 'node:os';
+import {dirname, join} from 'node:path';
 import {ANDROID_PACKAGE_NAME, APP_STORE_ID} from './lib/app-ids.mjs';
 import {loadServiceAccount, mintPlayToken} from './lib/google-play-auth.mjs';
+import {releaseStates} from './lib/play-release-state.mjs';
 import {
+  calendarTarget,
   findRelease,
   iosTarget,
+  lifecycleOf,
   pct,
   planAndroid,
+  resolveDay1,
   promoteTrack,
   supersededBy,
   trackForPlan,
+  utcDate,
 } from './lib/play-rollout-mirror.mjs';
 
 const ROLLOUT_FILE = new URL(
@@ -79,6 +96,28 @@ for (const a of rest) {
 if (!['status', 'mirror', 'promote', 'halt'].includes(cmd))
   usage(`unknown command ${cmd ?? ''}`);
 const apply = opts.apply === true;
+
+// The day1 record of calendar mode. The same folder as the local runner
+// (scripts/play-rollout-mirror-local.sh): QARIAH_ANDROID_RAMP_DIR, or
+// ~/claude/.scratch/android-ramp. One date for each version code.
+const DAY1_FILE = join(
+  process.env.QARIAH_ANDROID_RAMP_DIR ||
+    join(homedir(), 'claude', '.scratch', 'android-ramp'),
+  'day1.json',
+);
+function readDay1() {
+  try {
+    return JSON.parse(readFileSync(DAY1_FILE, 'utf8'));
+  } catch {
+    return {};
+  }
+}
+function writeDay1(versionCode, date) {
+  mkdirSync(dirname(DAY1_FILE), {recursive: true});
+  const all = readDay1();
+  all[String(versionCode)] = date;
+  writeFileSync(DAY1_FILE, `${JSON.stringify(all, null, 2)}\n`);
+}
 
 let cfg;
 try {
@@ -173,6 +212,8 @@ async function play() {
   return {
     track: name => call('GET', `edits/${edit.id}/tracks/${name}`),
     put: (name, body) => call('PUT', `edits/${edit.id}/tracks/${name}`, body),
+    // The review state of each release (no edit: what Google Play serves).
+    releases: name => call('GET', `tracks/${name}/releases`),
     // A plain commit: Play sends a new production release for review by itself,
     // and a fraction change needs no review. If Play asks for
     // changesNotSentForReview, the change would wait for a person, so stop.
@@ -287,17 +328,53 @@ if (cfg.enabled === false) {
   process.exit(3);
 }
 
-const ios = await readIos(cfg.iosVersion);
-const target = iosTarget(ios.phased, {supersededBy: ios.supersededBy});
-console.log(
-  `iOS  ${cfg.iosVersion}: ${ios.version ? `state=${ios.version.appStoreState ?? ios.version.appVersionState}` : 'no such version'}; ${target.reason}`,
-);
+const calendar = cfg.schedule === 'calendar';
+if (cfg.schedule != null && !calendar)
+  usage(
+    `androidMirror.schedule "${cfg.schedule}" is unknown (use "calendar", or leave it out to follow iOS)`,
+  );
+
+let target = null;
+if (!calendar) {
+  const ios = await readIos(cfg.iosVersion);
+  target = iosTarget(ios.phased, {supersededBy: ios.supersededBy});
+  console.log(
+    `iOS  ${cfg.iosVersion}: ${ios.version ? `state=${ios.version.appStoreState ?? ios.version.appVersionState}` : 'no such version'}; ${target.reason}`,
+  );
+}
 
 const p = await play();
 let plan;
 try {
   const track = await p.track('production');
   const rel = findRelease(track, versionCode);
+  if (calendar) {
+    // What Play serves, not what the edit asked for: the calendar starts only
+    // when the release is PUBLISHED (scripts/lib/play-release-state.mjs).
+    const lifecycle = lifecycleOf(
+      releaseStates(await p.releases('production')),
+      versionCode,
+    );
+    // day1 needs no hand edit: the first run that sees PUBLISHED records the
+    // date in DAY1_FILE (on this Mac), and later runs read it back.
+    const recorded = readDay1()[String(versionCode)] ?? null;
+    const d = resolveDay1({
+      configured: cfg.day1,
+      recorded,
+      lifecycle,
+      today: utcDate(),
+    });
+    if (d.record && apply && cmd === 'mirror') {
+      writeDay1(versionCode, d.day1);
+      console.log(`recorded day1=${d.day1} for vc ${versionCode} in ${DAY1_FILE}`);
+    } else if (d.record) {
+      console.log(`dry run: day1=${d.day1} is not recorded (add --apply)`);
+    }
+    target = calendarTarget({day1: d.day1, today: utcDate(), lifecycle});
+    console.log(
+      `calendar: day1=${d.day1 ?? '—'}${cfg.day1 ? '' : d.day1 ? ' (recorded)' : ''}, today=${utcDate()}, lifecycle=${lifecycle ?? '—'}; ${target.reason}`,
+    );
+  }
   plan = planAndroid(target, rel);
   console.log(`Play production: ${describe(rel)}`);
   console.log(

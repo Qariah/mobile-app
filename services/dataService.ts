@@ -20,7 +20,7 @@ import {
 } from '../utils/reciterMerges'; // @ai
 // @ai-start
 import {rankSurahs} from '@/utils/search/catalog';
-import {recitationAudioUrl} from '@/utils/recitationAudioUrl'; // Qariah (TECH_DEBT #70)
+import {playbackAudioUrl} from '@/services/lite/liteAudio'; // Qariah (TECH_DEBT #70, #197)
 // Qariah (Sprint 48): the network fills, for the notification check.
 import {markLiveCatalogLoaded} from '@/services/liveCatalogSignal';
 // @ai-end
@@ -107,6 +107,9 @@ function applyAssetProxy(data: Reciter[]): Reciter[] {
     rewayat: reciter.rewayat.map(rw => ({
       ...rw,
       server: rewriteAssetHost(rw.server),
+      server_lite: rw.server_lite
+        ? rewriteAssetHost(rw.server_lite)
+        : rw.server_lite, // @ai #197
     })),
   }));
 }
@@ -433,8 +436,8 @@ export async function fetchAudioUrl(
     }
   }
 
-  // Qariah (TECH_DEBT #70): a 'suffixed' partial has its own path.
-  return rewriteAssetHost(recitationAudioUrl(rewayat, surahId));
+  // Qariah (TECH_DEBT #70, #197): a 'suffixed' partial has its own path; Lite mode uses server_lite.
+  return rewriteAssetHost(playbackAudioUrl(rewayat, surahId));
 }
 
 // ── Utility ───────────────────────────────────────────────────────────────────

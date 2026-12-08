@@ -1,7 +1,7 @@
 import {Reciter} from '@/data/reciterData';
 import {useDownloadStore} from '@/services/player/store/downloadStore';
 import {resolveFilePath} from '@/services/downloadService';
-import {recitationAudioUrl} from '@/utils/recitationAudioUrl'; // Qariah (TECH_DEBT #70)
+import {playbackAudioUrl} from '@/services/lite/liteAudio'; // Qariah (TECH_DEBT #70, #197)
 
 export function generateAudioUrl(
   reciter: Reciter,
@@ -17,8 +17,8 @@ export function generateAudioUrl(
     throw new Error('No rewayat found for reciter');
   }
 
-  // Qariah (TECH_DEBT #70): a partial can be at its suffixed path.
-  return recitationAudioUrl(rewayat, surahId);
+  // Qariah (TECH_DEBT #70, #197): a partial can be at its suffixed path; Lite mode uses server_lite.
+  return playbackAudioUrl(rewayat, surahId);
 }
 
 /**

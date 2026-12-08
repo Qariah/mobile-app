@@ -33,12 +33,31 @@
 // is not certain (a shallow clone, an ambiguous build, an unknown commit) the
 // issue is HELD open and the output says why.
 //
+// AN AMBIGUOUS BUILD (2026-11-28). An offset bump makes two commits derive
+// the same build number, and often only one of them is in production. Before
+// the issue is held, the evidence of the issue narrows the list
+// (narrowCandidates in scripts/lib/build-lines.mjs): an upload record of the
+// build, the time of the `fixed-in:` label (a build cannot come from a commit
+// made after it), and the merged PRs that reference the issue. The narrowed
+// commit must still be an ancestor of production. When the evidence does not
+// decide, the issue is held as before.
+//
+// THE PLATFORM (2026-11-28). With --platform=android|ios (or a rollout file
+// with one platform), an issue labelled only `ios` does not close on an
+// Android production build, and the reverse. It is held, and says why.
+//
+// SUPPORT MAIL (2026-12-07, owner D2 A). When it closes an issue with the label
+// `support-mail`, it also posts the close-loop suggested-reply comment
+// (closeLoopComment in scripts/lib/support-reply.mjs: the version and the store).
+// The support-mail collector on the Mac emails that comment to the person who
+// forwarded the mail. A person sends the reply to the user.
+//
 // It does NOT add a "do not reopen" ledger line: `triage-lifecycle.mjs`
 // reopen-on-recurrence must still fire if the same signature returns on a
 // newer build — that is a real regression, not noise.
 //
 // Usage:
-//   node scripts/prod-close.mjs --build=1717 [--sha=<commit>] [--version=3.2.0] [--dry-run] [--json]
+//   node scripts/prod-close.mjs --build=1717 [--sha=<commit>] [--version=3.2.0] [--platform=android|ios] [--dry-run] [--json]
 //   node scripts/prod-close.mjs --from-rollout            # read docs/operations/active-rollout.json
 //
 // --from-rollout accepts the file only when `active` is false AND `completedAt`
@@ -52,19 +71,27 @@
 // Exit 0 on a completed pass (including "nothing to close"), 2 on usage error.
 
 import {appendFileSync, existsSync, mkdirSync, readFileSync} from 'node:fs';
+import {dirname, join, resolve} from 'node:path';
+import {execFileSync} from 'node:child_process';
 import {
   gitBuildLines,
+  issuePlatform,
   lineVerdict,
+  narrowCandidates,
   resolveProduction,
 } from './lib/build-lines.mjs';
 import {behindFlagsOf, isFlagFullyOn} from './lib/fixed-in.mjs';
 import {
   closeIssue,
+  commentOnIssue,
+  GH_REPO,
+  ghApi,
   isCloudSession,
   isShadowRun,
   listIssues,
 } from './lib/triage-common.mjs';
 import {createSentryClient, sentryConfig} from './lib/sentry-client.mjs';
+import {closeLoopComment} from './lib/support-reply.mjs';
 import {parseTriageState} from './lib/triage-taxonomy.mjs';
 
 const args = Object.fromEntries(
@@ -79,6 +106,16 @@ const DRY = !!args['dry-run'] || isShadowRun();
 // The write token: the read token cannot PUT.
 const S = sentryConfig({tokenVars: ['SENTRY_WRITE_TOKEN']});
 
+const PLATFORMS = ['android', 'ios'];
+function platformArg() {
+  if (args.platform === undefined) return null;
+  if (!PLATFORMS.includes(args.platform)) {
+    console.error('--platform must be android or ios');
+    process.exit(2);
+  }
+  return args.platform;
+}
+
 function resolveTarget() {
   if (args['from-rollout']) {
     const p = 'docs/operations/active-rollout.json';
@@ -86,13 +123,19 @@ function resolveTarget() {
     const r = JSON.parse(readFileSync(p, 'utf8'));
     if (r.active || !r.completedAt)
       throw new Error(
-        `rollout is ${r.active ? 'still active' : 'not marked complete'} — a ramping build is not a production close`,
+        `rollout is ${
+          r.active ? 'still active' : 'not marked complete'
+        } — a ramping build is not a production close`,
       );
+    const keys = Object.keys(r.platforms || {}).filter(k =>
+      PLATFORMS.includes(k),
+    );
     return {
       build: Number(r.build),
       version: r.release,
       completedAt: r.completedAt,
       sha: r.sha || null,
+      platform: platformArg() || (keys.length === 1 ? keys[0] : null),
     };
   }
   const build = Number(args.build);
@@ -107,7 +150,127 @@ function resolveTarget() {
     version: args.version || null,
     completedAt: new Date().toISOString().slice(0, 10),
     sha: typeof args.sha === 'string' ? args.sha : null,
+    platform: platformArg(),
   };
+}
+
+// Upload records: build → the commit it was made from. They live in build/ of
+// the checkout that uploaded, so read the main checkout too (a worktree has
+// its own build/).
+function uploadRecords() {
+  const dirs = new Set([resolve('build')]);
+  try {
+    const common = execFileSync('git', ['rev-parse', '--git-common-dir'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    dirs.add(join(dirname(resolve(common)), 'build'));
+  } catch {
+    // not a git checkout: the local build/ only
+  }
+  const out = new Map();
+  for (const d of dirs)
+    for (const f of ['testflight-uploads.ndjson', 'last-play-upload.ndjson']) {
+      const p = join(d, f);
+      if (!existsSync(p)) continue;
+      for (const line of readFileSync(p, 'utf8').split('\n')) {
+        try {
+          const r = JSON.parse(line);
+          const b = Number(r.build ?? r.versionCode);
+          if (Number.isFinite(b) && /^[0-9a-f]{40}$/.test(r.sha || ''))
+            out.set(b, r.sha);
+        } catch {
+          // a blank or partial line
+        }
+      }
+    }
+  return out;
+}
+
+// The issue's own evidence: when it got `fixed-in:<build>`, and the merged PRs
+// that reference it, and the PRs that its stamp comment names. REST reads only.
+// Returns {stampedAt, fixPrs:Set<number>, stampPrs:number[]}.
+function issueEvidence(number, build) {
+  try {
+    const events = ghApi(`repos/${GH_REPO}/issues/${number}/timeline`, {
+      paginate: true,
+    });
+    const stamps = events
+      .filter(
+        e => e.event === 'labeled' && e.label?.name === `fixed-in:${build}`,
+      )
+      .map(e => Date.parse(e.created_at))
+      .filter(Number.isFinite);
+    const fixPrs = new Set(
+      events
+        .filter(
+          e =>
+            e.event === 'cross-referenced' &&
+            e.source?.issue?.pull_request?.merged_at,
+        )
+        .map(e => e.source.issue.number),
+    );
+    const marker = `<!-- fixed-in-stamp:${build} -->`;
+    const stampPrs = [
+      ...new Set(
+        events
+          .filter(
+            e => e.event === 'commented' && (e.body || '').includes(marker),
+          )
+          .flatMap(e => [...e.body.matchAll(/\bPR #(\d+)/g)])
+          .map(m => Number(m[1])),
+      ),
+    ];
+    return {
+      stampedAt: stamps.length ? Math.min(...stamps) : null,
+      fixPrs,
+      stampPrs,
+    };
+  } catch (e) {
+    return {
+      stampedAt: null,
+      fixPrs: null,
+      stampPrs: [],
+      error: e.message.slice(0, 120),
+    };
+  }
+}
+
+// The merge commits of the PRs that a stamp names, resolved in this clone.
+// null when one is not merged or not in this clone: then the rule does not apply.
+function mergeCommitsOf(prs, lines) {
+  if (!prs.length) return null;
+  const out = [];
+  for (const n of prs) {
+    let pr;
+    try {
+      pr = ghApi(`repos/${GH_REPO}/pulls/${n}`);
+    } catch {
+      return null;
+    }
+    const sha = pr?.merged_at && pr.merge_commit_sha;
+    const full = sha && lines.resolve(sha);
+    if (!full) return null;
+    out.push(full);
+  }
+  return out;
+}
+
+// commit → the PR numbers that contain it (one read per commit).
+const prsOfCommit = new Map();
+function prsOf(sha) {
+  if (!prsOfCommit.has(sha)) {
+    let nums = [];
+    try {
+      nums = (ghApi(`repos/${GH_REPO}/commits/${sha}/pulls`) || []).map(
+        p => p.number,
+      );
+    } catch {
+      nums = [];
+    }
+    prsOfCommit.set(sha, nums);
+  }
+  return prsOfCommit.get(sha);
 }
 
 const PH = {
@@ -130,7 +293,9 @@ async function flagState(key, build) {
   } else {
     try {
       const res = await fetch(
-        `${PH.host}/api/projects/${PH.project}/feature_flags/?search=${encodeURIComponent(key)}`,
+        `${PH.host}/api/projects/${
+          PH.project
+        }/feature_flags/?search=${encodeURIComponent(key)}`,
         {headers: {Authorization: `Bearer ${PH.token}`}},
       );
       if (!res.ok) throw new Error(`PostHog ${res.status}`);
@@ -168,7 +333,9 @@ async function resolveSentry(shortId) {
 (async () => {
   const t = resolveTarget();
   console.log(
-    `▶ prod-close  build=${t.build}${t.version ? ` version=${t.version}` : ''}  since=${t.completedAt}${DRY ? '  (DRY RUN)' : ''}`,
+    `▶ prod-close  build=${t.build}${t.version ? ` version=${t.version}` : ''}${
+      t.platform ? ` platform=${t.platform}` : ''
+    }  since=${t.completedAt}${DRY ? '  (DRY RUN)' : ''}`,
   );
 
   // Two sources of "fixed in": the `fixed-in:<build>` label (post-sprint Step 14b)
@@ -203,7 +370,11 @@ async function resolveSentry(shortId) {
         ].includes(l.name),
       );
       const flags = behindFlagsOf((i.labels || []).map(l => l.name));
+      const platform = issuePlatform((i.labels || []).map(l => l.name));
+      const supportMail = (i.labels || []).some(l => l.name === 'support-mail');
       return {
+        supportMail,
+        platform,
         number: i.number,
         title: i.title,
         fixedIn,
@@ -214,7 +385,17 @@ async function resolveSentry(shortId) {
     })
     .filter(r => r.fixedIn !== null);
 
-  const byNumber = rows.filter(r => r.fixedIn <= t.build);
+  // An issue about one platform waits for a production build of THAT platform.
+  const platformHold = rows.filter(
+    r =>
+      r.fixedIn <= t.build &&
+      t.platform &&
+      r.platform &&
+      r.platform !== t.platform,
+  );
+  const byNumber = rows.filter(
+    r => r.fixedIn <= t.build && !platformHold.includes(r),
+  );
   const waiting = rows.filter(r => r.fixedIn > t.build);
 
   // The release line: a lower number is not enough. The fix's build commit
@@ -223,11 +404,14 @@ async function resolveSentry(shortId) {
   const offLine = [];
   const lineHold = [];
   let prod = {build: t.build, commit: null, why: 'not needed'};
+  let uploads = null;
   if (byNumber.length) {
     const lines = gitBuildLines();
     prod = resolveProduction(t, lines);
     console.log(
-      `  production commit: ${prod.commit ? prod.commit.slice(0, 8) : 'UNKNOWN'} (${prod.why})`,
+      `  production commit: ${
+        prod.commit ? prod.commit.slice(0, 8) : 'UNKNOWN'
+      } (${prod.why})`,
     );
     const verdicts = new Map();
     for (const r of byNumber) {
@@ -247,7 +431,37 @@ async function resolveSentry(shortId) {
           }),
         );
       }
-      const v = verdicts.get(r.fixedIn);
+      let v = verdicts.get(r.fixedIn);
+      // An ambiguous or unmapped build: let this issue's evidence decide.
+      const candidates =
+        prod.commit && r.fixedIn !== t.build
+          ? lines.candidates(r.fixedIn)
+          : null;
+      if (v.state === 'unknown' && candidates) {
+        uploads ??= uploadRecords();
+        const ev = issueEvidence(r.number, r.fixedIn);
+        const n = narrowCandidates({
+          candidates,
+          uploadSha: uploads.get(r.fixedIn) || null,
+          fixMerges: mergeCommitsOf(ev.stampPrs, lines),
+          stampedAt: ev.stampedAt,
+          commitTimeOf: sha => lines.commitTime(sha),
+          inFixPr: ev.fixPrs
+            ? sha => prsOf(sha).some(p => ev.fixPrs.has(p))
+            : null,
+        });
+        if (n.evidence.length) {
+          const nv = lineVerdict({
+            fixBuild: r.fixedIn,
+            prod,
+            candidates: n.candidates,
+            indexError: lines.indexError,
+            isAncestor: (a, b) => lines.isAncestor(a, b),
+          });
+          v = {...nv, why: `${nv.why} [evidence: ${n.evidence.join('; ')}]`};
+          r.evidence = n.evidence;
+        }
+      }
       if (v.state === 'in') inBuild.push(r);
       else if (v.state === 'out') offLine.push({...r, why: v.why});
       else lineHold.push({...r, why: v.why});
@@ -289,14 +503,49 @@ async function resolveSentry(shortId) {
       }
     }
     if (!DRY) closeIssue(r.number, {reason: 'completed', comment});
-    results.push({...r, closed: !DRY, sentry: sentryRes});
+    // A support mail: the close-loop reply for the user (D2 A). A failed
+    // comment does not stop the pass; the output says so.
+    let reply = null;
+    if (r.supportMail) {
+      const body = closeLoopComment({
+        kind: 'build',
+        version: t.version,
+        platform: r.platform || t.platform,
+        date: t.completedAt,
+      });
+      try {
+        if (!DRY) commentOnIssue(r.number, body);
+        reply = DRY ? 'would post' : 'posted';
+      } catch (e) {
+        reply = `failed: ${e.message.slice(0, 120)}`;
+      }
+    }
+    results.push({...r, closed: !DRY, sentry: sentryRes, reply});
     console.log(
-      `  ${DRY ? '·' : '✓'} #${r.number} (fixed-in ${r.fixedIn}${r.humanLane ? ', human-reported' : ''})` +
-        `${r.flagsOn && r.flagsOn.length ? `  flag ${r.flagsOn.join(', ')} on for ${t.build}` : ''}` +
-        `${r.shortId ? `  sentry ${r.shortId}: ${sentryRes?.status}${sentryRes?.why ? ` (${sentryRes.why})` : ''}` : ''}`,
+      `  ${DRY ? '·' : '✓'} #${r.number} (fixed-in ${r.fixedIn}${
+        r.humanLane ? ', human-reported' : ''
+      }${reply ? `; close-loop reply ${reply}` : ''}${
+        r.evidence ? `; ${r.evidence.join('; ')}` : ''
+      })` +
+        `${
+          r.flagsOn && r.flagsOn.length
+            ? `  flag ${r.flagsOn.join(', ')} on for ${t.build}`
+            : ''
+        }` +
+        `${
+          r.shortId
+            ? `  sentry ${r.shortId}: ${sentryRes?.status}${
+                sentryRes?.why ? ` (${sentryRes.why})` : ''
+              }`
+            : ''
+        }`,
     );
   }
   for (const r of flagWait) console.log(`  ⏸ #${r.number} ${r.hold}`);
+  for (const r of platformHold)
+    console.log(
+      `  ⏸ #${r.number} fixed-in ${r.fixedIn} held: the issue is about ${r.platform} only, and this is a ${t.platform} production close`,
+    );
   for (const r of lineHold)
     console.log(`  ⏸ #${r.number} fixed-in ${r.fixedIn} held: ${r.why}`);
   for (const r of offLine)
@@ -333,6 +582,7 @@ async function resolveSentry(shortId) {
           closed: results,
           flagWait,
           lineHold,
+          platformHold,
           offLine,
           waiting,
         },
@@ -341,7 +591,15 @@ async function resolveSentry(shortId) {
       ),
     );
   console.log(
-    `\n▶ done — ${DRY ? 'would close' : 'closed'} ${due.length}, waiting for a flag ${flagWait.length}, waiting for a build ${waiting.length}, on another line ${offLine.length}, held (line not certain) ${lineHold.length}${S.token ? '' : ' · Sentry resolve skipped (no SENTRY_WRITE_TOKEN)'}`,
+    `\n▶ done — ${DRY ? 'would close' : 'closed'} ${
+      due.length
+    }, waiting for a flag ${flagWait.length}, waiting for a build ${
+      waiting.length
+    }, on another line ${offLine.length}, held (line not certain) ${
+      lineHold.length
+    }, held (other platform) ${platformHold.length}${
+      S.token ? '' : ' · Sentry resolve skipped (no SENTRY_WRITE_TOKEN)'
+    }`,
   );
 })().catch(e => {
   console.error(`❌ ${e.message}`);

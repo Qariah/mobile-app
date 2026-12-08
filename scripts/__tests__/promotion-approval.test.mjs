@@ -2,6 +2,8 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {
+  AUTO_FLOOR,
+  autoRule,
   candidates,
   evaluate,
   isApprovalText,
@@ -98,6 +100,11 @@ test('a near miss is reported as ignored', () => {
     c('2026-11-09T02:00:00Z', 'owner-reply: go public-beta 3790 please'),
   ]);
   assert.equal(ev[0].kind, 'ignored');
+});
+
+test('a feature brief reply is not a promotion event', () => {
+  const ev = events([c('2026-11-09T02:00:00Z', 'owner-reply: go feature 950')]);
+  assert.equal(ev.length, 0);
 });
 
 test('an edited comment does not count', () => {
@@ -288,4 +295,127 @@ test('isApprovalText finds the forms that post must refuse', () => {
   for (const t of ['share fixed', 'go ahead', 'cancel 3790', 'phase 2 yes']) {
     assert.equal(isApprovalText(t), false, t);
   }
+});
+
+// --- auto public beta (owner, 2026-12-08, D5 A) ---------------------------------------
+const AUTO = autoRule({enabled: true, holdHours: 4});
+const autoState = (list, now) =>
+  evaluate(events(list), {action: 'public-beta', build: 3790, now, auto: AUTO});
+const READY_AT = Date.parse('2026-11-09T01:00:00Z');
+const H = 36e5;
+
+test('auto: the rule has a floor of 4 hours and is off unless enabled', () => {
+  assert.equal(autoRule(null), null);
+  assert.equal(autoRule({enabled: false, holdHours: 4}), null);
+  assert.deepEqual(autoRule({enabled: true, holdHours: 1}), {holdHours: 4});
+  assert.deepEqual(autoRule({enabled: true}), {
+    holdHours: AUTO_FLOOR.holdHours,
+  });
+  assert.deepEqual(autoRule({enabled: true, holdHours: 6}), {holdHours: 6});
+});
+
+test('auto: a READY waits 4 hours, then it is approved with no reply', () => {
+  const w = autoState([READY], READY_AT + 3 * H);
+  assert.equal(w.state, 'waiting');
+  assert.equal(w.mode, 'auto');
+  const a = autoState([READY], READY_AT + 4 * H + 1);
+  assert.equal(a.state, 'approved');
+  assert.equal(a.mode, 'auto');
+  assert.equal(a.approval.id, a.ready.id);
+  const next = nextApproved(events([READY]), {
+    action: 'public-beta',
+    now: READY_AT + 5 * H,
+    auto: AUTO,
+  });
+  assert.equal(next.build, '3790');
+  assert.equal(next.mode, 'auto');
+  // With the rule off, nothing changes.
+  assert.equal(
+    evaluate(events([READY]), {
+      action: 'public-beta',
+      build: 3790,
+      now: READY_AT + 5 * H,
+    }).state,
+    'no-approval',
+  );
+});
+
+test('auto: an owner hold in the window, or later, stops it', () => {
+  for (const text of [
+    'hold public-beta',
+    'hold public-beta 3790',
+    'owner-reply: hold public-beta 3790',
+    'cancel 3790',
+  ]) {
+    const hold = c('2026-11-09T02:00:00Z', text);
+    const r = autoState([READY, hold], READY_AT + 5 * H);
+    assert.equal(r.state, 'cancelled', text);
+  }
+  // A hold for another build, or for production, does not stop it.
+  for (const text of ['hold public-beta 3791', 'hold prod']) {
+    const other = c('2026-11-09T02:00:00Z', text);
+    assert.equal(
+      autoState([READY, other], READY_AT + 5 * H).state,
+      'approved',
+      text,
+    );
+  }
+  // A hold that came before the READY line does not count.
+  const early = c('2026-11-08T02:00:00Z', 'hold public-beta');
+  assert.equal(autoState([early, READY], READY_AT + 5 * H).state, 'approved');
+});
+
+test('auto: an owner go still approves at once; NOT READY voids; production has no auto', () => {
+  const r = autoState([READY, GO], READY_AT + 1.5 * H);
+  assert.equal(r.state, 'approved');
+  assert.equal(r.mode, undefined);
+  const no = c(
+    '2026-11-09T02:00:00Z',
+    'release-audit: NOT READY public-beta 3790',
+  );
+  assert.equal(autoState([READY, no], READY_AT + 5 * H).state, 'voided');
+  const prodReady = c(
+    '2026-11-09T01:00:00Z',
+    `release-audit: READY prod 3790 commit=${SHA}`,
+  );
+  assert.equal(
+    evaluate(events([prodReady]), {
+      action: 'prod',
+      build: 3790,
+      now: READY_AT + 5 * H,
+      auto: AUTO,
+    }).state,
+    'no-approval',
+  );
+  // Older than 7 days: expired.
+  assert.equal(autoState([READY], READY_AT + 8 * 24 * H).state, 'expired');
+});
+
+test('auto: verifyFile needs the auto mode on both sides', () => {
+  const started = c(
+    '2026-11-09T06:00:00Z',
+    `promotion: STARTED public-beta 3790 commit=${SHA}`,
+  );
+  const ev = events([READY, started]);
+  const file = {
+    mode: 'auto',
+    action: 'public-beta',
+    build: '3790',
+    sha: SHA,
+    approvalId: READY.id,
+    startedId: started.id,
+  };
+  const now = READY_AT + 6 * H;
+  assert.equal(verifyFile(file, ev, {now, auto: AUTO}).ok, true);
+  assert.equal(verifyFile(file, ev, {now}).ok, false);
+  assert.equal(
+    verifyFile({...file, mode: undefined}, ev, {now, auto: AUTO}).ok,
+    false,
+  );
+  // A hold after the start stops the guard too.
+  const hold = c('2026-11-09T06:30:00Z', 'hold public-beta 3790');
+  assert.equal(
+    verifyFile(file, events([READY, started, hold]), {now, auto: AUTO}).ok,
+    false,
+  );
 });

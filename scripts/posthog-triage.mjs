@@ -73,12 +73,9 @@
 // / boot_not_completed) is KEPT intact — it is correct and denominator-immune.
 
 import {writeFileSync} from 'node:fs';
+import {labExclusionSQL} from './lib/lab-exclusion.mjs';
 import {createPosthogClient, posthogConfig} from './lib/posthog-client.mjs';
-import {
-  createIssue,
-  ensureLabels,
-  existingMarkers,
-} from './lib/triage-common.mjs';
+import {fileSignal, existingMarkers} from './lib/triage-common.mjs';
 
 // ---------------------------------------------------------------------------
 // Config
@@ -309,6 +306,9 @@ async function main() {
   // counts mechanically deflate a fresh-install wave. Cohort-maturity (optional)
   // restricts to persons whose FIRST-EVER event is >= N days old, so a build's
   // brand-new installers (who haven't had time to convert) don't drag the rate.
+  // The query counts real people only (`labExclusionSQL()`). Lab runs open the
+  // app and often do not play, so they read as a drop: on 2026-11-11, 35 of the
+  // 49 openers of 3.2.5 were lab devices and this script filed #854.
   // -------------------------------------------------------------------------
   const evList = KEY_EVENTS.map(e => `'${e}'`).join(',');
   const maturityClause =
@@ -325,6 +325,7 @@ async function main() {
      WHERE timestamp > now() - INTERVAL ${WINDOW_PARSED.n} ${WINDOW_PARSED.unit}
        AND event IN (${evList})
        AND properties.$app_version IS NOT NULL
+       AND ${labExclusionSQL()}
        ${maturityClause}
      GROUP BY ver, event`,
   );
@@ -593,14 +594,10 @@ async function main() {
       filed++;
       continue;
     }
-    ensureLabels(labels, false);
-    const {url} = createIssue({
-      title: s.title.slice(0, 140),
-      body,
-      labels,
-    });
-    console.log(`  ✅ filed ${s.key} → ${url}`);
-    filed++;
+    // A signal of a known incident goes to the incident's main issue.
+    const r = fileSignal({title: s.title.slice(0, 140), body, labels});
+    if (r.url) console.log(`  ✅ filed ${s.key} → ${r.url}`);
+    if (r.action === 'filed' || r.action === 'folded') filed++;
   }
 
   console.log(

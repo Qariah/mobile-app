@@ -1,0 +1,73 @@
+# @ai
+# Reusable: sign in to Qariah with the QF prelive test account (AUTH-01, AUTH-04). Start on
+# the Settings tab, signed out. Run it only through scripts/qf-prelive-signin.sh, which gives
+# MAESTRO_QF_EMAIL and MAESTRO_QF_PASSWORD and redacts the output.
+#
+# HOST-GUARD: the QF prelive OAuth host (prelive-oauth2.quran.foundation) sends the browser to
+# the Quran ID form on prelive.auth.quran.com. The flow types only when that host shows in the
+# browser bar (iOS: the web sheet; Android: the Custom Tab). On another host it fails before
+# it types (the script then exits 3). It never types into auth.quran.com (production).
+# A browser with a QF prelive session completes the sign-in with no form.
+# It never taps "Restore favorites": that writes to the account.
+appId: com.qariah.app
+---
+- scrollUntilVisible:
+    element: ".*Sign in to Qariah.*"
+    direction: DOWN
+    centerElement: true
+- tapOn: ".*Sign in to Qariah.*"
+- tapOn: ".*Sign in with Quran Foundation.*"
+- extendedWaitUntil:
+    visible: "Email address|Sign in with Quran ID|.*Signed in.*|Found your Qariah history"
+    timeout: 30000
+# Android: the Chrome Custom Tab shows the form fields with no text or hint, so no selector
+# reaches them (2026-12-04, Galaxy A10s). A phone whose Chrome has a QF prelive session
+# completes the sign-in with no form (the Pixel 3). With no session the flow stops here, and
+# the script reports NOT RUN with the reason (exit 4), not a FAIL of the app.
+- runFlow:
+    when:
+      platform: Android
+      visible: "Sign in with Quran ID"
+    commands:
+      - assertVisible:
+          text: "qariah-no-qf-session-in-chrome"
+          label: "ANDROID-NO-SESSION Chrome has no QF prelive session; the form cannot be typed"
+- runFlow:
+    when:
+      visible: "Email address"
+    commands:
+      - assertVisible:
+          text: ".*prelive\\.auth\\.quran\\.com.*"
+          label: "HOST-GUARD the sign-in page is on prelive.auth.quran.com"
+      # Clear each field first: the web sheet can keep the text of an earlier try.
+      - tapOn: "Email address"
+      - eraseText: 80
+      - inputText:
+          text: ${MAESTRO_QF_EMAIL}
+          label: "Type the QF prelive test email"
+      # Close the keyboard before the next tap: on a phone it covers the password field and
+      # the "Sign in" button, and a covered tap leaves the focus in the email field.
+      # iOS web forms close it with "Done"; Android with hideKeyboard.
+      - runFlow:
+          file: qf-close-keyboard.yaml
+      - tapOn: "Password"
+      - eraseText: 80
+      - inputText:
+          text: ${MAESTRO_QF_PASSWORD}
+          label: "Type the QF prelive test password"
+      - runFlow:
+          file: qf-close-keyboard.yaml
+      - tapOn:
+          text: "Sign in"
+          below: "Forgot password\\?"
+- extendedWaitUntil:
+    visible: ".*Signed in.*|Found your Qariah history"
+    timeout: 45000
+- runFlow:
+    when:
+      visible: "Found your Qariah history"
+    commands:
+      - tapOn: ".*Skip for now.*"
+- extendedWaitUntil:
+    visible: ".*Signed in.*"
+    timeout: 15000

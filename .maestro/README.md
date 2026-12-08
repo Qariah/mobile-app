@@ -55,7 +55,15 @@ scripts/iphone-device-test.sh QP-04 QP-09          # case ids map to their flows
   the runner does not know fails the flow ("unsupported"); it never skips.
 - **clearState** uninstalls and installs the app again (a physical phone has no "clear data"). The
   keychain survives an uninstall on iOS, so a QF sign-in survives too: sign out once on the phone
-  for a true first run.
+  for a true first run. The MMKV stores survive too: they are in the App Group container
+  `group.com.qariah.app`, and Qariah Beta on the phone has the same group (TECH_DEBT #289).
+  So the Mushaf reader that an earlier flow left open comes back at the first relaunch with
+  `clearState: false`. Call `subflows/leave-restored-reader.yaml` right after such a relaunch
+  (#1212: `settings/notifications.yaml` opened "Mushaf Settings" and failed).
+- **A tab keeps its stack.** The tab bar shows on a pushed screen too, so "the Listen tab is
+  visible" does not mean "the Listen root". A tap on the selected tab pops its stack to the
+  root on iOS, also from a screen in search mode that has no Back button. `popToRoot` in
+  `scripts/iphone/cases.mjs` does that, then taps Back if necessary (#1212: QP-08 after QP-05).
 - **By hand** (the peer of `adb shell input`): `scripts/iphone.sh tap "Qariahs"`,
   `tap --id recitation-card --index 0`, `type`, `swipe down`, `tree`, `screenshot <png>`,
   `a11y <png>` (a box on each element that VoiceOver can reach), `alert accept`, `lock`,
@@ -70,6 +78,8 @@ scripts/with-device-lock.sh --label="what-this-is" -- <adb|maestro command>
 ```
 
 `scripts/with-device-lock.sh` is a dependency-free cross-process mutex (atomic `mkdir` — macOS has no `flock`): exactly one holder at a time, auto-released on exit, a dead holder is reclaimed, and a blocked caller prints who holds it. It takes `--serial`, else an exported `ANDROID_SERIAL`, else the single attached device, and exports `ANDROID_SERIAL`; with several devices and no serial it stops and lists them. It's **re-entrant** (`QARIAH_DEVICE_LOCK_HELD`), so you can hold it for a whole session and still call scripts that self-lock — `scripts/android-device-smoke.sh` self-locks, so the triage loop is already covered. For a multi-command session, hold it once: `scripts/with-device-lock.sh --label="boot-gate" -- bash` then work in that subshell.
+
+**The Device Broker sits above this lock (Graph v2, W4).** A skill or an agent asks the broker for a device: `node scripts/device-lease.mjs run --holder="work order #n" --device=pixel3 --minutes=30 --role=worker -- <command>`. The broker gives the device to one holder at a time, in the order train > auditor > worker, and it wraps an Android command in this lock. `node scripts/device-lease.mjs presence` checks that each device is attached. Details: `docs/operations/graph-v2/W4-device-broker.md`.
 
 ## Run on BrowserStack (Stage 1/2 — matrix)
 

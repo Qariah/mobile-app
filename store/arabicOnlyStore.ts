@@ -8,7 +8,7 @@
 // adds no field or migration to an upstream persisted store.
 import {create} from 'zustand';
 import {persist} from 'zustand/middleware';
-import {guardedJSONStorage} from '@/services/storage/hydrationGuardedStorage';
+import {persistStorage} from '@/utils/storage';
 
 /** The reading aids that the "Arabic text only" switch hides. */
 export interface ReadingAids {
@@ -33,7 +33,7 @@ export const useArabicOnlyStore = create<ArabicOnlyState>()(
     }),
     {
       name: ARABIC_ONLY_STORE_NAME,
-      storage: guardedJSONStorage(ARABIC_ONLY_STORE_NAME),
+      storage: persistStorage(),
       version: 1,
     },
   ),

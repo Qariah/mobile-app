@@ -1,5 +1,6 @@
 import {PostHog} from 'posthog-react-native';
 import * as Device from 'expo-device';
+import {AppState, AppStateStatus} from 'react-native'; // @ai
 import {getOrCreateDeviceId} from './deviceId';
 import {
   ANALYTICS_EVENTS,
@@ -22,6 +23,10 @@ import {
   RewayahChangedProps,
   DownloadStartedProps,
   DownloadCompletedProps,
+  PlayRequestedProps, // @ai
+  PlaybackFailedProps, // @ai
+  DownloadFailedProps, // @ai
+  DownloadStalledProps, // @ai
   AmbientToggledProps,
   FavoriteToggledProps,
   PlaylistModifiedProps,
@@ -29,10 +34,19 @@ import {
   SearchPerformedProps,
   TranslationViewedProps,
   AppBackgroundedProps,
+  RecitationTrackingStartedProps,
+  RecitationTrackingLockedProps,
+  RecitationTrackingStoppedProps,
+  RecitationModelDownloadedProps,
+  RecitationTrackingErrorProps,
+  RecitationIdentifyStartedProps,
+  RecitationIdentifyEndedProps,
 } from './events';
 import {localAggregationStore} from './LocalAggregationStore';
 import {MeaningfulListenTracker} from './MeaningfulListenTracker';
+import {ListenSession} from './ListenSession'; // @ai
 import {useAnalyticsConsentStore} from '@/store/analyticsConsentStore';
+import {isMinor} from '@/services/ageSignals/minor'; // @ai RFC-027
 
 function isAnalyticsEnabled(): boolean {
   return process.env.EXPO_PUBLIC_ANALYTICS_ENABLED !== 'false';
@@ -52,7 +66,8 @@ const DROP_NON_PROD_INGESTION = __DEV__ || !Device.isDevice;
  */
 function isConsentGranted(): boolean {
   if (!useAnalyticsConsentStore.persist.hasHydrated()) return false;
-  return useAnalyticsConsentStore.getState().analyticsEnabled;
+  // @ai RFC-027 (#1068): no anonymous analytics for a minor.
+  return useAnalyticsConsentStore.getState().analyticsEnabled && !isMinor();
 }
 
 class AnalyticsServiceImpl {
@@ -60,8 +75,17 @@ class AnalyticsServiceImpl {
   private deviceId: string = '';
   private enabled: boolean = true;
   private meaningfulListenTracker: MeaningfulListenTracker;
+  /** The listening session of the current track. @ai */
+  readonly listenSession: ListenSession;
   private sessionStartTime: number = Date.now();
   private sessionListenMs: number = 0;
+  // @ai-start
+  /**
+   * True after a real background, until the next app_opened. A launch that
+   * starts in the background counts, so its first `active` sends app_opened.
+   */
+  private backgrounded = AppState.currentState === 'background';
+  // @ai-end
   private readyListeners = new Set<() => void>();
   // @ai Qariah-only. The last setSignedIn() value (`null` before auth resolves), applied again later.
   private signedIn: boolean | null = null;
@@ -72,6 +96,24 @@ class AnalyticsServiceImpl {
         this.trackMeaningfulListen(props);
       },
     );
+    // @ai-start
+    this.listenSession = new ListenSession({
+      started: props => this.trackPlaybackStarted(props),
+      paused: props => this.trackPlaybackPaused(props),
+      resumed: props => this.trackPlaybackResumed(props),
+      completed: props => this.trackPlaybackCompleted(props),
+      skipped: props => this.trackPlaybackSkipped(props),
+      listened: (ms, track) => {
+        localAggregationStore.addListeningTime(
+          localAggregationStore.getToday(),
+          ms,
+          String(track.surahId),
+          track.reciterId,
+        );
+        this.sessionListenMs += ms;
+      },
+    });
+    // @ai-end
     // Keep the live PostHog instance in lock-step with the consent flag so a
     // caller can never desync the SDK from the store: any change to
     // `analyticsEnabled` (e.g. the Settings → Privacy toggle) pushes straight
@@ -150,8 +192,10 @@ class AnalyticsServiceImpl {
    * `optIn()`/`optOut()` are persisted by the SDK and respected across launches.
    * Call this whenever the Settings → Privacy toggle changes.
    */
-  applyConsent(enabled: boolean): void {
+  applyConsent(consent: boolean): void {
     if (!this.posthog) return;
+    // @ai RFC-027 (#1068): a minor gets analytics off; the saved choice stays.
+    const enabled = consent && !isMinor();
     // Don't swallow rejections silently — failing to apply an opt-out is
     // privacy-sensitive and should at least surface in logs.
     const applied = enabled ? this.posthog.optIn() : this.posthog.optOut();
@@ -212,13 +256,6 @@ class AnalyticsServiceImpl {
 
   trackPlaybackPaused(props: PlaybackPausedProps): void {
     this.capture(ANALYTICS_EVENTS.PLAYBACK_PAUSED, {...props});
-    localAggregationStore.addListeningTime(
-      localAggregationStore.getToday(),
-      props.listened_ms,
-      String(props.surah_id),
-      props.reciter_id,
-    );
-    this.sessionListenMs += props.listened_ms;
   }
 
   trackPlaybackResumed(props: PlaybackResumedProps): void {
@@ -227,24 +264,10 @@ class AnalyticsServiceImpl {
 
   trackPlaybackCompleted(props: PlaybackCompletedProps): void {
     this.capture(ANALYTICS_EVENTS.PLAYBACK_COMPLETED, {...props});
-    localAggregationStore.addListeningTime(
-      localAggregationStore.getToday(),
-      props.listened_ms,
-      String(props.surah_id),
-      props.reciter_id,
-    );
-    this.sessionListenMs += props.listened_ms;
   }
 
   trackPlaybackSkipped(props: PlaybackSkippedProps): void {
     this.capture(ANALYTICS_EVENTS.PLAYBACK_SKIPPED, {...props});
-    localAggregationStore.addListeningTime(
-      localAggregationStore.getToday(),
-      props.listened_ms,
-      String(props.surah_id),
-      props.reciter_id,
-    );
-    this.sessionListenMs += props.listened_ms;
   }
 
   trackPlaybackSeeked(props: PlaybackSeekedProps): void {
@@ -335,6 +358,24 @@ class AnalyticsServiceImpl {
     this.capture(ANALYTICS_EVENTS.DOWNLOAD_COMPLETED, {...props});
   }
 
+  // @ai-start Why a play or a download did not work (failureTelemetry.ts calls these).
+  trackPlayRequested(props: PlayRequestedProps): void {
+    this.capture(ANALYTICS_EVENTS.PLAY_REQUESTED, {...props});
+  }
+
+  trackPlaybackFailed(props: PlaybackFailedProps): void {
+    this.capture(ANALYTICS_EVENTS.PLAYBACK_FAILED, {...props});
+  }
+
+  trackDownloadFailed(props: DownloadFailedProps): void {
+    this.capture(ANALYTICS_EVENTS.DOWNLOAD_FAILED, {...props});
+  }
+
+  trackDownloadStalled(props: DownloadStalledProps): void {
+    this.capture(ANALYTICS_EVENTS.DOWNLOAD_STALLED, {...props});
+  }
+  // @ai-end
+
   trackAmbientToggled(props: AmbientToggledProps): void {
     this.capture(ANALYTICS_EVENTS.AMBIENT_TOGGLED, {...props});
   }
@@ -362,10 +403,40 @@ class AnalyticsServiceImpl {
   // --- Lifecycle ---
 
   trackAppOpened(): void {
+    this.backgrounded = false; // @ai
     this.sessionStartTime = Date.now();
     this.sessionListenMs = 0;
     this.capture(ANALYTICS_EVENTS.APP_OPENED, {});
   }
+
+  // @ai-start
+  /**
+   * The mount's app_opened. While the app is in the background (a CarPlay
+   * launch), it sends nothing, and the first `active` sends app_opened.
+   */
+  trackAppOpenedOnMount(): void {
+    if (AppState.currentState === 'background') return;
+    this.trackAppOpened();
+  }
+
+  /**
+   * The AppState listener for app_backgrounded and app_opened. Only
+   * `background` is a background. iOS reports `inactive` while the app is
+   * still on screen (Control Center, the notification list, the app switcher,
+   * a system alert) and on the way to `background`, so `inactive` sends
+   * nothing. The mount sends the first app_opened, unless it comes while the
+   * app is in the background.
+   */
+  handleAppStateChange(state: AppStateStatus): void {
+    if (state === 'background') {
+      if (this.backgrounded) return;
+      this.backgrounded = true;
+      this.trackAppBackgrounded();
+    } else if (state === 'active' && this.backgrounded) {
+      this.trackAppOpened();
+    }
+  }
+  // @ai-end
 
   trackAppBackgrounded(): void {
     const props: AppBackgroundedProps = {
@@ -382,6 +453,38 @@ class AnalyticsServiceImpl {
     // generic event), so it must honor the same opt-out / hydration gate.
     if (!isConsentGranted()) return;
     this.posthog?.identify(userId);
+  }
+
+  // --- Recitation follow-along ---
+
+  trackRecitationTrackingStarted(props: RecitationTrackingStartedProps): void {
+    this.capture(ANALYTICS_EVENTS.RECITATION_TRACKING_STARTED, {...props});
+  }
+
+  trackRecitationTrackingLocked(props: RecitationTrackingLockedProps): void {
+    this.capture(ANALYTICS_EVENTS.RECITATION_TRACKING_LOCKED, {...props});
+  }
+
+  trackRecitationTrackingStopped(props: RecitationTrackingStoppedProps): void {
+    this.capture(ANALYTICS_EVENTS.RECITATION_TRACKING_STOPPED, {...props});
+  }
+
+  trackRecitationModelDownloaded(props: RecitationModelDownloadedProps): void {
+    this.capture(ANALYTICS_EVENTS.RECITATION_MODEL_DOWNLOADED, {...props});
+  }
+
+  trackRecitationTrackingError(props: RecitationTrackingErrorProps): void {
+    this.capture(ANALYTICS_EVENTS.RECITATION_TRACKING_ERROR, {...props});
+  }
+
+  // --- Which ayah? ---
+
+  trackRecitationIdentifyStarted(props: RecitationIdentifyStartedProps): void {
+    this.capture(ANALYTICS_EVENTS.RECITATION_IDENTIFY_STARTED, {...props});
+  }
+
+  trackRecitationIdentifyEnded(props: RecitationIdentifyEndedProps): void {
+    this.capture(ANALYTICS_EVENTS.RECITATION_IDENTIFY_ENDED, {...props});
   }
 
   // --- Helpers ---

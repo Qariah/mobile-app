@@ -211,3 +211,6 @@ dependencies {
         implementation jscFlavor
     }
 }
+
+// @qariah-lean-start: MainApplication is a WorkManager Configuration.Provider.
+dependencies.add("implementation", "androidx.work:work-runtime-ktx:2.10.5")

@@ -1,0 +1,70 @@
+# @ai
+# AUTH-01..AUTH-04 with the QF prelive test account (the release train, owner 2026-12-04).
+# Run it ONLY through scripts/qf-prelive-signin.sh: the script gives MAESTRO_QF_EMAIL and
+# MAESTRO_QF_PASSWORD to Maestro in its environment, and removes every copy of them from the
+# output. The build must use QF prelive (EXPO_PUBLIC_QF_ENV=prelive; every internal beta).
+#
+# HOST-GUARD: before it types, the flow checks that the sign-in form is on the QF prelive host
+# (prelive-oauth2.quran.foundation sends the browser to prelive.auth.quran.com). On another
+# host it stops and types nothing.
+# A browser that already has a QF prelive session completes the sign-in with no form; the flow
+# accepts both paths. It never taps "Restore favorites" (that writes to the account).
+appId: com.qariah.app
+tags:
+  - train
+  - auth
+---
+- launchApp
+- runFlow: ../../subflows/skip-onboarding.yaml
+- tapOn: "Settings"
+# Start signed out.
+- runFlow:
+    file: ../../subflows/qf-sign-out.yaml
+    when:
+      visible: ".*Signed in.*"
+
+# AUTH-01: sign in.
+- runFlow:
+    file: ../../subflows/qf-prelive-sign-in.yaml
+    label: "AUTH-01 sign in with the QF prelive test account"
+- assertVisible:
+    text: ".*Signed in.*"
+    label: "AUTH-01 ACCOUNT shows Signed in"
+- assertVisible: ".*Your data.*"
+
+# AUTH-02: force-quit, open, wait 1 min: still signed in.
+- stopApp
+- launchApp
+- runFlow: ../../subflows/leave-restored-reader.yaml
+- tapOn: "Settings"
+- extendedWaitUntil:
+    visible: ".*Signed in.*"
+    timeout: 15000
+# Wait 1 min: a wait for a text that never shows, optional, is a fixed wait in Maestro.
+- extendedWaitUntil:
+    visible: "qariah-train-wait-60-s"
+    timeout: 60000
+    optional: true
+- assertVisible:
+    text: ".*Signed in.*"
+    label: "AUTH-02 still Signed in after a force-quit and 1 min"
+
+# AUTH-03: sign out.
+- runFlow:
+    file: ../../subflows/qf-sign-out.yaml
+    label: "AUTH-03 sign out"
+- assertVisible:
+    text: ".*Sign in to Qariah.*"
+    label: "AUTH-03 ACCOUNT shows Sign in to Qariah"
+
+# AUTH-04: sign in again.
+- runFlow:
+    file: ../../subflows/qf-prelive-sign-in.yaml
+    label: "AUTH-04 sign in again"
+- assertVisible:
+    text: ".*Signed in.*"
+    label: "AUTH-04 ACCOUNT shows Signed in"
+
+# Leave the device signed out, as the next case expects.
+- runFlow: ../../subflows/qf-sign-out.yaml
+- assertVisible: ".*Sign in to Qariah.*"

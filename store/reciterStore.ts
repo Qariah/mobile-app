@@ -1,6 +1,6 @@
 import {create} from 'zustand';
 import {persist} from 'zustand/middleware';
-import {guardedJSONStorage} from '@/services/storage/hydrationGuardedStorage';
+import {persistStorage} from '@/utils/storage'; // @ai
 import {Reciter, RECITERS} from '@/data/reciterData';
 import {HAFS_REWAYAT_NAME} from '@/data/rewayat';
 
@@ -79,7 +79,7 @@ interface DefaultReciterPick {
 export const useDefaultReciterPick = create<DefaultReciterPick>()(
   persist((): DefaultReciterPick => ({defaultReciterId: null}), {
     name: 'reciter-storage',
-    storage: guardedJSONStorage('reciter-storage'),
+    storage: persistStorage(),
     // v0 saved the whole reciter object; keep only its id.
     version: 1,
     migrate: (persisted, version) => {

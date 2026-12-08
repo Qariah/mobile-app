@@ -98,6 +98,9 @@ const branding = {
   /** TECH_DEBT #390: show the update pages after a patch update too (utils/versionUtils.ts `hasVersionChanged`). */
   whatsNewOnPatchUpdate: true,
 
+  /** TECH_DEBT #405: the error screen shows "Reference <8 characters of the Sentry event id>" (components/ErrorBoundary.tsx). */
+  errorScreenShowsReference: true,
+
   /** GitHub #731: the file name of the "Share as Image" PNG (components/share/captureShareCard.ts). The share sheet shows it as the title. */
   shareImageFileName: 'qariah-share.png',
 
@@ -107,6 +110,7 @@ const branding = {
     {id: 'continue-listening', enabled: true}, // resume row — auto-hides until the first recitation plays
     {id: 'follow-along-recitations', enabled: true}, // #847: title "Follow Along"; recitations with follow-along; hidden until 3 qariahs have it
     {id: 'newly-added-recitations', enabled: true}, // Section title "Newly Added Recitations"; auto-hide while no recitation has an `added_at`
+    {id: 'memorize-with-me', enabled: true}, // #531: title "Memorize with me"; qariahs with the catalog tag `memorize-with-me`; hidden while none has it
     {id: 'rewayat', enabled: true}, // Section title "Browse by Rewaya"
     {id: 'country', enabled: true}, // Section title "Browse by Country"
     {id: 'full-recording', enabled: true}, // Section title "Full Quran"
@@ -130,6 +134,15 @@ const branding = {
   timestampCdnBase: process.env.EXPO_PUBLIC_TIMESTAMP_CDN_BASE || undefined,
 
   /**
+   * RFC-021: the surah artwork tiles of CarPlay, Android Auto and the widgets (`{n}.png`,
+   * `{n}-light.png`). Qariah's own copy (scripts/mirror-surah-artwork.mjs; Osman's OK,
+   * 2026-11-21), so a Qariah device does not call Bayaan's CDN (TECH_DEBT #286). The host
+   * comes from .env.local, as the timestamp base does. Unset falls back to the upstream CDN.
+   */
+  surahArtworkCdnBase:
+    process.env.EXPO_PUBLIC_SURAH_ARTWORK_CDN_BASE || undefined,
+
+  /**
    * RFC-019: the bundled Zaynab Talha timings (`assets/data/timings/`). The lazy `require` keeps
    * the app.config.js Node eval from loading the TS timings registry (plain Node cannot require `.ts`).
    */
@@ -142,11 +155,10 @@ const branding = {
     return getBundledSurahList(rewayatId);
   },
 
-  /**
-   * RFC-014: 'native' skips the gorhom scroll wrapper. On iOS Release that wrapper drops the
-   * partial-ayah anchor scroll (initialPlayerVerseKey) while the sheet animates.
-   */
-  playerMushafScrollBehavior: 'native',
+  // RFC-014 `playerMushafScrollBehavior` is not set: the upstream default ('gorhom') applies, so
+  // the ayah list gets the player surface's scroll component and a swipe down at offset 0 closes
+  // the iOS full player (#897, TECH_DEBT #383; owner "go" on #942, 2026-11-17). The old 'native'
+  // value worked around the gorhom sheet wrapper, which Pass D removed.
 
   /**
    * RFC-013: anchor the player ayah list at a partial recitation's first ayah (`"surah:ayah"`).
@@ -249,6 +261,31 @@ Object.defineProperty(branding, 'settingsOverlayComponent', {
  * The tablet sidebar mark (TECH_DEBT #355): the Q of the splash images, teal on the light theme and
  * sage on the dark theme. A getter, because the app.config.js Node eval cannot `require()` a PNG.
  */
+/**
+ * RFC-025, the update check (`services/updateCheck.ts`): `app-update.json` beside `catalog-version.json` on R2,
+ * which the release flow writes when a production rollout reaches 100% (`scripts/set-recommended-build.mjs`).
+ * A getter for the same reason as listenTabTopComponent.
+ */
+Object.defineProperty(branding, 'updateSource', {
+  // Not enumerable: a spread or Object.keys() of branding must not run the require().
+  enumerable: false,
+  configurable: true,
+  get() {
+    return require('../services/appUpdate/qariahUpdateSource')
+      .qariahUpdateSource;
+  },
+});
+
+/** RFC-025: the Play in-app update sheet for the card's "Update" button. A getter for the same reason. */
+Object.defineProperty(branding, 'openUpdate', {
+  // Not enumerable: a spread or Object.keys() of branding must not run the require().
+  enumerable: false,
+  configurable: true,
+  get() {
+    return require('../services/appUpdate/qariahOpenUpdate').qariahOpenUpdate;
+  },
+});
+
 Object.defineProperty(branding, 'sidebarLogo', {
   // Not enumerable: a spread or Object.keys() of branding must not run the require().
   enumerable: false,

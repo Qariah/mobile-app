@@ -19,6 +19,7 @@ import branding from '@/config/branding';
 // @ai-start
 import {flipX, latinLetterSpacing} from '@/utils/rtl';
 import {useTranslation} from 'react-i18next';
+import {useIsMinor} from '@/services/ageSignals/minor'; // @ai RFC-027
 // Qariah (Sprint 52 Task 5): the Qariah rows come from the same source as the
 // iPad list (`branding.useSettingsSections`, the seam in settingsItems.ts).
 // The debug-ID row stays a phone-only card footer (divergence batch C3).
@@ -93,6 +94,8 @@ function PhoneSettingsScreen() {
   const {t} = useTranslation(['settings', 'common']);
   const settingsSections = useSettingsSections(t); // @ai Qariah rows (Task 5)
   const {analyticsEnabled, setAnalyticsEnabled} = useAnalyticsConsentStore();
+  const minor = useIsMinor(); // @ai RFC-027 (#1068): analytics off for a minor
+  const {t: tQariah} = useTranslation('qariah'); // @ai
 
   const handleAnalyticsToggle = (value: boolean): void => {
     // The analytics service subscribes to this store and pushes the choice
@@ -238,13 +241,16 @@ function PhoneSettingsScreen() {
                   {t('settings:index.analytics.title')}
                 </Text>
                 <Text style={styles.settingsDescription}>
-                  {t('settings:index.analytics.description', {
-                    appName: branding.appName,
-                  })}
+                  {minor
+                    ? tQariah('privacy.analyticsOffMinor')
+                    : t('settings:index.analytics.description', {
+                        appName: branding.appName,
+                      })}
                 </Text>
               </View>
               <NativeSwitch
-                value={analyticsEnabled}
+                value={analyticsEnabled && !minor}
+                disabled={minor}
                 onValueChange={handleAnalyticsToggle}
                 style={styles.switchStyle}
               />

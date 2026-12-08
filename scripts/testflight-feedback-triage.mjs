@@ -10,6 +10,14 @@
 // Unlike reviews, EVERY submission is filed: a tester explicitly chose to send
 // it, so it is all signal and low-volume. File-only — the local /loop triages.
 //
+// A crash submission gets the title prefix "[TestFlight crash]", the label
+// `crash`, and a summary of its crash log (the ASC relationship
+// betaFeedbackCrashSubmissions/{id}/crashLog: build, device, OS, exception, the
+// frames of the crashed thread; scripts/lib/testflight-crash-log.mjs). The run
+// reads every page of each list (links.next) and prints the newest createdDate
+// of each list, so a gap in the intake shows in the step log. All reads are
+// GET requests: the script never changes App Store Connect.
+//
 // Covers BOTH app records that ship TestFlight builds:
 //   1594917787  com.qariah.app       (public-beta + prod TestFlight)
 //   6770301971  com.qariah.app.beta  (internal beta)
@@ -24,8 +32,10 @@
 // Flags: --dry-run, --max=20, --help
 // Env:   ASC_TF_APP_IDS (default "1594917787,6770301971")
 
+import {pathToFileURL} from 'node:url';
 import {APP_STORE_ID} from './lib/app-ids.mjs';
 import {ascJwt, ascGet} from './lib/asc-client.mjs';
+import {crashLogSection} from './lib/testflight-crash-log.mjs';
 import {
   existingMarkers,
   fileIssues,
@@ -36,8 +46,12 @@ import {
   looksLikeFeatureRequest,
 } from './lib/triage-common.mjs';
 
+// True when node runs this file; false when a test imports it. // @ai
+const IS_MAIN = Boolean(
+  process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href,
+);
 const args = parseArgs(process.argv);
-if (args.help) {
+if (IS_MAIN && args.help) {
   console.log(
     'Usage: node scripts/testflight-feedback-triage.mjs [--dry-run] [--max=20]',
   );
@@ -154,7 +168,7 @@ function relName(included, rel) {
   return null;
 }
 
-function fmtBody({
+export function fmtBody({
   kind,
   appId,
   comment,
@@ -167,6 +181,7 @@ function fmtBody({
   created,
   screenshots,
   id,
+  crashLog,
 }) {
   const tfUrl = `https://appstoreconnect.apple.com/apps/${appId}/testflight/feedback`;
   const shots = (screenshots || []).length
@@ -193,7 +208,11 @@ function fmtBody({
   }
 
 > ${(comment || '(no comment)').replace(/\n/g, '\n> ')}
-${shots}
+${shots}${
+    kind === 'crash'
+      ? crashLogSection(crashLog?.text, {error: crashLog?.error})
+      : ''
+  }
 
 ### Triage
 - [ ] Reproduce on a release build / link any matching Sentry crash for the same build
@@ -209,38 +228,125 @@ ${shots}
 <!-- ${MARKER}${id} -->`;
 }
 
-async function fetchKind(appId, kind, jwt) {
-  // kind: 'screenshot' | 'crash'
-  const path =
+// The maximum number of pages that fetchKind reads (50 submissions a page). // @ai
+export const MAX_PAGES = 10;
+
+/** The first request path for one kind of submission, newest first. */
+export function feedbackPath(appId, kind) {
+  const type =
     kind === 'screenshot'
-      ? `/v1/apps/${appId}/betaFeedbackScreenshotSubmissions?limit=50&sort=-createdDate&include=build,tester` +
-        `&fields[betaFeedbackScreenshotSubmissions]=comment,createdDate,deviceModel,osVersion,locale,appUptimeInMilliseconds,screenshots,build,tester` +
-        `&fields[builds]=version&fields[betaTesters]=firstName,lastName`
-      : `/v1/apps/${appId}/betaFeedbackCrashSubmissions?limit=50&sort=-createdDate&include=build,tester` +
-        `&fields[betaFeedbackCrashSubmissions]=comment,createdDate,deviceModel,osVersion,locale,appUptimeInMilliseconds,build,tester` +
-        `&fields[builds]=version&fields[betaTesters]=firstName,lastName`;
-  const resp = await ascGet(path, jwt);
-  const included = resp.included || [];
-  return (resp.data || []).map(d => {
-    const a = d.attributes || {};
-    const shots = Array.isArray(a.screenshots)
-      ? a.screenshots.map(s => s.url).filter(Boolean)
-      : [];
-    return {
-      id: d.id,
-      kind,
-      appId,
-      comment: a.comment,
-      device: a.deviceModel,
-      os: a.osVersion,
-      locale: a.locale,
-      uptime: a.appUptimeInMilliseconds,
-      created: a.createdDate,
-      screenshots: shots,
-      build: relName(included, d.relationships?.build),
-      tester: relName(included, d.relationships?.tester),
-    };
-  });
+      ? 'betaFeedbackScreenshotSubmissions'
+      : 'betaFeedbackCrashSubmissions';
+  const fields =
+    'comment,createdDate,deviceModel,osVersion,locale,appUptimeInMilliseconds,' +
+    (kind === 'screenshot' ? 'screenshots,' : '') +
+    'build,tester';
+  return (
+    `/v1/apps/${appId}/${type}?limit=50&sort=-createdDate&include=build,tester` +
+    `&fields[${type}]=${fields}` +
+    `&fields[builds]=version&fields[betaTesters]=firstName,lastName`
+  );
+}
+
+/**
+ * Every submission of one kind for one app. kind: 'screenshot' | 'crash'.
+ * It follows `links.next`, so a list longer than one page is complete (up to
+ * MAX_PAGES pages). `get(path)` returns the JSON body; tests give a stub.
+ */
+export async function fetchKind(appId, kind, get) {
+  const rows = [];
+  let path = feedbackPath(appId, kind);
+  for (let page = 0; path && page < MAX_PAGES; page++) {
+    const resp = await get(path);
+    const included = resp.included || [];
+    for (const d of resp.data || []) {
+      const a = d.attributes || {};
+      const shots = Array.isArray(a.screenshots)
+        ? a.screenshots.map(s => s.url).filter(Boolean)
+        : [];
+      rows.push({
+        id: d.id,
+        kind,
+        appId,
+        comment: a.comment,
+        device: a.deviceModel,
+        os: a.osVersion,
+        locale: a.locale,
+        uptime: a.appUptimeInMilliseconds,
+        created: a.createdDate,
+        screenshots: shots,
+        build: relName(included, d.relationships?.build),
+        tester: relName(included, d.relationships?.tester),
+      });
+    }
+    const next = resp.links?.next;
+    path = next
+      ? next.replace(/^https:\/\/api\.appstoreconnect\.apple\.com/, '')
+      : null;
+  }
+  return rows;
+}
+
+/**
+ * The crash log of one crash submission → {text} or {error}. It never throws:
+ * a missing log must not stop the issue. Read-only.
+ */
+export async function fetchCrashLog(id, get) {
+  try {
+    const r = await get(`/v1/betaFeedbackCrashSubmissions/${id}/crashLog`);
+    return {text: r?.data?.attributes?.logText || null};
+  } catch (e) {
+    return {error: e.message};
+  }
+}
+
+/**
+ * The issue (title, labels, body) for one fresh submission. A crash always
+ * has the title prefix "[TestFlight crash]" and the label `crash`, also when
+ * its comment matches a category: the category stays a label.
+ */
+export function buildItem(r) {
+  const cat = categorize(r.comment);
+  // Base severity: crash=high, else medium. Floor up to the category's floor.
+  // A feature request is not a defect → severity:low.
+  let severity = r.kind === 'crash' ? 'high' : 'medium';
+  if (r.kind !== 'crash' && cat.key === 'feature-request') severity = 'low';
+  else if (cat.severityFloor)
+    severity = maxSeverity(severity, cat.severityFloor);
+  const dupCount = (r.dupes || []).length;
+  const prefix =
+    r.kind === 'crash' ? 'crash' : cat.key !== 'other' ? cat.key : r.kind;
+  return {
+    id: r.id,
+    title: ghTitle(
+      `[TestFlight ${prefix}] ${
+        r.comment
+          ? firstWords(r.comment)
+          : r.kind === 'crash'
+            ? 'Crash submission'
+            : 'Screenshot feedback'
+      }${dupCount ? ` (×${dupCount + 1} testers)` : ''} — ${
+        r.device || 'device'
+      } ${r.os || ''}`,
+    ),
+    labels: [
+      'testflight',
+      r.kind === 'crash' ? 'crash' : 'feedback',
+      // crash → bug; a tester feature-ask → enhancement (NOT bug); a categorized
+      // defect → bug; uncategorized note → feedback.
+      r.kind === 'crash'
+        ? 'bug'
+        : cat.key === 'feature-request'
+          ? 'enhancement'
+          : cat.key === 'other'
+            ? 'feedback'
+            : 'bug',
+      `severity:${severity}`,
+      cat.label,
+      'ios',
+    ].filter((v, i, a2) => a2.indexOf(v) === i),
+    body: fmtBody(r) + dupBlock(r.dupes),
+  };
 }
 
 async function main() {
@@ -250,18 +356,35 @@ async function main() {
     }`,
   );
   const jwt = ascJwt();
+  const get = path => ascGet(path, jwt);
 
   let all = [];
+  let failed = 0;
+  let tried = 0;
   for (const appId of APP_IDS) {
     for (const kind of ['crash', 'screenshot']) {
+      tried++;
       try {
-        const rows = await fetchKind(appId, kind, jwt);
-        console.log(`  app ${appId} ${kind}: ${rows.length}`);
+        const rows = await fetchKind(appId, kind, get);
+        const newest =
+          rows
+            .map(r => r.created)
+            .sort()
+            .pop() || '—';
+        console.log(
+          `  app ${appId} ${kind}: ${rows.length} (newest ${newest})`,
+        );
         all = all.concat(rows);
       } catch (e) {
+        failed++;
         console.warn(`  ⚠ app ${appId} ${kind}: ${e.message}`);
       }
     }
+  }
+  // Every read failed: "0 new" would be a false all-clear. Fail the step, so
+  // the digest shows it (the workflow step has continue-on-error). // @ai
+  if (tried > 0 && failed === tried) {
+    throw new Error(`no TestFlight feedback list was read (${failed} errors)`);
   }
 
   const already = existingMarkers(LABEL, MARKER, {dryRun: args.dryRun});
@@ -309,47 +432,12 @@ async function main() {
     }`,
   );
 
-  const items = toFile.map(r => {
-    const cat = categorize(r.comment);
-    // Base severity: crash=high, else medium. Floor up to the category's floor.
-    // A feature request is not a defect → severity:low.
-    let severity = r.kind === 'crash' ? 'high' : 'medium';
-    if (cat.key === 'feature-request') severity = 'low';
-    else if (cat.severityFloor)
-      severity = maxSeverity(severity, cat.severityFloor);
-    const dupCount = (r.dupes || []).length;
-    return {
-      id: r.id,
-      title: ghTitle(
-        `[TestFlight ${cat.key !== 'other' ? cat.key : r.kind}] ${
-          r.comment
-            ? firstWords(r.comment)
-            : r.kind === 'crash'
-              ? 'Crash submission'
-              : 'Screenshot feedback'
-        }${dupCount ? ` (×${dupCount + 1} testers)` : ''} — ${
-          r.device || 'device'
-        } ${r.os || ''}`,
-      ),
-      labels: [
-        'testflight',
-        r.kind === 'crash' ? 'crash' : 'feedback',
-        // crash → bug; a tester feature-ask → enhancement (NOT bug); a categorized
-        // defect → bug; uncategorized note → feedback.
-        r.kind === 'crash'
-          ? 'bug'
-          : cat.key === 'feature-request'
-            ? 'enhancement'
-            : cat.key === 'other'
-              ? 'feedback'
-              : 'bug',
-        `severity:${severity}`,
-        cat.label,
-        'ios',
-      ].filter((v, i, a2) => a2.indexOf(v) === i),
-      body: fmtBody(r) + dupBlock(r.dupes),
-    };
-  });
+  // A crash issue carries the summary of its crash log. Read only the logs
+  // of the crashes that this run files. // @ai
+  for (const r of toFile) {
+    if (r.kind === 'crash') r.crashLog = await fetchCrashLog(r.id, get);
+  }
+  const items = toFile.map(buildItem);
 
   const filed = fileIssues(items, {dryRun: args.dryRun});
   console.log(
@@ -360,7 +448,9 @@ async function main() {
   emitOutput({filed, fresh: fresh.length, deferred, dryRun: args.dryRun});
 }
 
-main().catch(e => {
-  console.error(`✖ ${e.message}`);
-  process.exit(1);
-});
+if (IS_MAIN) {
+  main().catch(e => {
+    console.error(`✖ ${e.message}`);
+    process.exit(1);
+  });
+}

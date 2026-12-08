@@ -330,8 +330,8 @@ describe('persisted store hydration failure', () => {
   });
 
   it("one store's failed read does not suppress a DIFFERENT store's writes", async () => {
-    // The guard state lives in a closure created per `guardedJSONStorage(name)`
-    // call, so each store owns its own gate. If that ever regresses to shared
+    // The guard state lives in a closure created for each persist key (the map
+    // in `persistStorage()`, utils/storage.ts), so each store owns its own gate. If that ever regresses to shared
     // module-level state, a single unreadable key would silently stop the WHOLE
     // app from saving anything — a far worse outcome than the bug being fixed,
     // and one every single-store test above would still pass through.

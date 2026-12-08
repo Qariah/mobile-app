@@ -17,6 +17,32 @@ const NAMES_SCRIPT = resolve(
   '../../scripts/catalog-arabic-names.mjs',
 );
 
+// The S15 rules for an audio folder: an https origin + path, no final slash,
+// never wasabi. `server` must pass; `server_lite` (TECH_DEBT #197) must pass
+// when the row has it.
+function serverOffenders(rows: any[]): string[] {
+  const offenders: string[] = [];
+  const bad = (value: string): boolean =>
+    !/^https:\/\//.test(value) || value.endsWith('/') || /wasabi/i.test(value);
+  for (const r of rows) {
+    for (const rw of r.rewayat ?? []) {
+      const server = String(rw.server ?? '');
+      if (bad(server)) {
+        offenders.push(`${r.slug} / ${rw.name}: ${server || '(empty)'}`);
+      }
+      if (rw.server_lite !== undefined && rw.server_lite !== null) {
+        const lite = String(rw.server_lite);
+        if (bad(lite)) {
+          offenders.push(
+            `${r.slug} / ${rw.name}: server_lite ${lite || '(empty)'}`,
+          );
+        }
+      }
+    }
+  }
+  return offenders;
+}
+
 describe('catalog data contract (assets/data/catalog.json)', () => {
   it('is a non-empty array', () => {
     expect(Array.isArray(catalog)).toBe(true);
@@ -43,20 +69,27 @@ describe('catalog data contract (assets/data/catalog.json)', () => {
   });
 
   it('every rewaya server is an https origin with no final slash, never wasabi/http (S15: wasabi 403 silently broke audio; the app requests server//018.mp3 for a final slash)', () => {
-    const offenders: string[] = [];
-    for (const r of catalog) {
-      for (const rw of r.rewayat ?? []) {
-        const server = String(rw.server ?? '');
-        if (
-          !/^https:\/\//.test(server) ||
-          server.endsWith('/') ||
-          /wasabi/i.test(server)
-        ) {
-          offenders.push(`${r.slug} / ${rw.name}: ${server || '(empty)'}`);
-        }
-      }
-    }
-    expect(offenders).toEqual([]);
+    expect(serverOffenders(catalog)).toEqual([]);
+  });
+
+  // @ai Qariah (TECH_DEBT #197): `server_lite` is optional. When a row has it,
+  // the same rules apply: the app builds `${server_lite}/018.mp3` in Lite mode.
+  it('server_lite, when present, follows the server rules (TECH_DEBT #197)', () => {
+    const row = (server_lite: unknown) => [
+      {
+        slug: 's',
+        rewayat: [{name: 'Hafs', server: 'https://cdn.example/a', server_lite}],
+      },
+    ];
+    expect(serverOffenders(row(undefined))).toEqual([]);
+    expect(serverOffenders(row(null))).toEqual([]);
+    expect(serverOffenders(row('https://cdn.example/a-lite'))).toEqual([]);
+    expect(serverOffenders(row('https://cdn.example/a-lite/'))).toHaveLength(1);
+    expect(serverOffenders(row('http://cdn.example/a-lite'))).toHaveLength(1);
+    expect(
+      serverOffenders(row('https://s3.wasabisys.com/a-lite')),
+    ).toHaveLength(1);
+    expect(serverOffenders(row(''))).toHaveLength(1);
   });
 
   it('image_url, when set, is https and not on wasabi (S15: a wasabi photo URL silently broke images)', () => {
@@ -152,7 +185,9 @@ describe('catalog data contract (assets/data/catalog.json)', () => {
               range.from <= range.to;
             if (!ok)
               offenders.push(
-                `${r.slug} / ${rw.name} / surah ${m.surah}: ${JSON.stringify(range)}`,
+                `${r.slug} / ${rw.name} / surah ${m.surah}: ${JSON.stringify(
+                  range,
+                )}`,
               );
           }
         }
@@ -255,7 +290,9 @@ describe('catalog data contract (assets/data/catalog.json)', () => {
           : []) {
           if (m && m.is_full === true && m.range !== undefined) {
             offenders.push(
-              `${r.slug} / ${rw.name} / surah ${m.surah}: ${JSON.stringify(m.range)}`,
+              `${r.slug} / ${rw.name} / surah ${m.surah}: ${JSON.stringify(
+                m.range,
+              )}`,
             );
           }
         }
@@ -301,7 +338,9 @@ describe('catalog data contract (assets/data/catalog.json)', () => {
           : []) {
           if (!m || m.added_at === undefined) continue;
           const value = m.added_at;
-          const where = `${r.slug} / ${rw.name} / surah ${m.surah}: ${JSON.stringify(value)}`;
+          const where = `${r.slug} / ${rw.name} / surah ${
+            m.surah
+          }: ${JSON.stringify(value)}`;
           if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
             offenders.push(`${where} (not YYYY-MM-DD)`);
             continue;
@@ -316,6 +355,24 @@ describe('catalog data contract (assets/data/catalog.json)', () => {
           }
           if (value > today) offenders.push(`${where} (later than ${today})`);
         }
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  // #531: `tags` is optional. A reciter with no field has no tag (the live
+  // catalog has none yet). When the field is present, it is an array of
+  // non-empty strings with no duplicates (`memorize-with-me` shows the chip).
+  it('tags, when present, is an array of unique non-empty strings (#531)', () => {
+    const offenders: string[] = [];
+    for (const r of catalog) {
+      if (r.tags === undefined || r.tags === null) continue;
+      if (
+        !Array.isArray(r.tags) ||
+        r.tags.some((tag: unknown) => typeof tag !== 'string' || !tag.trim()) ||
+        new Set(r.tags).size !== r.tags.length
+      ) {
+        offenders.push(`${r.slug}: ${JSON.stringify(r.tags)}`);
       }
     }
     expect(offenders).toEqual([]);
