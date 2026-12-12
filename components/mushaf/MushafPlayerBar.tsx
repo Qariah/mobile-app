@@ -30,6 +30,7 @@ import {
   getPlayerBarNotice, // @ai
   useMushafPlayerStore,
 } from '@/store/mushafPlayerStore';
+import {foregroundHoldOf} from '@/services/player/store/foregroundHold'; // @ai #918
 import {mushafAudioService} from '@/services/audio/MushafAudioService';
 import {SURAHS} from '@/data/surahData';
 import {PlayIcon, PauseIcon} from '@/components/Icons';
@@ -60,6 +61,13 @@ const HIT_SLOP = playerBarHitSlops(moderateScale);
 // @ai-start
 const surahNameOf = (surah: number): string =>
   surah >= 1 && surah <= 114 ? getSurahDisplayName(SURAHS[surah - 1]) : '';
+// #918: held while the app is in the background (foregroundHoldOf).
+const selectForegroundSurah = foregroundHoldOf(useMushafPlayerStore)(
+  s => s.currentSurah,
+);
+const selectForegroundVerseLabel = foregroundHoldOf(useMushafPlayerStore)(
+  s => s.currentVerseLabel,
+);
 // @ai-end
 
 interface MushafPlayerBarProps {
@@ -76,8 +84,10 @@ export const MushafPlayerBar: React.FC<MushafPlayerBarProps> = ({
   const {t} = useTranslation(['reader', 'common']);
 
   const playbackState = useMushafPlayerStore(s => s.playbackState);
-  const currentSurah = useMushafPlayerStore(s => s.currentSurah);
-  const currentVerseLabel = useMushafPlayerStore(s => s.currentVerseLabel);
+  // @ai-start #918: the label of the verse tick, held in the background.
+  const currentSurah = useMushafPlayerStore(selectForegroundSurah);
+  const currentVerseLabel = useMushafPlayerStore(selectForegroundVerseLabel);
+  // @ai-end
   const numberingMode = useMushafPlayerStore(s => s.numberingMode); // @ai
   const verseTrackingUnavailable = numberingMode === 'disabled'; // @ai
   const timestampError = useMushafPlayerStore(s => s.timestampError);

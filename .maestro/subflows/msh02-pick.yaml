@@ -1,0 +1,46 @@
+# @ai
+# MSH-02 helper: open Mushaf Settings in the reader, tap the option ${OPT}, and close the sheet.
+# The reader's settings button sits in the native header. On iOS 26+ the glass header does not
+# always put its buttons in the accessibility tree, so when Maestro cannot see the id, the
+# subflow taps the point of the button on an iPhone 17 Pro (93% across, 9% down).
+appId: com.qariah.app
+---
+- runFlow:
+    when:
+      visible:
+        id: 'mushaf-settings-button'
+    commands:
+      - tapOn:
+          id: 'mushaf-settings-button'
+- waitForAnimationToEnd
+# The sheet is not open: the id was not in the tree, so tap the point.
+- runFlow:
+    when:
+      notVisible: 'SCROLL DIRECTION'
+    commands:
+      - tapOn:
+          point: '93%,9%'
+- extendedWaitUntil:
+    visible: 'SCROLL DIRECTION'
+    timeout: 10000
+# A checked row reads "<label>, <check icon glyph>" in the tree, so the pattern takes that tail.
+- tapOn: '${OPT}(, .*)?'
+- waitForAnimationToEnd
+# Close the sheet: on iOS a tap above it, on Android the Back key (the Android sheet is
+# taller, so the tap lands on the sheet).
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn:
+          point: '50%,15%'
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - back
+- extendedWaitUntil:
+    notVisible: 'SCROLL DIRECTION'
+    timeout: 10000
+- waitForAnimationToEnd:
+    timeout: 5000

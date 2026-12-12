@@ -7,6 +7,7 @@
 // `train` in docs/operations/auto-sprint-policy.json.
 
 import {caseIdsOf} from './train-hold.mjs';
+import {fixedInLabel, workClass} from './work-priority.mjs';
 
 /**
  * The PR of a merge subject, else null: `Merge pull request #1155 from …` (a merge on
@@ -106,51 +107,96 @@ export function classifyPr(pr, {adopt = {}, train = {}} = {}) {
 }
 
 /**
- * The two counts of change sets: `planned` = train.changeSetsPerRun (the train
- * adopts these), `max` = train.maxChangeSetsPerRun (the train adopts the ones
- * after `planned` only while time and disk allow, see mayAdoptNext). A max
- * below the planned count, or no max, is the planned count.
+ * The two counts of change sets: `planned` = train.changeSetsPerRun, `max` =
+ * train.maxChangeSetsPerRun. Owner, 2026-12-10 ("more train slots"): the train adopts every
+ * ready PR, with no count limit. Both null (or absent) = no limit (Infinity). A number sets a
+ * limit again; a planned count with no max is also the max. The time rule (stopNewChangeSetsAfterMinutes) and the disk floor still stop
+ * a long train (mayAdoptNext). A max below the planned count is the planned count.
  */
 export function changeSetLimits(train = {}) {
   const planned = Number.isFinite(train.changeSetsPerRun)
     ? train.changeSetsPerRun
-    : 3;
+    : Infinity;
   const max = Number.isFinite(train.maxChangeSetsPerRun)
     ? Math.max(planned, train.maxChangeSetsPerRun)
     : planned;
   return {planned, max};
 }
 
+/** The label that puts a PR first in line for the next train (decision B, 2026-12-10). */
+export const CARRY_LABEL = 'train:carry';
+
 /**
- * The change sets of one train, in the policy order, at most `maxChangeSetsPerRun`.
- * Each taken change set gets `tier`: 'planned' for the first `changeSetsPerRun`,
- * 'if-time' for the rest (the train adopts them only while mayAdoptNext allows).
+ * The change sets of one train (decision A, owner 2026-12-10: bugs first). The order:
+ *   1. a PR with the label train:carry (train.batch.carryLabel): a green PR of a red batch
+ *      that the last train could not ship (decision B);
+ *   2. the work class of the PR (scripts/lib/work-priority.mjs: urgent bugs, app bugs, tech
+ *      debt with a user effect or a deadline, features, pipeline work), from the labels of
+ *      the PR and of the issues it links (candidate.labels), its branch, title and paths;
+ *   3. the kind (train.adoptOrder: upstream-sync, lane-train, loop-draft);
+ *   4. the PR number.
+ * Each taken change set gets `tier`: 'planned' for the first `changeSetsPerRun`, 'if-time'
+ * for the rest (with no limit, every one is planned). mayAdoptNext still asks before each.
  * An upstream sync goes ALONE (adopt.upstreamSync.adoptAlone): when the first pick is a
  * sync, nothing else rides; a later sync waits for another train.
- * candidates = [{number, kind, green: true|false|null, mergeable: true|false|null}]
+ * A PR whose linked issues all have a `fixed-in:*` label waits: the fix already merged.
+ * candidates = [{number, kind, green: true|false|null, mergeable: true|false|null,
+ *   labels?, title?, branch?, paths?, linked?: [{number, labels}]}]
  * unchecked = true lets a PR with green null through (a plan made with --no-checks).
  * → {take: [...], wait: [{number, kind, why}]}
  */
 export function pickChangeSets(
   candidates,
-  {train = {}, adopt = {}, unchecked = false} = {},
+  {train = {}, adopt = {}, unchecked = false, policy = {}} = {},
 ) {
   const order = train.adoptOrder || [
     'upstream-sync',
     'lane-train',
     'loop-draft',
   ];
+  const carry = train.batch?.carryLabel || CARRY_LABEL;
   const {planned, max} = changeSetLimits(train);
   const rank = k => {
     const i = order.indexOf(k);
     return i < 0 ? order.length : i;
   };
+  const labelNames = c => (c.labels || []).map(l => (l && l.name) || l);
+  const carried = c => (labelNames(c).includes(carry) ? 0 : 1);
+  const cls = c =>
+    workClass(
+      {
+        number: c.number,
+        labels: [
+          ...labelNames(c),
+          ...(c.linked || []).flatMap(i => labelNames(i)),
+        ],
+        title: c.title,
+        branch: c.branch,
+        paths: c.paths,
+      },
+      policy,
+    ).cls;
   const sorted = [...candidates].sort(
-    (a, b) => rank(a.kind) - rank(b.kind) || a.number - b.number,
+    (a, b) =>
+      carried(a) - carried(b) ||
+      cls(a) - cls(b) ||
+      rank(a.kind) - rank(b.kind) ||
+      a.number - b.number,
   );
   const take = [];
   const wait = [];
   for (const c of sorted) {
+    const linked = c.linked || [];
+    if (linked.length && linked.every(i => fixedInLabel(i))) {
+      wait.push({
+        number: c.number,
+        kind: c.kind,
+        why: `its issues already have a fix (${linked
+          .map(i => `#${i.number} ${fixedInLabel(i)}`)
+          .join(', ')})`,
+      });
+      continue;
+    }
     if (c.green === false) {
       wait.push({number: c.number, kind: c.kind, why: 'checks are not green'});
       continue;
@@ -200,7 +246,12 @@ export function pickChangeSets(
       });
       continue;
     }
-    take.push({...c, tier: take.length < planned ? 'planned' : 'if-time'});
+    take.push({
+      ...c,
+      workClass: cls(c),
+      carried: carried(c) === 0,
+      tier: take.length < planned ? 'planned' : 'if-time',
+    });
   }
   return {take, wait};
 }
@@ -209,7 +260,8 @@ export function pickChangeSets(
  * May the train adopt one more change set now? (Train mode step 5.) It asks
  * before EACH change set, the planned ones too: the close-out (the uploads,
  * the train PR, the tag, the teardown) must fit inside
- * runLimits.autoSprint.maxWallMinutes.
+ * runLimits.autoSprint.maxWallMinutes. With no count limit (2026-12-10) only the time
+ * rule and the disk floor stop it.
  *   elapsedMinutes = the age of the run
  *   diskOk = `bash scripts/disk-floor.sh build` exited 0
  *   index = the place of the change set in plan.changeSets (0 = the first)
@@ -337,8 +389,8 @@ export function batchCases(changeSets) {
   const source = !fallback.length
     ? 'pr-contract'
     : fallback.length === prs.length
-    ? 'fallback'
-    : 'mixed';
+      ? 'fallback'
+      : 'mixed';
   return {prs, source, areas, cases: [...byId.values()], fallback};
 }
 
@@ -438,6 +490,68 @@ export function batchAfterBisect(prs, culprit) {
   const i = list.indexOf(drop);
   if (i < 0) return {ship: [], retry: list, drop};
   return {ship: list.slice(0, i), retry: list.slice(i + 1), drop};
+}
+
+/**
+ * The end of a red batch (decision B, owner 2026-12-10, #1432): a red batch holds only the
+ * red PR. No PR of the batch is dropped.
+ *   prs      = the PRs of the batch in merge order
+ *   tier1    = {<pr>: true|false}: the Tier 1 after each merge on the train branch (a red
+ *              Tier 1 undid that merge, so such a PR is not in the batch any more)
+ *   bisected = true when mayBisect allowed the bisect; culprit = the red PR it named
+ *   recheck  = 'green' | 'red' | 'none': the check of the PRs after the red PR (`batch-2`);
+ *              'none' when mayRecheck gave no time
+ * → {ship: [numbers], carry: [numbers], hold: [numbers], rebisect: [numbers], why}
+ *   ship     = they ship in this train;
+ *   carry    = they get the label train:carry and go first in line to the next train;
+ *   hold     = the red PR (a comment and one owner-queue item), or nothing;
+ *   rebisect = a red recheck: bisect these again when mayBisect allows, else carry them.
+ */
+export function redBatchOutcome({
+  prs,
+  tier1 = {},
+  bisected = false,
+  culprit = null,
+  recheck = 'none',
+}) {
+  const list = (prs || []).map(Number);
+  const green = n => tier1[n] !== false;
+  if (!bisected || culprit == null) {
+    // No time to bisect: the red PR is not known. The PRs with a green Tier 1 go first in
+    // line to the next train; they are not dropped.
+    return {
+      ship: [],
+      carry: list.filter(green),
+      hold: [],
+      rebisect: [],
+      why: 'no bisect: the PRs with a green Tier 1 go first in line to the next train',
+    };
+  }
+  const {ship, retry, drop} = batchAfterBisect(list, culprit);
+  const hold = list.includes(drop) ? [drop] : [];
+  if (recheck === 'green')
+    return {
+      ship: [...ship, ...retry],
+      carry: [],
+      hold,
+      rebisect: [],
+      why: `#${drop} is red; the recheck of the rest is green, so the rest ships`,
+    };
+  if (recheck === 'red')
+    return {
+      ship,
+      carry: [],
+      hold,
+      rebisect: retry,
+      why: `#${drop} is red, and the recheck of the rest is red too: bisect the rest again`,
+    };
+  return {
+    ship,
+    carry: retry.filter(green),
+    hold,
+    rebisect: [],
+    why: `#${drop} is red; no time for a recheck: the PRs after it go first in line to the next train`,
+  };
 }
 
 /** The batch label after `label`: batch → batch-2 → batch-3. */

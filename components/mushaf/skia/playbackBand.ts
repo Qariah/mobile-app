@@ -16,6 +16,7 @@ import {
   useMushafPlayerStore,
   type MushafPlayerStoreState,
 } from '@/store/mushafPlayerStore';
+import {foregroundHoldOf} from '@/services/player/store/foregroundHold'; // @ai #918
 import {parseVerseKeyListId, verseKeyListId} from '@/utils/timestampNumbering';
 import {
   isTakeActive,
@@ -69,13 +70,17 @@ export function parsePlaybackBandId(id: string): PlaybackBand {
   };
 }
 
+// @ai #918: held while the app is in the background (foregroundHoldOf).
+const selectForegroundBandId =
+  foregroundHoldOf(useMushafPlayerStore)(selectPlaybackBandId);
+
 /**
  * The band; re-renders only when it changes. While the reader's own
  * recitation is being followed, the band is the ayah they are reciting
  * (Tilawa reports Hafs keys) instead of the player's.
  */
 export function usePlaybackBand(): PlaybackBand {
-  const id = useMushafPlayerStore(selectPlaybackBandId);
+  const id = useMushafPlayerStore(selectForegroundBandId); // @ai #918
   const recitedKey = useRecitationTrackingStore(s =>
     isTakeActive(s.status) ? s.verseKey : null,
   );

@@ -3,6 +3,8 @@
 #
 # Usage:
 #   bash scripts/install-dispatcher-shadow.sh               install, or install again (idempotent)
+#   bash scripts/install-dispatcher-shadow.sh --live        install in LIVE mode (rollout step 2: the script
+#                                                           delivers; turn the old task qariah-dispatcher off first)
 #   bash scripts/install-dispatcher-shadow.sh --uninstall   stop the LaunchAgent and remove its files
 #   --no-load   write the files, but do not call launchctl (the tests use it)
 #
@@ -25,12 +27,14 @@ label="org.qariah.dispatcher-shadow"
 interval_s=120
 mode=install
 load=1
+dispatch_mode=shadow
 for a in "$@"; do
   case "$a" in
     --uninstall) mode=uninstall ;;
+    --live) dispatch_mode=live ;;
     --no-load) load=0 ;;
     *)
-      echo "usage: bash scripts/install-dispatcher-shadow.sh [--uninstall] [--no-load]" >&2
+      echo "usage: bash scripts/install-dispatcher-shadow.sh [--live] [--uninstall] [--no-load]" >&2
       exit 2
       ;;
   esac
@@ -79,7 +83,7 @@ if [ -z "$node_bin" ]; then
 fi
 # The PATH of the LaunchAgent: the folders of node, gh and git, then the system folders.
 path_dirs=""
-for tool in node gh git; do
+for tool in node gh git claude; do
   t="$(command -v "$tool" 2>/dev/null || true)"
   [ -n "$t" ] || continue
   d="$(dirname "$t")"
@@ -100,12 +104,12 @@ cp "$here/dispatcher-shadow-launch.sh" "$launcher.new" && chmod 0755 "$launcher.
 # Fill the template. node does the XML escape, so a path with & or < stays valid.
 tmp_plist="$plist.new"
 LABEL="$label" LAUNCHER="$launcher" AGENT_PATH="$agent_path" TASKS_TREE="$tasks" LOG="$log" \
-  STATE_DIR="$state" NODE="$node_bin" INTERVAL_SECONDS="$interval_s" \
+  STATE_DIR="$state" NODE="$node_bin" INTERVAL_SECONDS="$interval_s" MODE="$dispatch_mode" \
   "$node_bin" -e '
     const fs = require("fs");
     const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     const map = {LABEL: "LABEL", LAUNCHER: "LAUNCHER", PATH: "AGENT_PATH", TASKS_TREE: "TASKS_TREE",
-      LOG: "LOG", STATE_DIR: "STATE_DIR", NODE: "NODE", INTERVAL_SECONDS: "INTERVAL_SECONDS"};
+      LOG: "LOG", STATE_DIR: "STATE_DIR", NODE: "NODE", INTERVAL_SECONDS: "INTERVAL_SECONDS", MODE: "MODE"};
     let t = fs.readFileSync(process.argv[1], "utf8");
     t = t.replace(/@([A-Z_]+)@/g, (m, k) => (k in map ? esc(process.env[map[k]]) : m));
     if (/@[A-Z_]+@/.test(t)) { console.error("a field of the template has no value"); process.exit(1); }
@@ -128,7 +132,7 @@ else
   echo "install-dispatcher-shadow: NOTE plutil is not on this system, so the plist is not linted"
 fi
 mv -f "$tmp_plist" "$plist"
-echo "install-dispatcher-shadow: wrote $plist (every ${interval_s} s; the task tree $tasks)"
+echo "install-dispatcher-shadow: wrote $plist (every ${interval_s} s; the task tree $tasks; mode $dispatch_mode)"
 echo "install-dispatcher-shadow: wrote $launcher; the log is $log"
 
 if [ "$load" -eq 1 ]; then

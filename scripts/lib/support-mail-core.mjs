@@ -400,15 +400,56 @@ export function platformLabel(debug) {
 // Redaction
 // ---------------------------------------------------------------------------
 
+// Node 22 (V8 12.4) rejects the inline modifier group `(?i:…)` with
+// "Invalid regular expression" at import time; V8 has it from 12.5 (Node 23).
+// Issue #1521: the cloud sessions run Node 22, so prod-close, support-reply
+// and support-mail-triage could not load this file there. caseless() gives
+// the same match in a form that every Node version accepts.
+//
+// Pure: the regex source `src` with each letter as a class of its cases
+// ("Rd" -> "[rR][dD]"). `src` holds only letters, literal punctuation, `\x`
+// escapes and `(?:` groups; a character class or another `(?` group throws.
+// unicode: true for a regex with the `u` flag. There the `i` flag also uses
+// Unicode simple case folding, so add the three extra forms that this can
+// reach from Latin text: K (Kelvin sign) for k, ſ (long s) for s, ẞ for ß.
+const FOLD_EXTRA = {k: '\u212A', s: '\u017F', ß: '\u1E9E'};
+export function caseless(src, {unicode = false} = {}) {
+  let out = '';
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (c === '\\') {
+      out += c + (src[i + 1] ?? '');
+      i++;
+      continue;
+    }
+    if (c === '[') throw new Error(`caseless: character class in ${src}`);
+    if (c === '(' && src[i + 1] === '?') {
+      if (src[i + 2] !== ':')
+        throw new Error(`caseless: unsupported group in ${src}`);
+      out += '(?:';
+      i += 2;
+      continue;
+    }
+    const lo = c.toLowerCase();
+    const up = c.toUpperCase();
+    const forms = new Set([c]);
+    if (lo.length === 1) forms.add(lo);
+    if (up.length === 1) forms.add(up);
+    if (unicode && FOLD_EXTRA[lo]) forms.add(FOLD_EXTRA[lo]);
+    out += forms.size > 1 ? `[${[...forms].join('')}]` : c;
+  }
+  return out;
+}
+
 const D = '0-9٠-٩۰-۹';
 const PHONE_RE = new RegExp(
   `(?<![\\w/=&?.%(-])(?:\\+|00|\\()?[${D}](?:[${D} ().\\-\\u00A0]{5,}[${D}])(?![\\w/%])`,
   'g',
 );
-const STREET_SUFFIX =
+export const STREET_SUFFIX =
   'Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Lane|Ln|Drive|Dr|Court|Ct|Way|Place|Pl|Terrace|Close|Crescent|Highway|Hwy|Parkway|Pkwy|Square|Sq|Circle|Cir|Trail|Straße|Strasse|Rue|Calle|Caddesi|Cad|Sokak|Sk';
-const STREET_RE = new RegExp(
-  `\\b\\d{1,6}[A-Za-z]?,?\\s+(?:[A-Z\\u00C0-\\u024F][\\p{L}'.-]*\\s+){0,4}(?i:${STREET_SUFFIX})\\b\\.?(?:,?\\s+(?:Apt|Apartment|Suite|Ste|Unit|Flat|#)\\.?\\s*[\\w-]+)?`,
+export const STREET_RE = new RegExp(
+  `\\b\\d{1,6}[A-Za-z]?,?\\s+(?:[A-Z\\u00C0-\\u024F][\\p{L}'.-]*\\s+){0,4}(?:${caseless(STREET_SUFFIX, {unicode: true})})\\b\\.?(?:,?\\s+(?:Apt|Apartment|Suite|Ste|Unit|Flat|#)\\.?\\s*[\\w-]+)?`,
   'gu',
 );
 const STREET_PREFIX_RE = new RegExp(
@@ -427,20 +468,22 @@ const UK_POSTCODE_RE = /\b[A-Z]{1,2}\d[A-Z\d]?\s+\d[A-Z]{2}\b/g;
 const CA_POSTCODE_RE = /\b[A-Z]\d[A-Z]\s?\d[A-Z]\d\b/g;
 const US_ZIP_RE = /\b([A-Z]{2})\s+\d{5}(?:-\d{4})?\b/g;
 
-const SIGN_OFF =
+export const SIGN_OFF =
   '(?:best regards|kind regards|warm regards|warmest regards|regards|many thanks|thanks again|thank you(?: so much)?|thanks|cheers|sincerely|best wishes|best|salam|salaam|wassalam|was-salam|wa salam|wasalam|jazakallah(?:u)?(?:\\s*khair(?:an)?)?|jazakumallah(?:u)?(?:\\s*khayran)?|jzk|barakallahu feek|with gratitude|love)';
-const SIGN_OFF_LINE = new RegExp(`^\\s*(?i:${SIGN_OFF})\\s*[,!.]*\\s*$`);
-const SIGN_OFF_INLINE = new RegExp(
-  `^(\\s*(?i:${SIGN_OFF})\\s*[,!.-]+\\s*)([\\p{Lu}][\\p{L}'.-]*(?:\\s+[\\p{Lu}][\\p{L}'.-]*){0,2})\\s*$`,
+export const SIGN_OFF_LINE = new RegExp(
+  `^\\s*${caseless(SIGN_OFF)}\\s*[,!.]*\\s*$`,
+);
+export const SIGN_OFF_INLINE = new RegExp(
+  `^(\\s*${caseless(SIGN_OFF, {unicode: true})}\\s*[,!.-]+\\s*)([\\p{Lu}][\\p{L}'.-]*(?:\\s+[\\p{Lu}][\\p{L}'.-]*){0,2})\\s*$`,
   'u',
 );
 const NAME_WORDS = `[\\p{Lu}][\\p{L}'.-]*(?:\\s+[\\p{Lu}][\\p{L}'.-]*){0,2}`;
-const INTRO_RE = new RegExp(
-  `\\b((?i:my name is|my name's|name is|call me|ismi|je m'appelle|me llamo|ich heiße|ich heisse)\\s+)(${NAME_WORDS})`,
+export const INTRO_RE = new RegExp(
+  `\\b((?:${caseless("my name is|my name's|name is|call me|ismi|je m'appelle|me llamo|ich heiße|ich heisse", {unicode: true})})\\s+)(${NAME_WORDS})`,
   'gu',
 );
-const GREETING_RE = new RegExp(
-  `^(\\s*(?i:dear|hi|hello|hey)\\s+)(${NAME_WORDS})(\\s*[,!:])`,
+export const GREETING_RE = new RegExp(
+  `^(\\s*(?:${caseless('dear|hi|hello|hey', {unicode: true})})\\s+)(${NAME_WORDS})(\\s*[,!:])`,
   'gmu',
 );
 const DASH_NAME_RE = new RegExp(`^(\\s*[-–—~]\\s*)(${NAME_WORDS})\\s*$`, 'gmu');

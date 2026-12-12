@@ -1,19 +1,24 @@
 #!/usr/bin/env node
 // @ai
 //
-// scripts/loop-lane-merge.mjs — the session lane for a loop draft that changes no app code
-// ----------------------------------------------------------------------------------------
+// scripts/loop-lane-merge.mjs — the session lane for a low-risk loop draft
+// ------------------------------------------------------------------------
 // Owner decision D2 A ("pipeline: go · D1 A · D2 A", 2026-11-30): a loop draft that changes
-// only scripts/, docs/ or .github/ merges in the session lane when CI passes. The train does
-// not wait for it. A draft that touches any other path (app code, native code, .maestro/,
-// package.json) still goes through the train. Why: #1271 and #1322 changed only scripts and
-// CI, and they waited days behind a red iPhone case that they could not change.
+// only scripts/, docs/ or .github/ merges in the session lane when CI passes. Why: #1271 and
+// #1322 changed only scripts and CI, and they waited days behind a red iPhone case.
+// Owner decision L3 (2026-12-10, plan https://claude.ai/artifact/945ScPN7Nn1tR9aNTSab31):
+// the session lane takes ANY loop draft with no native change and no dependency change
+// (scripts/lib/lane-rule.mjs). A draft that changes ios/, android/, native code under
+// modules/, plugins/, package.json or a lock file still goes through the train. The loop lane
+// cannot compare the dependency keys, so any package.json change goes to the train; the PR
+// contract judges the same PR with the full rule. The next train's head build tests a draft
+// that merged here; a red head bisects and reverts as before.
 //
 // A loop draft is an open PR that scripts/lib/train.mjs classifyPr calls 'loop-draft' (the
 // label `remediation-drafted` or a loop branch; no label needs-decision or blocked).
 // It is in the session lane when ALL of these are true (laneReasons gives [] ):
-//   - the file list is complete and each path, and the old path of a rename, is under
-//     scripts/, docs/ or .github/;
+//   - the file list is complete, and no path (nor the old path of a rename) is a train
+//     path of L3 (scripts/lib/lane-rule.mjs trainPathReason) or package.json;
 //   - its base is qariah-main, and its body says `Lane: session` (one Lane line only);
 //   - the last verdict of its "Two-stage review" section is SHIP.
 // Then:
@@ -35,11 +40,20 @@ import {execFileSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
 import {changedPaths, judgePr, newestChecks} from './local-pr-checks.mjs';
 import {readPolicy} from './lib/auto-sprint-policy.mjs';
+import {trainPathReason} from './lib/lane-rule.mjs';
 import {classifyPr} from './lib/train.mjs';
 /* global SharedArrayBuffer, Atomics -- Node globals; the shared ESLint env is the RN app's */
 
 const REPO = 'omar-zarka/qariah-v2';
+/** The D2 A lane (2026-11-30). Since L3 (2026-12-10) these are not the only paths. */
 export const SESSION_LANE_PREFIXES = ['scripts/', 'docs/', '.github/'];
+
+/** Why one path keeps a loop draft out of the session lane (L3), or null. */
+export function loopTrainPath(p, policy = {}) {
+  if (p === 'package.json' || p.endsWith('/package.json'))
+    return `${p} (package.json: the loop lane cannot judge its dependencies)`;
+  return trainPathReason(p, policy);
+}
 export const MAX_WAIT_MINUTES = 9;
 
 /**
@@ -76,14 +90,12 @@ export function laneReasons(pr, paths, policy = {}) {
   // A PR into a release branch has no required gates here: never the session lane.
   if (pr.baseRefName !== 'qariah-main') out.push('the base is not qariah-main');
   if (!paths.length) out.push('the file list is empty or not complete');
-  const other = paths.filter(
-    p => !SESSION_LANE_PREFIXES.some(pre => p.startsWith(pre)),
-  );
+  const other = paths.map(p => loopTrainPath(p, policy)).filter(Boolean);
   if (other.length)
     out.push(
       `it changes ${other.slice(0, 3).join(', ')}${
         other.length > 3 ? ` and ${other.length - 3} more` : ''
-      } (only ${SESSION_LANE_PREFIXES.join(', ')} merge in the session lane)`,
+      } (a native or dependency change goes through the train, L3)`,
     );
   if (laneOf(pr.body) !== 'session')
     out.push('its body does not say Lane: session');

@@ -18,6 +18,7 @@ import {
   usePlaybackBasmalaSurah, // @ai
   usePlaybackVerseKeys, // @ai
 } from '@/store/mushafPlayerStore';
+import {foregroundHoldOf} from '@/services/player/store/foregroundHold'; // @ai #918
 import {useTajweedStore} from '@/store/tajweedStore';
 import {useVerseAnnotationsStore} from '@/store/verseAnnotationsStore';
 import {mushafPreloadService} from '@/services/mushaf/MushafPreloadService';
@@ -61,6 +62,11 @@ import {readingPageUnitItems, themeHafsKeyOfRow} from './mushafVerseUnitRows';
 import {VerseUnitsPending} from './VerseUnitsPending';
 import {useRecitedVerseKey} from '@/store/recitationTrackingStore';
 import {pagerTreeIsRTL, sideInsetsFor} from '../readerSideInsets'; // @ai Qariah (TECH_DEBT #386)
+
+// @ai #918: the verse tick, held while the app is in the background.
+const selectForegroundVerseKey = foregroundHoldOf(useMushafPlayerStore)(
+  s => s.currentVerseKey,
+);
 
 const NO_KEYS: readonly string[] = Object.freeze([]);
 // @ai-end
@@ -191,7 +197,7 @@ const ReadingPageView: React.FC<ReadingPageViewProps> = ({
   // While the reader's own recitation is followed (Hafs only), that ayah
   // takes the player's place.
   const recitedVerseKey = useRecitedVerseKey();
-  const playerVerseKey = useMushafPlayerStore(s => s.currentVerseKey);
+  const playerVerseKey = useMushafPlayerStore(selectForegroundVerseKey); // @ai #918
   const currentVerseKey = recitedVerseKey ?? playerVerseKey;
   const playerVerseKeys = usePlaybackVerseKeys(); // @ai
   const playbackVerseKeys = useMemo(

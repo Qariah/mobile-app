@@ -15,6 +15,13 @@
 //   node scripts/dispatcher-digest.mjs apply --message=<id> --message-id=<Message-ID> --in-reply-to=<header> \
 //        [--references=<header>] --subject=<text> --from=<address> --text-file=<path> [--dry-run]
 //   node scripts/dispatcher-digest.mjs owner-address --print
+//   node scripts/dispatcher-digest.mjs waiting [--card] [--json]
+//
+// "Waiting on you over 2 days" (owner, 2026-12-10): `render` puts the open items that
+// wait on the owner for more than 2 days (and have no owner answer since their last
+// ask) at the top of the email, one line each: `#<n> — <ask> — reply: <exact reply>`.
+// `record` also posts the same list once a PT day on the Daily card (marker
+// `<!-- owner-waiting date=… -->`), only when it is not empty. `waiting` prints it.
 //
 // `render` says whether a digest is due (the first firing at or after 9:00 PT,
 // once a PT day, and only with an owner item) and prints the subject, the text
@@ -47,6 +54,7 @@ import {dailyCardIssue} from './lib/owner-actions-facts.mjs';
 import {
   DIGEST_RE,
   DUET_REPLY_RE,
+  WAITING_RE,
   LABEL,
   dayIn,
   digestDue,
@@ -57,7 +65,13 @@ import {
   parseQueueIssue,
   renderDigest,
   replyRefusal,
+  answeredSinceAsk,
+  replyWords,
+  waitingCardComment,
+  waitingLine,
+  waitingOnOwner,
 } from './lib/owner-queue.mjs';
+import {ownerOf} from './lib/owner-replies.mjs';
 
 const argv = process.argv.slice(2);
 const flags = Object.fromEntries(
@@ -83,6 +97,7 @@ function usage(msg) {
       '  dispatcher-digest.mjs threads [--days=7] [--json]',
       '  dispatcher-digest.mjs apply --message=<id> --message-id=<id> --in-reply-to=<h> [--references=<h>] --subject=<s> --from=<address> --text-file=<path> [--dry-run]',
       '  dispatcher-digest.mjs owner-address --print',
+      '  dispatcher-digest.mjs waiting [--card] [--json]',
     ].join('\n'),
   );
   process.exit(2);
@@ -106,6 +121,34 @@ function queue() {
     ...parseQueueIssue(i),
     body: i.body,
   }));
+}
+
+function itemComments(n) {
+  return ghApi(`repos/${GH_REPO}/issues/${n}/comments`, {
+    query: {per_page: 100},
+    paginate: true,
+  });
+}
+
+/**
+ * The lines of "Waiting on you over 2 days" (owner, 2026-12-10): the open items that
+ * wait on the owner for more than 2 days and have no owner answer since their last
+ * ask. It reads the comments of the old items only. @ai
+ * @param {'email'|'card'} channel
+ */
+function waiting(items, channel, nowMs = Date.now()) {
+  const owner = ownerOf(GH_REPO);
+  const old = waitingOnOwner(items, {nowMs});
+  const comments = new Map(old.map(i => [i.number, itemComments(i.number)]));
+  const answered = new Set(
+    old
+      .filter(i => answeredSinceAsk(comments.get(i.number), {owner}))
+      .map(i => i.number),
+  );
+  return waitingOnOwner(items, {nowMs, answered})
+    .map(i => ({i, words: replyWords(i, comments.get(i.number))}))
+    .filter(x => x.words)
+    .map(x => waitingLine(x.i, {words: x.words, channel}));
 }
 
 function cardComments(card, sinceIso) {
@@ -146,13 +189,15 @@ function render() {
     count: own.length + upstream.length,
   });
   if (flags.force) due.due = own.length + upstream.length > 0;
+  const lines = waiting(items, 'email', now);
   const mail = renderDigest(items, {
     nowMs: now,
     repo: GH_REPO,
     digestId: dayIn(now),
+    waiting: lines,
   });
   const to = ownerAddress();
-  const out = {...due, toSet: !!to, ...mail};
+  const out = {...due, toSet: !!to, ...mail, waiting: lines};
   if (!to) {
     out.due = false;
     out.why = 'no owner address: set QARIAH_OWNER_EMAIL in .env.local';
@@ -183,13 +228,40 @@ function record() {
   }
   const card = dailyCardIssue();
   if (!card) throw new Error('no open "Daily card" issue');
+  // The same day's post on the Daily card: the list "Waiting on you over 2 days",
+  // only when it is not empty, once a PT day (its own marker). @ai
+  const date = dayIn(Date.now());
+  const posted = cardComments(
+    card,
+    new Date(Date.now() - 2 * 86400000).toISOString(),
+  ).some(c => {
+    const m = String(c.body || '').match(WAITING_RE);
+    return m && m[1] === date;
+  });
+  const list = posted
+    ? ''
+    : waitingCardComment(waiting(queue(), 'card'), {date});
   if (DRY) {
     console.log(`· DRY RUN — would comment on #${card.number}:\n${body}`);
+    if (list)
+      console.log(`· DRY RUN — would comment on #${card.number}:\n${list}`);
     return;
   }
   if (isShadowRun()) throw new Error('SHADOW: refused to record the digest');
   commentOnIssue(card.number, body);
   console.log(`✓ recorded the digest on #${card.number}`);
+  if (list) {
+    commentOnIssue(card.number, list);
+    console.log(`✓ posted the waiting list on #${card.number}`);
+  }
+}
+
+/** `waiting [--card] [--json]`: print the list "Waiting on you over 2 days". */
+function showWaiting() {
+  const lines = waiting(queue(), flags.card ? 'card' : 'email');
+  if (flags.json) console.log(JSON.stringify(lines, null, 2));
+  else if (!lines.length) console.log('waiting: no item waits over 2 days');
+  else for (const l of lines) console.log(l);
 }
 
 /** The Gmail message ids of the replies already applied (or seen with no line). */
@@ -286,7 +358,9 @@ function apply() {
     if (DRY) console.log(`· DRY RUN — would comment on #${l.n}:\n${body}`);
     else {
       if (isShadowRun()) throw new Error('SHADOW: refused to apply a reply');
-      commentOnIssue(l.n, body);
+      // The owner's words from his email: the owner's login, so the Dispatcher
+      // counts it as his answer (scripts/lib/gh-identity.mjs). @ai
+      commentOnIssue(l.n, body, {as: 'owner'});
     }
     result.applied.push(l);
   }
@@ -302,6 +376,7 @@ function apply() {
 try {
   if (cmd === 'render') render();
   else if (cmd === 'record') record();
+  else if (cmd === 'waiting') showWaiting();
   else if (cmd === 'threads') threads();
   else if (cmd === 'apply') apply();
   else if (cmd === 'owner-address') {

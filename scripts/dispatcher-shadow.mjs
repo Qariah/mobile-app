@@ -17,6 +17,18 @@
 //   node scripts/dispatcher-shadow.mjs cycle      one cycle (the LaunchAgent runs this)
 //   node scripts/dispatcher-shadow.mjs compare [--since=<ISO>] [--grace-min=60] [--json]
 //   node scripts/dispatcher-shadow.mjs status     the heartbeat file and the ledger size
+//   node scripts/dispatcher-shadow.mjs cycle --live   one LIVE cycle (rollout step 2)
+//   node scripts/dispatcher-shadow.mjs check-heartbeat [--json]   the stopped-Dispatcher check
+//
+// LIVE MODE (rollout step 2, scripts/lib/dispatcher-live.mjs): `cycle --live`, or
+// QARIAH_DISPATCHER_MODE=live, with QARIAH_SHADOW not set. A live cycle delivers each
+// trusted owner answer (`claude --bg`), retries a failed delivery at 15 and 30 minutes,
+// files an incident after the third failure, writes the dispatch marker after a
+// delivery, runs the public-beta trigger (the old step 1b) and edits the heartbeat
+// comment on the Daily card (#510) at most every 10 minutes. With QARIAH_SHADOW=1 a
+// live cycle runs as a shadow cycle and says so. `check-heartbeat` (the workflow
+// dispatcher-heartbeat.yml runs it every 2 hours, not this Mac) files an incident when
+// the heartbeat is older than 70 minutes.
 //
 // One cycle:
 //   1. Takes the lock <state>/cycle.lock. A lock of a dead PID is stale and is taken over.
@@ -53,12 +65,30 @@ import {
   writeFileSync,
 } from 'node:fs';
 import {homedir} from 'node:os';
-import {join} from 'node:path';
-import {pathToFileURL} from 'node:url';
-import {GH_REPO, listIssues} from './lib/triage-common.mjs';
-import {SESSION_LABEL} from './lib/owner-queue.mjs';
+import {dirname, join} from 'node:path';
+import {fileURLToPath, pathToFileURL} from 'node:url';
+import {GH_REPO, ghApi, listIssues} from './lib/triage-common.mjs';
+import {LABEL, SESSION_LABEL} from './lib/owner-queue.mjs';
 import {ownerOf} from './lib/owner-replies.mjs';
-import {markersFrom, pendingFrom} from './lib/dispatcher-pending.mjs';
+import {
+  answeredFrom,
+  markersFrom,
+  pendingFrom,
+} from './lib/dispatcher-pending.mjs';
+import {botLogin} from './lib/gh-identity.mjs';
+import {
+  DAILY_CARD,
+  defaultRun,
+  deliverAll,
+  heartbeatAge,
+  heartbeatIncident,
+  liveRowsFor,
+  openGroups,
+  postHeartbeat,
+  promotionStep,
+  resolveTarget,
+  trustedPending,
+} from './lib/dispatcher-live.mjs';
 
 /** The look-back of `dispatcher.mjs pending` (its --days default). */
 export const WINDOW_DAYS = 14;
@@ -295,6 +325,17 @@ export function pollPath(nowMs, {repo = GH_REPO, days = WINDOW_DAYS} = {}) {
   )}&state=all&per_page=100&since=${day}T00:00:00Z`;
 }
 
+/**
+ * The second poll of a live cycle: the open owner-queue items. An owner answer on
+ * one of them that needs a session starts one, whatever filed the item
+ * (answeredFrom in scripts/lib/dispatcher-pending.mjs; owner, 2026-12-10). @ai
+ */
+export function queuePollPath({repo = GH_REPO} = {}) {
+  return `repos/${repo}/issues?labels=${encodeURIComponent(
+    LABEL,
+  )}&state=open&per_page=100`;
+}
+
 /** Split the output of `gh api -i` → {status, etag, body}. */
 export function parseIncluded(text) {
   const s = String(text || '');
@@ -440,8 +481,10 @@ export function compareRuns({
   nowMs,
   graceMs,
 }) {
-  const byId = new Map((ledger || []).map(r => [r.id, r]));
-  const shadow = (ledger || []).filter(
+  // The event rows of live mode are not dispatch rows. @ai
+  const rowsOnly = (ledger || []).filter(r => typeof r.event !== 'string');
+  const byId = new Map(rowsOnly.map(r => [r.id, r]));
+  const shadow = rowsOnly.filter(
     r => r.source === 'shadow' && Date.parse(r.at) >= fromMs,
   );
   const oldRows = rebuildRows(
@@ -522,9 +565,75 @@ function fromSessionIssues(nowMs, days = WINDOW_DAYS) {
   });
 }
 
-export function cycle({env = process.env, now = Date.now} = {}) {
+const SCRIPTS_DIR = dirname(fileURLToPath(import.meta.url));
+
+/** The main checkout: where a new session starts (QARIAH_REPO_DIR overrides it). */
+export function repoDir(env = process.env) {
+  if (env.QARIAH_REPO_DIR) return env.QARIAH_REPO_DIR;
+  try {
+    const common = execFileSync(
+      'git',
+      [
+        '-C',
+        SCRIPTS_DIR,
+        'rev-parse',
+        '--path-format=absolute',
+        '--git-common-dir',
+      ],
+      {encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore']},
+    ).trim();
+    return dirname(common);
+  } catch {
+    return join(SCRIPTS_DIR, '..');
+  }
+}
+
+/** True when this cycle runs live: --live or QARIAH_DISPATCHER_MODE=live. */
+export function wantsLive(flags, env = process.env) {
+  return !!flags.live || env.QARIAH_DISPATCHER_MODE === 'live';
+}
+
+/** The logins whose items and heartbeat count: the owner and the bot. */
+function trustedLogins(owner, env = process.env) {
+  return new Set(
+    [owner, botLogin(env)].filter(Boolean).map(s => s.toLowerCase()),
+  );
+}
+
+/** The side effects of a live cycle (the tests give fakes). */
+export function liveDeps({env = process.env, now = Date.now, dir} = {}) {
+  const repo = repoDir(env);
+  return {
+    run: defaultRun,
+    now,
+    log,
+    append: rows => appendLedger(pathsIn(dir).ledger, rows),
+    sleep: ms =>
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
+    verifyMs: Number(env.QARIAH_DISPATCHER_VERIFY_MS || 20000),
+    claudeBin: env.QARIAH_CLAUDE_BIN || 'claude',
+    childEnv: env,
+    scriptsDir: SCRIPTS_DIR,
+    treeDir: join(SCRIPTS_DIR, '..'),
+    repoDir: repo,
+    stateDir: dir,
+    resolve: target => resolveTarget(target, {repoDir: repo}),
+    api: ghApi,
+  };
+}
+
+export function cycle({
+  env = process.env,
+  now = Date.now,
+  live = false,
+  deps: depsIn,
+} = {}) {
+  if (live && env.QARIAH_SHADOW === '1') {
+    log('live: QARIAH_SHADOW=1 is set, so this cycle runs in shadow mode');
+    live = false;
+  }
   // Shadow: every write helper of triage-common.mjs refuses from here on.
-  env.QARIAH_SHADOW = '1';
+  if (!live) env.QARIAH_SHADOW = '1';
   const p = pathsIn(stateDir(env));
   mkdirSync(p.dir, {recursive: true});
   const lock = acquireLock(p.lock);
@@ -543,9 +652,12 @@ export function cycle({env = process.env, now = Date.now} = {}) {
     pending: Number(poll.pending) || 0,
     read: 'none',
     status: 'ok',
+    mode: live ? 'live' : 'shadow',
   };
+  const deps = live ? depsIn || liveDeps({env, now, dir: p.dir}) : null;
+  let owner = '';
   try {
-    const owner = ownerOf(GH_REPO);
+    owner = ownerOf(GH_REPO);
     let ledger = readLedger(p.ledger);
     if (ledger === null) {
       const rebuiltAt = iso(now());
@@ -567,39 +679,104 @@ export function cycle({env = process.env, now = Date.now} = {}) {
     const path = pollPath(now());
     // The ETag covers page 1 only. When the list had more pages, a change on
     // page 2 does not change it, so such a list is always read in full.
+    // A live cycle after a shadow cycle reads in full once, so the live ledger rows
+    // come from GitHub, not from the shadow rows.
     const fresh =
       poll.path === path &&
       !poll.paged &&
+      (poll.mode || 'shadow') === beat.mode &&
       now() - Date.parse(poll.fullAt || 0) < FULL_READ_MS;
-    const r = conditionalGet(path, fresh ? poll.etag : undefined);
-    if (r.status === 304) {
+    const getRun = deps && deps.getRun ? deps.getRun : undefined;
+    let r = conditionalGet(path, fresh ? poll.etag : undefined, getRun);
+    // A live cycle also polls the open owner-queue items (one more request; a 304
+    // costs no rate limit). A change in either list reads both in full, so the
+    // `closed` rows of liveRowsFor see every pending answer.
+    const qpath = live ? queuePollPath() : null;
+    let q = null;
+    if (live) {
+      const qfresh = fresh && poll.qpath === qpath && !poll.qpaged;
+      q = conditionalGet(qpath, qfresh ? poll.qetag : undefined, getRun);
+    }
+    if (r.status === 304 && (!q || q.status === 304)) {
       beat.read = '304';
     } else {
+      if (r.status === 304) r = conditionalGet(path, undefined, getRun);
+      if (q && q.status === 304) q = conditionalGet(qpath, undefined, getRun);
       // A full first page means more pages: read them all, with no condition.
       const paged = r.rows.length >= 100;
+      const qpaged = !!q && q.rows.length >= 100;
       // The poll asks from the start of a UTC day; keep the exact window of
       // `dispatcher.mjs pending` (WINDOW_DAYS back from now).
       const cut = now() - WINDOW_DAYS * 86400000;
       const issues = (paged ? fromSessionIssues(now()) : r.rows).filter(
         i => Date.parse(i.updated_at || i.updatedAt || 0) >= cut,
       );
-      const pending = pendingFrom(issues, {owner});
-      const rows = newRows(
-        pending,
-        ledger.map(x => x.id),
-        {now: now()},
-      );
-      appendLedger(p.ledger, rows);
-      for (const row of rows) log(wouldDispatchLine(row));
+      const pending = pendingFrom(issues, {
+        owner,
+        ...(deps && deps.api ? {api: deps.api} : {}),
+      });
+      if (live) {
+        const skipped = [];
+        const answered = answeredFrom(
+          qpaged
+            ? listIssues({state: 'open', labels: LABEL, limit: 500})
+            : q.rows,
+          {
+            owner,
+            bot: botLogin(env),
+            ...(deps && deps.api ? {api: deps.api} : {}),
+            onSkip: (issue, why, answers) => {
+              for (const a of answers || [])
+                skipped.push({issue, comment: a.id, why: `steward: ${why}`});
+            },
+          },
+        );
+        const {keep, ignored} = trustedPending([...pending, ...answered], {
+          owner,
+          bot: botLogin(env),
+        });
+        ignored.push(...skipped);
+        const rows = liveRowsFor({
+          ledger,
+          keep,
+          ignored,
+          dispatchId,
+          now: now(),
+        });
+        appendLedger(p.ledger, rows);
+        for (const row of rows)
+          if (row.event === 'ignored')
+            log(`ignored ${row.id} #${row.issue}: ${row.why}`);
+          else if (row.event === 'closed')
+            log(`closed ${row.id} #${row.issue}: ${row.why}`);
+          else log(`seen ${row.id} #${row.issue} -> ${row.target}`);
+        beat.pending = keep.reduce((n, x) => n + x.answers.length, 0);
+      } else {
+        const rows = newRows(
+          pending,
+          ledger.map(x => x.id),
+          {now: now()},
+        );
+        appendLedger(p.ledger, rows);
+        for (const row of rows) log(wouldDispatchLine(row));
+        beat.pending = pending.reduce((n, x) => n + x.answers.length, 0);
+      }
       beat.read = 'full';
-      beat.pending = pending.reduce((n, x) => n + x.answers.length, 0);
       writeJsonAtomic(p.poll, {
         path,
         etag: r.etag,
         paged,
+        ...(q ? {qpath, qetag: q.etag, qpaged} : {}),
         fullAt: iso(now()),
         pending: beat.pending,
+        mode: beat.mode,
       });
+    }
+    if (live) {
+      // The deliveries run also after a 304: a retry falls due with no change on GitHub.
+      deliverAll(() => readLedger(p.ledger) || [], deps);
+      beat.open = openGroups(readLedger(p.ledger) || []).length;
+      promotionStep(deps);
     }
   } catch (e) {
     beat.status = 'error';
@@ -608,11 +785,64 @@ export function cycle({env = process.env, now = Date.now} = {}) {
   } finally {
     try {
       writeHeartbeat(p, beat);
+      if (live)
+        postHeartbeat({
+          beat,
+          stateDir: p.dir,
+          api: deps.api,
+          repo: GH_REPO,
+          card: Number(env.QARIAH_DAILY_CARD) || DAILY_CARD,
+          trusted: trustedLogins(owner, env),
+          now: now(),
+          log,
+        });
     } finally {
       releaseLock(p.lock);
     }
   }
   return 0;
+}
+
+/**
+ * The stopped-Dispatcher check (.github/workflows/dispatcher-heartbeat.yml, every 2 hours):
+ * exit 0 = the heartbeat is fresh, 1 = an incident was filed (or could not be filed).
+ */
+export function checkHeartbeat({
+  flags = {},
+  env = process.env,
+  now = Date.now,
+  deps,
+} = {}) {
+  const owner = ownerOf(GH_REPO);
+  const d = deps || {
+    ...liveDeps({env, now, dir: stateDir(env)}),
+  };
+  mkdirSync(d.stateDir, {recursive: true});
+  const res = heartbeatAge({
+    api: d.api,
+    repo: GH_REPO,
+    card: Number(env.QARIAH_DAILY_CARD) || DAILY_CARD,
+    trusted: trustedLogins(owner, env),
+    now: now(),
+  });
+  let incident = null;
+  if (!res.ok) incident = heartbeatIncident(res, d);
+  if (flags.json) console.log(JSON.stringify({...res, incident}, null, 2));
+  else
+    console.log(
+      res.ok
+        ? `check-heartbeat: OK (the last heartbeat is ${res.ageMin} min old, at ${res.at})`
+        : `check-heartbeat: STALE (${
+            res.at
+              ? `the last heartbeat is ${res.ageMin} min old`
+              : 'no heartbeat in 70 min'
+          }); ${
+            incident && incident.ok
+              ? `incident #${incident.item}`
+              : `the incident failed: ${incident && incident.error}`
+          }`,
+    );
+  return res.ok ? 0 : 1;
 }
 
 function compare(flags) {
@@ -667,10 +897,31 @@ function compare(flags) {
   return rep.ok ? 0 : 1;
 }
 
-function showStatus() {
+/** A live cycle ran in the last 30 minutes: the old task then skips its delivery. */
+export const LIVE_FRESH_MS = 30 * 60 * 1000;
+
+/** {mode, at, live}: `live` is true when the newest cycle ran live and is fresh. */
+export function liveStatus(hb, nowMs = Date.now()) {
+  const at = hb && Date.parse(hb.at);
+  return {
+    mode: (hb && hb.mode) || 'shadow',
+    at: (hb && hb.at) || null,
+    live:
+      !!hb &&
+      hb.mode === 'live' &&
+      Number.isFinite(at) &&
+      nowMs - at < LIVE_FRESH_MS,
+  };
+}
+
+function showStatus(flags = {}) {
   const p = pathsIn(stateDir());
   const hb = readJson(p.heartbeat);
   const ledger = readLedger(p.ledger);
+  if (flags.json) {
+    console.log(JSON.stringify(liveStatus(hb)));
+    return 0;
+  }
   console.log(`state folder: ${p.dir}`);
   console.log(`heartbeat: ${hb ? JSON.stringify(hb) : 'none yet'}`);
   console.log(
@@ -689,11 +940,12 @@ function main(argv) {
       }),
   );
   const [cmd] = argv.filter(a => !a.startsWith('--'));
-  if (cmd === 'cycle') return cycle();
+  if (cmd === 'cycle') return cycle({live: wantsLive(flags)});
+  if (cmd === 'check-heartbeat') return checkHeartbeat({flags});
   if (cmd === 'compare') return compare(flags);
-  if (cmd === 'status') return showStatus();
+  if (cmd === 'status') return showStatus(flags);
   console.error(
-    'usage: dispatcher-shadow.mjs cycle | compare [--since=<ISO>] [--grace-min=60] [--json] | status',
+    'usage: dispatcher-shadow.mjs cycle [--live] | compare [--since=<ISO>] [--grace-min=60] [--json] | status [--json] | check-heartbeat [--json]',
   );
   return 2;
 }

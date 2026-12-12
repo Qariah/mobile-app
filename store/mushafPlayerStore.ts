@@ -30,8 +30,9 @@
  * every unit is its Hafs verse and every answer is the historical one.
  */
 
-import {useCallback, useMemo} from 'react'; // @ai
+import {useMemo} from 'react'; // @ai
 import {create} from 'zustand';
+import {foregroundHoldOf} from '@/services/player/store/foregroundHold'; // @ai #918
 import {persist} from 'zustand/middleware';
 import {persistStorage} from '@/utils/storage'; // @ai
 import type {AyahTimestamp} from '@/types/timestamps';
@@ -1236,6 +1237,23 @@ export const useMushafPlayerStore = create<MushafPlayerStoreState>()(
   ),
 );
 
+// @ai-start Qariah (#918, TECH_DEBT #398)
+/**
+ * Wrap a selector that a Mushaf screen reads during playback (the verse
+ * tick, the band, the verse label). On Android it holds its value while the
+ * app is in the background, so background playback makes no UI update, and
+ * the screen reads the live state once on return. Services read the store
+ * directly and stay live.
+ */
+const foregroundMushaf = foregroundHoldOf(useMushafPlayerStore);
+const selectForegroundVerseKeysId = foregroundMushaf(
+  (s: MushafPlayerStoreState) => selectPlaybackVerseKeysId(s),
+);
+const selectForegroundBasmalaSurah = foregroundMushaf(
+  (s: MushafPlayerStoreState) => selectPlaybackBasmalaSurah(s),
+);
+// @ai-end
+
 // @ai-start
 // The band and the verse label are in the numbering of the mushaf on
 // screen. When the reader switches the mushaf's rewayah, or that rewayah's
@@ -1309,7 +1327,7 @@ export function selectPlaybackBasmalaSurah(
  * follow-along highlight paints on that surah's basmala line / header.
  */
 export function usePlaybackBasmalaSurah(): number | null {
-  return useMushafPlayerStore(selectPlaybackBasmalaSurah);
+  return useMushafPlayerStore(selectForegroundBasmalaSurah); // @ai #918
 }
 // @ai-end
 
@@ -1340,7 +1358,7 @@ export function selectPlaybackVerseKeysId(s: MushafPlayerStoreState): string {
  * keys changes.
  */
 export function usePlaybackVerseKeys(): readonly string[] {
-  const id = useMushafPlayerStore(selectPlaybackVerseKeysId);
+  const id = useMushafPlayerStore(selectForegroundVerseKeysId); // @ai #918
   return useMemo(() => parseVerseKeyListId(id), [id]);
 }
 
@@ -1383,8 +1401,12 @@ export function selectPlaybackUnitKeysId(
  * units are not available. Re-renders only when the keys change.
  */
 export function usePlaybackUnitKeys(rewayah?: RewayahId): readonly string[] {
-  const selector = useCallback(
-    (s: MushafPlayerStoreState) => selectPlaybackUnitKeysId(s, rewayah),
+  // @ai #918: held in the background (foregroundMushaf).
+  const selector = useMemo(
+    () =>
+      foregroundMushaf((s: MushafPlayerStoreState) =>
+        selectPlaybackUnitKeysId(s, rewayah),
+      ),
     [rewayah],
   );
   const id = useMushafPlayerStore(selector);

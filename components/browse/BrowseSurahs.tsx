@@ -281,6 +281,11 @@ export default function BrowseSurahs({
 
   const handleSurahPress = useCallback(
     (surah: Surah) => {
+      // @ai Qariah (#1374): a tap during the push transition can land on this
+      // screen after the router focused the new one. './reciter/browse' then
+      // resolves against the new screen ('…/reciter/reciter/browse'), matches
+      // no route and leaves a blank screen. Act only while focused.
+      if (!navigation.isFocused()) return;
       if (forceBrowseAll) {
         router.push({
           pathname: './reciter/browse',
@@ -333,6 +338,7 @@ export default function BrowseSurahs({
       defaultReciterSelection,
       defaultReciter,
       router,
+      navigation, // @ai
       playWithReciter,
       playWithRandomReciter,
     ],

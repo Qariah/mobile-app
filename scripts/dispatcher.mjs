@@ -18,7 +18,15 @@
 //
 //   node scripts/dispatcher.mjs pending [--json] [--days=14]
 //   node scripts/dispatcher.mjs message <n> --mode=delivered|resumed|new-session|owner-item
-//   node scripts/dispatcher.mjs mark <n> --mode=delivered|resumed|new-session|owner-item --to=<local_… | #issue> [--dry-run]
+//   node scripts/dispatcher.mjs mark <n> --mode=delivered|resumed|new-session|owner-item --to=<local_… | cli_… | #issue> [--dry-run]
+//   node scripts/dispatcher.mjs route <n> [--json]
+//   (`message` and `mark` take --ids=<comment ids>: only these answers.)
+//
+// `message` and `mark` also take an open owner-queue item that no session filed: the
+// live Dispatcher starts a session for an owner answer on it that needs one, and the
+// marker says `session=none`. `route` prints whether the newest owner answer on an item
+// needs a session (`session`) or is the Steward's (`steward`), with the rule that
+// decided (routeAnswer in scripts/lib/owner-queue.mjs; owner, 2026-12-10).
 //
 // `pending` lists each `from:session` item (open, or closed in the last
 // --days) with an answer that no `<!-- dispatched … -->` marker names. `message`
@@ -42,6 +50,7 @@ import {
 } from './lib/triage-common.mjs';
 import {
   DISPATCH_MODES,
+  LABEL,
   SESSION_LABEL,
   closeNoteOf,
   dispatchMarker,
@@ -49,7 +58,9 @@ import {
   startRefusal,
 } from './lib/owner-queue.mjs';
 import {ownerOf} from './lib/owner-replies.mjs';
+import {botLogin} from './lib/gh-identity.mjs';
 import {
+  answeredFrom,
   issueComments,
   pendingFrom,
   readItem as readPendingItem,
@@ -75,6 +86,7 @@ function usage(msg) {
       '  dispatcher.mjs pending [--json] [--days=14]',
       '  dispatcher.mjs message <n> --mode=delivered|resumed|new-session',
       '  dispatcher.mjs mark <n> --mode=delivered|resumed|new-session --to=<local_…> [--dry-run]',
+      '  dispatcher.mjs route <n> [--json]',
     ].join('\n'),
   );
   process.exit(2);
@@ -93,16 +105,71 @@ function issueNumber() {
   return n;
 }
 
+/**
+ * `--ids=<a,b>` (the live Dispatcher, rollout step 2): keep only these answers, so
+ * the message and the marker name the answers that this delivery carries, and no
+ * answer that came in after the delivery. @ai
+ */
+function onlyIds(r) {
+  const want = str('ids');
+  if (!want) return r;
+  const ids = new Set(want.split(',').map(Number).filter(Boolean));
+  return {...r, pending: r.pending.filter(a => ids.has(a.id))};
+}
+
 function readOne(n) {
   const issue = getIssue(n);
   const names = (issue.labels || []).map(l =>
     typeof l === 'string' ? l : l.name,
   );
-  if (!names.includes(SESSION_LABEL))
-    usage(`#${n} has no ${SESSION_LABEL} label`);
-  const r = readItem(issue);
-  if (!r.item.session) usage(`#${n} has no "- session: local_…" line`);
+  // An owner-queue item that no session filed: the live Dispatcher starts a session
+  // for an owner answer that needs one (routeAnswer; owner, 2026-12-10). @ai
+  if (!names.includes(SESSION_LABEL) && !names.includes(LABEL))
+    usage(`#${n} has no ${SESSION_LABEL} or ${LABEL} label`);
+  const r = onlyIds(readItem(issue));
+  if (names.includes(SESSION_LABEL) && !r.item.session)
+    usage(`#${n} has no "- session: local_…" line`);
   return r;
+}
+
+/**
+ * `route <n>`: does the newest owner answer on the item go to a session? The same
+ * rules as the live Dispatcher (answeredFrom). The Steward runs it before it acts on
+ * an owner answer, so the two never act on the same answer.
+ */
+function route() {
+  const issue = getIssue(issueNumber());
+  const names = (issue.labels || []).map(l =>
+    typeof l === 'string' ? l : l.name,
+  );
+  const r = readItem(issue);
+  let why = '';
+  const hit = names.includes(SESSION_LABEL)
+    ? []
+    : answeredFrom([issue], {
+        owner,
+        bot: botLogin(),
+        onSkip: (_n, w) => {
+          why = w;
+        },
+      });
+  const res = {
+    number: issue.number,
+    session: names.includes(SESSION_LABEL) || hit.length > 0,
+    why: names.includes(SESSION_LABEL)
+      ? 'a session filed this item (from:session)'
+      : hit.length
+      ? hit[0].route
+      : why || 'no owner answer that the Dispatcher takes',
+    dispatched: r.dispatched.length > 0,
+  };
+  if (flags.json) console.log(JSON.stringify(res, null, 2));
+  else
+    console.log(
+      `#${res.number}: ${res.session ? 'session' : 'steward'} (${res.why})${
+        res.dispatched ? '; a dispatch marker is on the item' : ''
+      }`,
+    );
 }
 
 /** The newest close note of the session: on its work-order issue (W3, `holder:`). */
@@ -124,13 +191,18 @@ function closeNoteFor(session) {
   return best;
 }
 
-/** The times of the new-session markers on every `from:session` item of the last hour. */
+/** The times of the new-session markers on every owner-queue or `from:session` item of the last hour. */
 function recentStarts() {
   const since = new Date(Date.now() - 3600000).toISOString();
   const out = [];
-  for (const issue of listIssues({state: 'all', labels: SESSION_LABEL, since}))
-    for (const d of readItem(issue).dispatched)
-      if (d.mode === 'new-session') out.push(d.at);
+  const seen = new Set();
+  for (const label of [SESSION_LABEL, LABEL])
+    for (const issue of listIssues({state: 'all', labels: label, since})) {
+      if (seen.has(issue.number)) continue;
+      seen.add(issue.number);
+      for (const d of readItem(issue).dispatched)
+        if (d.mode === 'new-session') out.push(d.at);
+    }
   return out;
 }
 
@@ -177,7 +249,7 @@ function message() {
     }
   }
   const closeNote =
-    mode === 'new-session' || mode === 'owner-item'
+    (mode === 'new-session' || mode === 'owner-item') && r.item.session
       ? closeNoteFor(r.item.session)
       : null;
   console.log(
@@ -205,7 +277,7 @@ function mark() {
   try {
     body = dispatchMarker({
       ids: r.pending.map(a => a.id),
-      session: r.item.session,
+      session: r.item.session || 'none',
       mode,
       to,
       at: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
@@ -227,6 +299,7 @@ try {
   if (cmd === 'pending') listPending();
   else if (cmd === 'message') message();
   else if (cmd === 'mark') mark();
+  else if (cmd === 'route') route();
   else usage();
 } catch (e) {
   console.error(

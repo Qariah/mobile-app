@@ -135,24 +135,44 @@ describe('laneReasons', () => {
     );
   });
 
-  it('app code, native code, .maestro/ or package.json go through the train', () => {
+  it('L3 (2026-12-10): app code, .maestro/ and planning/ are in the session lane', () => {
     const pr = basePr();
     for (const p of [
       'services/audio/x.ts',
-      'ios/Podfile.lock',
+      'components/player/Foo.tsx',
+      'config/featureFlags.ts',
       '.maestro/flows/smoke/a.yaml',
-      'package.json',
       'planning/x.md',
+      'modules/qariah-memory/index.ts',
+    ])
+      assert.deepEqual(laneReasons(pr, ['scripts/a.mjs', p], policy), [], p);
+  });
+
+  it('L3: native code, config plugins, package.json and lock files go through the train', () => {
+    const pr = basePr();
+    for (const p of [
+      'ios/Podfile.lock',
+      'android/app/build.gradle',
+      'modules/bayaan-car/ios/BayaanCar.swift',
+      'modules/x/android/src/main/AndroidManifest.xml',
+      'plugins/withQariahLeanStart.js',
+      'package.json',
+      'package-lock.json',
+      'yarn.lock',
     ]) {
       const r = laneReasons(pr, ['scripts/a.mjs', p], policy);
       assert.equal(r.length, 1, p);
-      assert.match(r[0], /only scripts\/, docs\/, \.github\/ merge/);
+      assert.match(r[0], /goes through the train, L3/);
     }
   });
 
-  it('a rename from app code into scripts/ goes through the train', () => {
+  it('a rename from native code into scripts/ goes through the train', () => {
     // changedPaths keeps the old path of a rename.
-    const r = laneReasons(basePr(), ['scripts/x.ts', 'services/x.ts'], policy);
+    const r = laneReasons(
+      basePr(),
+      ['scripts/x.swift', 'ios/Qariah/x.swift'],
+      policy,
+    );
     assert.equal(r.length, 1);
   });
 
@@ -253,11 +273,11 @@ describe('run', () => {
     assert.match(line(r), /^loop-lane-merge: MERGED #1271 qariah\/fix-1255/);
   });
 
-  it('does not merge a PR that changes app code', () => {
+  it('does not merge a PR that changes native code (L3)', () => {
     const {calls, deps} = fakeDeps(
       basePr({
-        paths: ['scripts/a.mjs', 'services/b.ts'],
-        files: ['scripts/a.mjs', 'services/b.ts'],
+        paths: ['scripts/a.mjs', 'ios/Qariah/b.swift'],
+        files: ['scripts/a.mjs', 'ios/Qariah/b.swift'],
       }),
     );
     const [r] = run([1271], {policy, dry: false, deps});

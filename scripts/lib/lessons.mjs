@@ -39,7 +39,9 @@ export function parseLedger(text) {
       try {
         o = JSON.parse(line);
       } catch (e) {
-        throw new Error(`lessons.ndjson line ${i + 1}: not JSON (${e.message})`);
+        throw new Error(
+          `lessons.ndjson line ${i + 1}: not JSON (${e.message})`,
+        );
       }
       out.push(o);
     });
@@ -244,5 +246,32 @@ export function guardOrderBody(l, {holder = 'qariah-daily-digest'} = {}) {
     `scope: Add a guard that stops "${l.title}", with a test; set ${l.id} to guarded in the ledger.`,
     '',
     `When the guard merges: \`node scripts/lessons.mjs guard ${l.id} --guard="<path and its test>"\`.`,
+  ].join('\n');
+}
+
+/**
+ * Where the guard of a lesson goes (owner, 2026-12-10, "A B C": app bugs first). While the
+ * guard review issue (`lessons.guardReview.issue` of docs/operations/auto-sprint-policy.json,
+ * #1542) is open, a guard is one line on that issue, not a new work order. The review decides
+ * for each line: keep the guard (a work order), keep a sentence, or drop it.
+ * review = {number, state} | null (null: no review is set, or it could not be read)
+ * → {route: 'review'|'order', why}
+ */
+export function guardRoute(review) {
+  if (review && review.number && review.state === 'open')
+    return {
+      route: 'review',
+      why: `the guard review #${review.number} is open: the guard is a line on it, not a work order`,
+    };
+  return {route: 'order', why: 'no open guard review'};
+}
+
+/** The line on the guard review issue for one lesson (one comment; the marker stops a repeat). */
+export function guardReviewLine(l) {
+  return [
+    `<!-- lesson-guard ${l.id} -->`,
+    `- ${l.id} — ${l.title} (${l.occurrences.length} occurrences, the last on ${
+      l.occurrences[l.occurrences.length - 1]?.date || 'unknown'
+    }). Metric: \`${l.metric || 'none'}\`. The review decides: a guard work order, a sentence, or drop it.`,
   ].join('\n');
 }

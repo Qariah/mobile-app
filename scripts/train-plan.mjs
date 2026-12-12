@@ -17,9 +17,11 @@
 //      areas in the plan file" (the fallback);
 //   4. lists the open PRs the train may adopt (an upstream sync, a Lane: train PR, a loop
 //      draft), checks each with scripts/local-pr-checks.mjs (skip with --no-checks), and
-//      picks the change sets in the policy order (scripts/lib/train.mjs): up to
-//      train.maxChangeSetsPerRun, the first train.changeSetsPerRun "planned" and the rest
-//      "if time allows" (each change set carries `tier`);
+//      picks the change sets in the policy order (scripts/lib/train.mjs pickChangeSets):
+//      train:carry first, then bugs first (decision A, owner 2026-12-10; the labels of the PR
+//      and of the issues it links, scripts/lib/work-priority.mjs), with no count limit
+//      (2026-12-10: train.changeSetsPerRun and maxChangeSetsPerRun are null); a PR whose
+//      linked issues all have a fixed-in:* label waits;
 //   5. prints the action: run, or skip (nothing new).
 // Exit 0 = run, 3 = skip, 1 = an error. --out writes the JSON to a file too.
 //
@@ -61,6 +63,7 @@ import {
   touchesNative,
   trainAction,
 } from './lib/train.mjs';
+import {linkedIssues} from './lib/work-priority.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const tree = join(here, '..');
@@ -288,11 +291,45 @@ function openPrs() {
       '--limit',
       '100',
       '--json',
-      'number,title,isDraft,headRefName,body,labels,mergeable,url',
+      'number,title,isDraft,headRefName,body,labels,mergeable,url,files',
     ],
     {encoding: 'utf8'},
   );
   return JSON.parse(out);
+}
+
+const issueCache = new Map();
+/** The issues that a PR body links, with their labels ([] when one cannot be read). */
+function linkedOf(body) {
+  const out = [];
+  for (const n of linkedIssues(body)) {
+    if (!issueCache.has(n)) {
+      try {
+        issueCache.set(
+          n,
+          JSON.parse(
+            execFileSync(
+              'gh',
+              [
+                'issue',
+                'view',
+                String(n),
+                '--repo',
+                REPO,
+                '--json',
+                'number,labels',
+              ],
+              {encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore']},
+            ),
+          ),
+        );
+      } catch {
+        issueCache.set(n, null);
+      }
+    }
+    if (issueCache.get(n)) out.push(issueCache.get(n));
+  }
+  return out;
 }
 
 function green(n) {
@@ -334,14 +371,18 @@ try {
       pr.mergeable === 'MERGEABLE'
         ? true
         : pr.mergeable === 'CONFLICTING'
-        ? false
-        : null;
+          ? false
+          : null;
     candidates.push({
       number: pr.number,
       title: pr.title,
       url: pr.url,
       kind,
       mergeable,
+      labels: pr.labels || [],
+      branch: pr.headRefName,
+      paths: (pr.files || []).map(f => f.path),
+      linked: linkedOf(pr.body),
       green: flag('no-checks') ? null : green(pr.number),
     });
   }
@@ -349,6 +390,7 @@ try {
     train: trainPolicy,
     adopt,
     unchecked: flag('no-checks'),
+    policy,
   });
   const runners = trainPolicy.caseRunners || {};
   const withRunner = cs => {
@@ -457,16 +499,18 @@ try {
         take
           .map(
             c =>
-              `#${c.number} ${c.kind} (${
-                c.tier === 'planned' ? 'planned' : 'if time allows'
-              })`,
+              `#${c.number} ${c.kind} class ${c.workClass}${
+                c.carried ? ' carried' : ''
+              } (${c.tier === 'planned' ? 'planned' : 'if time allows'})`,
           )
           .join(', ') || 'none'
       }`,
     );
     console.log(
-      `  limits: ${plan.changeSetLimits.planned} planned, at most ${
-        plan.changeSetLimits.max
+      `  limits: ${
+        Number.isFinite(plan.changeSetLimits.max)
+          ? `${plan.changeSetLimits.planned} planned, at most ${plan.changeSetLimits.max}`
+          : 'no count limit (2026-12-10)'
       }; each only while the run is younger than ${
         plan.changeSetLimits.stopNewChangeSetsAfterMinutes ?? '∞'
       } min and disk-floor.sh build passes`,

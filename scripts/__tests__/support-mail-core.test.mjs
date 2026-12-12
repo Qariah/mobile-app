@@ -6,13 +6,21 @@
 import assert from 'node:assert/strict';
 import {describe, it} from 'node:test';
 import {
+  GREETING_RE,
+  INTRO_RE,
   KEY_MARKER,
+  SIGN_OFF,
+  SIGN_OFF_INLINE,
+  SIGN_OFF_LINE,
+  STREET_RE,
+  STREET_SUFFIX,
   THREAD_MARKER,
   appendMessage,
   autoReplyReason,
   buildIssue,
   buildQuery,
   bodyOf,
+  caseless,
   classifyMessage,
   contentKey,
   defang,
@@ -830,4 +838,146 @@ describe('review follow-ups', () => {
       /-subject:"qariah owner queue"/,
     );
   });
+});
+
+// Issue #1521: Node 22 rejected the inline modifier group `(?i:…)`, so this
+// module did not load there. caseless() replaced the five groups. These tests
+// run on every Node version; CI also runs this file on Node 22.
+describe('case-insensitive parts without (?i:…) (#1521)', () => {
+  it('no regex source holds an inline modifier group', () => {
+    for (const re of [
+      STREET_RE,
+      SIGN_OFF_LINE,
+      SIGN_OFF_INLINE,
+      INTRO_RE,
+      GREETING_RE,
+    ])
+      assert.doesNotMatch(re.source, /\(\?-?[ims]+(?:-[ims]+)?:/);
+  });
+  it('caseless() gives a class of the cases for each letter', () => {
+    assert.equal(caseless('Rd'), '[Rr][dD]');
+    assert.equal(caseless('(?:a|b)\\s*'), '(?:[aA]|[bB])\\s*');
+    assert.equal(caseless('st', {unicode: true}), '[sSſ][tT]');
+    assert.equal(caseless('ß', {unicode: true}), '[ßẞ]');
+    assert.equal(caseless("m'a"), "[mM]'[aA]");
+    assert.throws(() => caseless('[a]'), /character class/);
+    assert.throws(() => caseless('(?=a)'), /unsupported group/);
+  });
+  const cases = [
+    ['Visit 12 Main ST today', 'Visit [address] today'],
+    ['Visit 12 Main st today', 'Visit [address] today'],
+    ['Send to 7 Rose Straße, please', 'Send to [address], please'],
+    ['Kind Regards,\nJane Doe', 'Kind Regards,\n[name]'],
+    ['KIND REGARDS\nJane Doe', 'KIND REGARDS\n[name]'],
+    ['jazakallahu khairan\nJane Doe', 'jazakallahu khairan\n[name]'],
+    ['THANKS - Jane Doe', 'THANKS - [name]'],
+    ['Jazakallah Khair - Jane', 'Jazakallah Khair - [name]'],
+    ['My Name Is Jane', 'My Name Is [name]'],
+    ['ICH HEIßE Jane', 'ICH HEIßE [name]'],
+    ["JE M'APPELLE Jane", "JE M'APPELLE [name]"],
+    ['HELLO Jane, the app stops.', 'HELLO [name], the app stops.'],
+    ['Dear Jane:', 'Dear [name]:'],
+    // The name part stays case-sensitive: it needs a capital letter.
+    ['my name is jane', 'my name is jane'],
+    ['hello jane, the app stops.', 'hello jane, the app stops.'],
+    ['thanks - jane', 'thanks - jane'],
+  ];
+  for (const [input, want] of cases)
+    it(`redact(${JSON.stringify(input)})`, () => {
+      assert.equal(redact(input), want);
+    });
+
+  // On a Node version that has `(?i:…)` (23 and later), compare each new
+  // regex with the old one on each BMP character and on a corpus.
+  let modifiers = true;
+  try {
+    new RegExp('(?i:a)');
+  } catch {
+    modifiers = false;
+  }
+  const old = () => ({
+    STREET_RE: new RegExp(
+      `\\b\\d{1,6}[A-Za-z]?,?\\s+(?:[A-Z\\u00C0-\\u024F][\\p{L}'.-]*\\s+){0,4}(?i:${STREET_SUFFIX})\\b\\.?(?:,?\\s+(?:Apt|Apartment|Suite|Ste|Unit|Flat|#)\\.?\\s*[\\w-]+)?`,
+      'gu',
+    ),
+    SIGN_OFF_LINE: new RegExp(`^\\s*(?i:${SIGN_OFF})\\s*[,!.]*\\s*$`),
+    SIGN_OFF_INLINE: new RegExp(
+      `^(\\s*(?i:${SIGN_OFF})\\s*[,!.-]+\\s*)([\\p{Lu}][\\p{L}'.-]*(?:\\s+[\\p{Lu}][\\p{L}'.-]*){0,2})\\s*$`,
+      'u',
+    ),
+    INTRO_RE: new RegExp(
+      `\\b((?i:my name is|my name's|name is|call me|ismi|je m'appelle|me llamo|ich heiße|ich heisse)\\s+)([\\p{Lu}][\\p{L}'.-]*(?:\\s+[\\p{Lu}][\\p{L}'.-]*){0,2})`,
+      'gu',
+    ),
+    GREETING_RE: new RegExp(
+      `^(\\s*(?i:dear|hi|hello|hey)\\s+)([\\p{Lu}][\\p{L}'.-]*(?:\\s+[\\p{Lu}][\\p{L}'.-]*){0,2})(\\s*[,!:])`,
+      'gmu',
+    ),
+  });
+  it(
+    'each letter matches the same characters as (?i:…) did',
+    {skip: !modifiers && 'this Node has no (?i:…)'},
+    () => {
+      const letters = new Set(
+        `${STREET_SUFFIX}${SIGN_OFF}myname'scallisjeappellellamoichheißeheissedearhihellohey`
+          .replace(/\\s|[^\p{L}]/gu, '')
+          .split(''),
+      );
+      for (const flags of ['', 'u']) {
+        for (const l of letters) {
+          const was = new RegExp(`^(?i:${l})$`, flags);
+          const now = new RegExp(`^${caseless(l, {unicode: !!flags})}$`, flags);
+          for (let cp = 0; cp <= 0xffff; cp++) {
+            if (cp >= 0xd800 && cp <= 0xdfff) continue;
+            const ch = String.fromCharCode(cp);
+            if (was.test(ch) !== now.test(ch))
+              assert.fail(`${l} /${flags}: U+${cp.toString(16)} differs`);
+          }
+        }
+      }
+    },
+  );
+  it(
+    'the five regexes match the same text as the old ones',
+    {skip: !modifiers && 'this Node has no (?i:…)'},
+    () => {
+      const now = {
+        STREET_RE,
+        SIGN_OFF_LINE,
+        SIGN_OFF_INLINE,
+        INTRO_RE,
+        GREETING_RE,
+      };
+      const was = old();
+      const corpus = [
+        ...cases.map(c => c[0]),
+        '12 Oak Avenue Apt 4',
+        '99 Elm RD.',
+        '5 Kelvin Kaddesi',
+        '1 Big ſtreet',
+        'Best wishes!',
+        'BEST',
+        'Thank You So Much,',
+        'WASSALAM - Ali Khan',
+        'Call Me Sam',
+        'ICH HEIẞE Jane',
+        'Me Llamo Ana',
+        'Hey Sam!',
+        'hi\tSam:',
+        'hello Jane',
+      ];
+      for (const [k, re] of Object.entries(now))
+        for (const text of corpus) {
+          const a = re.global ? [...text.matchAll(re)] : [text.match(re)];
+          const b = was[k].global
+            ? [...text.matchAll(was[k])]
+            : [text.match(was[k])];
+          assert.deepEqual(
+            a.map(m => m && [...m]),
+            b.map(m => m && [...m]),
+            `${k} on ${JSON.stringify(text)}`,
+          );
+        }
+    },
+  );
 });

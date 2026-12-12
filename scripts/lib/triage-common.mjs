@@ -19,15 +19,21 @@ import {existsSync, writeFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {MAX_BODY, planFold} from './incident-fold.mjs';
+import {ghEnvFor} from './gh-identity.mjs';
 
 export const GH_REPO = process.env.GH_REPO || 'omar-zarka/qariah-v2';
 
-export function gh(args, {input} = {}) {
+// A `gh` call that is not `gh api` and not a read writes: it goes through the
+// identity helper (scripts/lib/gh-identity.mjs, the bot when it is set up). @ai
+const GH_READS = /^(view|list|status|diff|checks)$/;
+
+export function gh(args, {input, as} = {}) {
+  const write = args[0] !== 'api' && !GH_READS.test(String(args[1] || ''));
   try {
     return execFileSync('gh', args, {
       encoding: 'utf8',
       input,
-      env: process.env,
+      env: ghEnvFor({write, as, repo: GH_REPO}).env,
       stdio: ['pipe', 'pipe', 'pipe'],
     }).trim();
   } catch (e) {
@@ -94,7 +100,9 @@ function ghOnce(method, path, query, o) {
     out = execFileSync('gh', a, {
       encoding: 'utf8',
       input: o.body !== undefined ? JSON.stringify(o.body) : undefined,
-      env: process.env,
+      // Every write (POST, PATCH, PUT, DELETE) gets the identity of
+      // scripts/lib/gh-identity.mjs: the bot when it is set up, else the owner. @ai
+      env: ghEnvFor({write: method !== 'GET', as: o.as, repo: GH_REPO}).env,
       stdio: ['pipe', 'pipe', 'pipe'],
       maxBuffer: 64 * 1024 * 1024,
       timeout: o.timeout || 120000,
@@ -114,7 +122,9 @@ function ghOnce(method, path, query, o) {
  * One REST call through `gh api`.
  * @param {string} path  e.g. `repos/${GH_REPO}/issues`
  * @param {{method?:string, query?:Record<string,string|number>, body?:object,
- *   paginate?:boolean, timeout?:number}} [o]
+ *   paginate?:boolean, timeout?:number, as?:'owner'}} [o]
+ *   as       — 'owner': a write that records the owner's own words keeps the
+ *              owner's login (scripts/lib/gh-identity.mjs)
  *   query    — sent as URL parameters (GET only)
  *   body     — sent as the JSON request body (POST, PATCH, PUT, DELETE)
  *   paginate — read every page (100 items each, see collectPages); the
@@ -187,6 +197,7 @@ function slimIssue(i) {
     body: i.body || '',
     state: i.state,
     url: i.html_url,
+    author: {login: (i.user && i.user.login) || ''},
     labels: (i.labels || []).map(l =>
       typeof l === 'string' ? {name: l} : {name: l.name},
     ),
@@ -236,6 +247,7 @@ export function commentOnIssue(n, body, opts) {
   return ghApi(`repos/${GH_REPO}/issues/${n}/comments`, {
     method: 'POST',
     body: {body},
+    as: opts && opts.as,
   }).html_url;
 }
 
@@ -260,9 +272,9 @@ export function removeIssueLabel(n, label) {
 }
 
 /** Like `gh issue close --reason <r> --comment <c>`: the comment first, then the close. */
-export function closeIssue(n, {reason = 'completed', comment} = {}) {
+export function closeIssue(n, {reason = 'completed', comment, as} = {}) {
   guardWrite(`close #${n}`);
-  if (comment) commentOnIssue(n, comment);
+  if (comment) commentOnIssue(n, comment, {as});
   ghApi(`repos/${GH_REPO}/issues/${n}`, {
     method: 'PATCH',
     body: {

@@ -14,6 +14,7 @@ import {
   getSurahNameChar,
   getQCFSurahNameChar,
 } from '@/constants/surahNameGlyphs';
+import {releaseParagraphBuilder} from '@/utils/skiaParagraphBuilder'; // @ai Qariah (#1343)
 
 /** 'withIcon' — QCF font, single glyph includes decorative "سورة" icon.
  *  'withoutIcon' — V4 font, name-only glyph + separate icon glyph. */
@@ -97,6 +98,7 @@ const SkiaSurahHeader: React.FC<SkiaSurahHeaderProps> = ({
     builder.addText(qcfNameStr);
     builder.pop();
     const p = builder.build();
+    releaseParagraphBuilder(builder); // @ai Qariah (#1343)
     p.layout(pageWidth);
     return p;
   }, [qcfNameStr, fontMgr, nameColor, nameFontSize, pageWidth]);
@@ -146,6 +148,7 @@ const SkiaSurahHeader: React.FC<SkiaSurahHeaderProps> = ({
     builder.addText(SURAH_ICON_CHAR);
     builder.pop();
     const p = builder.build();
+    releaseParagraphBuilder(builder); // @ai Qariah (#1343)
     p.layout(pageWidth);
     return p;
   }, [variant, fontMgr, nameColor, nameFontSize, pageWidth]);
@@ -161,6 +164,7 @@ const SkiaSurahHeader: React.FC<SkiaSurahHeaderProps> = ({
     builder.addText(v4NameStr);
     builder.pop();
     const p = builder.build();
+    releaseParagraphBuilder(builder); // @ai Qariah (#1343)
     p.layout(pageWidth);
     return p;
   }, [v4NameStr, fontMgr, nameColor, nameFontSize, pageWidth]);

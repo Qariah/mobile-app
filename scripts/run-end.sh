@@ -39,7 +39,8 @@
 # the GraphQL that `gh issue list|create|comment` and `gh repo view` use. Pinning has no
 # REST call; it is best effort.
 #
-# RUN_END_DRY_RUN=1 prints the line and the target issue, and does not post.
+# RUN_END_DRY_RUN=1 prints the line and the target issue, and does not post. A dry run does
+# not end the run: the run-limits hook writes no .last.json for it (retro W49 change 2, #1562).
 # Exit 0 = posted. Exit 1 = the line did not post (the script prints it; put it in the report).
 set -uo pipefail
 
@@ -310,7 +311,7 @@ if [ "${RUN_END_DRY_RUN:-}" = "1" ]; then
   else
     echo "run-end: dry run, not posted (target: a new issue \"$title\")"
   fi
-  run_over
+  echo "run-end: dry run: the run is NOT over (the run-limits hook does not end a run on RUN_END_DRY_RUN=1)."
   exit 0
 fi
 

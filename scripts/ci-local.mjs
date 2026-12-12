@@ -37,6 +37,8 @@ export const STEPS = [
   ['test.yml', 'Jest'],
   ['qariah-checks.yml', 'Script tests (node --test)'],
   ['qariah-checks.yml', 'Guard hook tests'],
+  // Off CI this runs on the local Node, not on Node 22 (issue #1521).
+  ['qariah-checks.yml', 'Support-mail tests on Node 22'],
 ];
 
 // Steps that CI needs and a local checkout does not (or does differently).

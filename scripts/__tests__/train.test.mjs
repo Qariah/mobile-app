@@ -179,19 +179,53 @@ test('pickChangeSets: an upstream sync rides alone', () => {
 });
 
 // 2026-11-28: the owner asked the train to take more than 3 change sets when
-// the disk and the time limit allow.
-test('the policy plans 3 change sets, allows 6, and stops new ones at 300 min', () => {
-  assert.deepEqual(changeSetLimits(policy.train), {planned: 3, max: 6});
+// the disk and the time limit allow. 2026-12-10 ("more train slots"): no count limit.
+test('the policy has no count limit and stops new change sets at 300 min (2026-12-10)', () => {
+  assert.equal(policy.train.changeSetsPerRun, null);
+  assert.equal(policy.train.maxChangeSetsPerRun, null);
+  assert.deepEqual(changeSetLimits(policy.train), {
+    planned: Infinity,
+    max: Infinity,
+  });
   assert.equal(policy.train.stopNewChangeSetsAfterMinutes, 300);
+  assert.match(policy.train.changeSetLimitsNote, /2026-12-10/);
   // The close-out after the last start must still fit in the wall limit.
   assert.ok(
     policy.runLimits.autoSprint.maxWallMinutes -
       policy.train.stopNewChangeSetsAfterMinutes >=
       180,
   );
+  // With no count limit, only the time and the disk stop the next change set.
+  assert.equal(
+    mayAdoptNext({
+      elapsedMinutes: 100,
+      diskOk: true,
+      index: 40,
+      train: policy.train,
+    }).adopt,
+    true,
+  );
+  assert.equal(
+    mayAdoptNext({
+      elapsedMinutes: 300,
+      diskOk: true,
+      index: 0,
+      train: policy.train,
+    }).adopt,
+    false,
+  );
+  assert.equal(
+    mayAdoptNext({
+      elapsedMinutes: 10,
+      diskOk: false,
+      index: 0,
+      train: policy.train,
+    }).adopt,
+    false,
+  );
 });
 
-test('changeSetLimits: no max, or a max below the plan, is the plan', () => {
+test('changeSetLimits: no max, or a max below the plan, is the plan; none at all is no limit', () => {
   assert.deepEqual(changeSetLimits({changeSetsPerRun: 3}), {
     planned: 3,
     max: 3,
@@ -200,7 +234,11 @@ test('changeSetLimits: no max, or a max below the plan, is the plan', () => {
     changeSetLimits({changeSetsPerRun: 3, maxChangeSetsPerRun: 2}),
     {planned: 3, max: 3},
   );
-  assert.deepEqual(changeSetLimits({}), {planned: 3, max: 3});
+  assert.deepEqual(changeSetLimits({}), {planned: Infinity, max: Infinity});
+  assert.deepEqual(
+    changeSetLimits({changeSetsPerRun: null, maxChangeSetsPerRun: null}),
+    {planned: Infinity, max: Infinity},
+  );
 });
 
 test('pickChangeSets: takes up to the max, the first ones planned, the rest if time allows', () => {
@@ -358,9 +396,8 @@ test('train-bisect.mjs names the merge that broke the test', () => {
 
 // A second train on one day (2026-11-27: a test train in the morning, the evening train).
 test('runNames: the first train of a day, then -2, -3; newestGreenTag reads the suffix', async () => {
-  const {runNames, newestGreenTag, trainNameOrder} = await import(
-    '../lib/train.mjs'
-  );
+  const {runNames, newestGreenTag, trainNameOrder} =
+    await import('../lib/train.mjs');
   const pol = {
     branch: 'train/{YYYY-MM-DD}',
     worktree: '../qariah-v2-train-{YYYY-MM-DD}',

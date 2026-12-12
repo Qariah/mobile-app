@@ -1,0 +1,21 @@
+# @ai
+# MSH-02 helper: go to Mushaf + Horizontal and assert that the reader still shows page ${PAGE}.
+# Only the horizontal Mushaf pager gives each page an id (`mushaf-page-<n>`, main.tsx). The pager
+# mounts at the reader's current page, so a vertical reader that lost the page shows page 1 here.
+appId: com.qariah.app
+---
+- runFlow:
+    file: msh02-pick.yaml
+    env:
+      OPT: 'Mushaf'
+- runFlow:
+    file: msh02-pick.yaml
+    env:
+      OPT: 'Horizontal'
+- extendedWaitUntil:
+    visible:
+      id: 'mushaf-page-${PAGE}'
+    timeout: 15000
+    label: 'MSH-02 ${STEP}: the reader keeps page ${PAGE}'
+- assertNotVisible:
+    id: 'mushaf-page-1'

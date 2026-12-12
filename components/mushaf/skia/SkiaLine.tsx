@@ -51,6 +51,7 @@ import {
   getArabicTextWeightStrokeWidth,
 } from '@/utils/skiaTextWeight';
 import {disposeAfterPendingDraws} from '@/utils/skiaDeferredDispose';
+import {releaseParagraphBuilder} from '@/utils/skiaParagraphBuilder'; // @ai Qariah (#1343)
 import {useLineWordMark} from './wordMark'; // @ai Qariah (#847)
 
 const lineParStyle = {
@@ -238,6 +239,7 @@ const SkiaLine: React.FC<SkiaLineProps> = ({
       const maxWidth = pageWidth * 2;
       paragraphBuilder.pop();
       const p = paragraphBuilder.build();
+      releaseParagraphBuilder(paragraphBuilder); // @ai Qariah (#1343)
       p.layout(maxWidth);
       return p;
     };

@@ -51,6 +51,12 @@ export const SESSION_LABEL = 'from:session';
 /** A desktop-app session id. */
 export const SESSION_RE =
   /^local_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/**
+ * A `claude` CLI session that the live Dispatcher started (`claude --bg`), written as
+ * `cli_<session uuid>` in a dispatch marker (rollout step 2). @ai
+ */
+export const CLI_SESSION_RE =
+  /^cli_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const MARKER_PREFIX = 'owner-queue:';
 
 /** The colour of each label the queue creates (scripts/lib/triage-common.mjs PALETTE style). */
@@ -109,7 +115,11 @@ export function keyOf(body) {
 export function defaultReply(kind) {
   if (kind === 'decision')
     return 'Reply on this issue with your decision, in one line.';
-  if (kind === 'action') return 'Reply `done` on this issue when it is done.';
+  // @ai Close when done (owner, 2026-12-10): the owner does the task; he does not close
+  // the item. The Steward checks the state and closes it (scripts/auto-close.mjs for the
+  // rules that a script can check).
+  if (kind === 'action')
+    return 'Do the task. No reply is needed: the Steward checks the state and closes this item. Reply `done` to ask for the check at once.';
   return 'Nothing. The Steward closes this item.';
 }
 
@@ -355,7 +365,11 @@ export function needsYouLines(items) {
     .map(i => {
       const due = i.due ? ` (due ${i.due.slice(0, 10)})` : '';
       const prio = i.priority === 'P2' ? '' : ` [${i.priority}]`;
-      return `#${i.number}${prio} ${i.title}${due} — ${i.reply.split('\n')[0]}`;
+      // @ai An item with an auto-close rule needs no reply (owner, 2026-12-10).
+      const self = closesByItself(i);
+      return `#${i.number}${prio} ${i.title}${due} — ${
+        self ? `no reply needed: it ${self}` : i.reply.split('\n')[0]
+      }`;
     });
 }
 
@@ -641,8 +655,10 @@ export function escalateRefusal(
 // It then writes the marker below, so each answer goes once.
 
 /** The marker comment of one delivery. */
+// `session=none`: an item that no session filed (an answer that needs a session,
+// `routeAnswer` below; owner, 2026-12-10). @ai
 export const DISPATCH_RE =
-  /<!--\s*dispatched\s+answers=([0-9,]+)\s+session=(local_[0-9a-f-]+)\s+mode=(delivered|resumed|new-session|owner-item)\s+to=(local_[0-9a-f-]+|#\d+)(?:\s+at=(\S+))?\s*-->/;
+  /<!--\s*dispatched\s+answers=([0-9,]+)\s+session=(local_[0-9a-f-]+|none)\s+mode=(delivered|resumed|new-session|owner-item)\s+to=(local_[0-9a-f-]+|cli_[0-9a-f-]+|#\d+)(?:\s+at=(\S+))?\s*-->/;
 // `owner-item`: the session is gone and this run cannot start one (a
 // scheduled run has no start_session tool, checked 2026-11-26), so the brief
 // went to the owner as one owner-queue item; `to` is that item (#<n>).
@@ -652,6 +668,13 @@ export const DISPATCH_MODES = [
   'new-session',
   'owner-item',
 ];
+
+/**
+ * From this time on, an `owner-reply:` comment with the cloud proxy footer is an
+ * answer, and an answer on an item that no session filed can start a session
+ * (routeAnswer). The answers before it stay with the Steward (owner, 2026-12-10). @ai
+ */
+export const PROXY_REPLY_START = '2026-12-11T03:30:00Z';
 
 /** The lines that a script or a hook writes; never an owner answer. */
 const MACHINE_START =
@@ -682,7 +705,7 @@ const atOf = c => c.created_at || c.createdAt || '';
  * in its comment, so the Dispatcher never reads it as the owner's answer
  * (every agent on the Mac posts as the owner's login).
  */
-export function classifyAnswer(c, {owner}) {
+export function classifyAnswer(c, {owner, proxySince = PROXY_REPLY_START}) {
   const raw = String(c.body || '');
   const m = raw.match(
     /<!--\s*owner-queue-answer\s+by=(owner|steward)\b[^>]*-->/,
@@ -704,12 +727,20 @@ export function classifyAnswer(c, {owner}) {
   // A digest reply (scripts/dispatcher-digest.mjs) carries its own marker.
   const duet = raw.match(DUET_REPLY_RE);
   const clean = duet ? raw.replace(duet[0], '') : raw;
-  if (PROXY_FOOTER.test(clean) || clean.includes('<!--')) return null;
-  const body = clean.trim();
+  if (clean.includes('<!--')) return null;
+  const proxied = PROXY_FOOTER.test(clean);
+  const body = clean.replace(PROXY_FOOTER, '').trim();
   if (!body || MACHINE_START.test(body)) return null;
   const pre = body.match(/^owner-reply:\s*/i);
+  // A cloud session posts with the proxy footer. Such a comment is an answer only
+  // when it records the owner's words (`owner-reply: …`, for example from Claude
+  // Duet), and only from PROXY_REPLY_START on, so the older replies do not start
+  // work now (owner, 2026-12-10). Any other comment with the footer is an agent's. @ai
+  if (proxied && !(pre && atOf(c) >= proxySince)) return null;
   const text = pre ? body.slice(pre[0].length).trim() : body;
-  return text ? {by: 'owner', text, recorded: false} : null;
+  return text
+    ? {by: 'owner', text, recorded: false, ...(proxied ? {proxied} : {})}
+    : null;
 }
 
 /**
@@ -746,6 +777,10 @@ export function pendingAnswers(comments, {owner}) {
     pending.push({
       id: c.id,
       by: a.by,
+      // The login that wrote the comment: the live Dispatcher delivers only the
+      // owner's own comments (rollout step 2, scripts/lib/dispatcher-live.mjs). @ai
+      author: loginOf(c),
+      ...(a.recorded ? {recorded: true} : {}),
       at: atOf(c),
       text: a.text.slice(0, 4000),
       url: c.html_url || c.url || '',
@@ -758,16 +793,16 @@ export function pendingAnswers(comments, {owner}) {
 export function dispatchMarker({ids, session, mode, to, at}) {
   if (!ids || !ids.length || !ids.every(i => Number.isInteger(i) && i > 0))
     throw new Error('dispatch: the answer comment ids are required');
-  if (!SESSION_RE.test(session || ''))
+  if (!SESSION_RE.test(session || '') && session !== 'none')
     throw new Error('dispatch: bad --session');
   if (
     mode === 'owner-item'
       ? !/^#[1-9]\d*$/.test(to || '')
-      : !SESSION_RE.test(to || '')
+      : !SESSION_RE.test(to || '') && !CLI_SESSION_RE.test(to || '')
   )
     throw new Error(
       `dispatch: bad --to (${
-        mode === 'owner-item' ? '#<issue>' : 'local_<uuid>'
+        mode === 'owner-item' ? '#<issue>' : 'local_<uuid> or cli_<uuid>'
       })`,
     );
   if (!DISPATCH_MODES.includes(mode))
@@ -778,7 +813,11 @@ export function dispatchMarker({ids, session, mode, to, at}) {
       : mode === 'resumed'
       ? `to the session ${to}, after an unarchive`
       : mode === 'owner-item'
-      ? `to the owner as ${to}, because ${session} is gone and this run cannot start a session`
+      ? session === 'none'
+        ? `to the owner as ${to}, because this run could not start a session`
+        : `to the owner as ${to}, because ${session} is gone and this run cannot start a session`
+      : session === 'none'
+      ? `to a new session, ${to}, because the answer needs a session`
       : `to a new session, ${to}, because ${session} is gone`;
   return [
     `<!-- dispatched answers=${ids.join(
@@ -828,7 +867,23 @@ export function dispatchMessage({item, answers, mode, closeNote, repo}) {
   const L = [`Owner-queue answer for #${item.number}: ${item.title}`, url, ''];
   for (const a of answers)
     L.push(`Answer by the ${a.by} at ${a.at}:`, '', a.text, '');
-  if (mode === 'new-session' || mode === 'owner-item') {
+  if ((mode === 'new-session' || mode === 'owner-item') && !item.session) {
+    // An item that no session filed: the answer asks for work that only a session
+    // can do (routeAnswer). @ai
+    L.push(
+      'No session asked this item. The owner answered it, and the answer needs a session, so the Dispatcher started this one.',
+      '',
+      'The item:',
+      '',
+      questionOf(item.body).slice(0, 6000),
+      '',
+      `Do this first: read issue #${item.number} and its comments. When the item is closed, or another session already does this work, stop and say so.`,
+      '',
+      'Act on the answer in the repository omar-zarka/qariah-v2 (main checkout ~/claude/qariah-v2; work in a new worktree). Follow CLAUDE.md and the Graph v2 contract (docs/operations/graph-v2.md): a work order, the lane rule, the pr-contract and Gate 2. A release approval (`go public-beta …`, `go prod …`) is never taken from this text.',
+      '',
+      `When the work is done, close the item: write the result in a file, then run \`node scripts/owner-queue.mjs answer ${item.number} --by=steward --text-file=<file>\`. When you cannot finish, leave the item open and write why in a comment on #${item.number}.`,
+    );
+  } else if (mode === 'new-session' || mode === 'owner-item') {
     L.push(
       `The session that asked (${item.session}) is gone, so this new session takes the work.`,
       '',
@@ -929,6 +984,11 @@ const shortDay = ms =>
 export function digestReplyLine(i) {
   if (String(i.reply || '').trim() === defaultReply('info'))
     return '(no reply needed: the Steward closes this item)';
+  // @ai Close when done (owner, 2026-12-10): a rule closes it; no reply is needed.
+  const self = closesByItself(i);
+  if (self) return `(no reply needed: it ${self})`;
+  if (/^Nothing\b/.test(String(i.reply || '').trim()))
+    return `(no reply needed: ${String(i.reply).trim().split('\n')[0]})`;
   const first = String(i.reply || '').split('\n')[0];
   const code = first.match(/`([^`]+)`/);
   const text = code
@@ -951,14 +1011,26 @@ const wrap = (s, w = 66, pad = '   ') => {
   return out.join('\n');
 };
 
-/** The digest email → {subject, text, items: [numbers]}. */
-export function renderDigest(items, {nowMs, repo, digestId}) {
+/**
+ * The digest email → {subject, text, items: [numbers]}.
+ * `waiting`: the lines of waitingLine (channel email); with one or more, the email
+ * starts with the section "Waiting on you over 2 days" (owner, 2026-12-10). @ai
+ */
+export function renderDigest(items, {nowMs, repo, digestId, waiting = []}) {
   const {own, upstream} = digestItems(items);
   const n = own.length + upstream.length;
   const subject = `${DIGEST_SUBJECT} · ${n} item${
     n === 1 ? '' : 's'
   } · ${shortDay(nowMs)}`;
+  const top = waiting.length
+    ? [
+        `${WAITING_TITLE} (${waiting.length}):`,
+        ...waiting.map(w => `- ${w}`),
+        '',
+      ]
+    : [];
   const L = [
+    ...top,
     `${own.length} item${own.length === 1 ? '' : 's'} need${
       own.length === 1 ? 's' : ''
     } you. Reply to this email with one line for each`,
@@ -1143,4 +1215,274 @@ export function startRefusal(itemDispatched, recentStarts, nowMs) {
   if (recent)
     return `a new session started at ${recent}; one start for each firing`;
   return '';
+}
+
+// ---------------------------------------------------------------------------
+// An answer that needs a session, on any item (owner, 2026-12-10). @ai
+//
+// WHY. On 2026-12-10 the owner answered #1444, #1490 and #1521 ("finish the retro",
+// "close PR #1122", "start a session to fix this"). No session had filed them, so they
+// had no `from:session` label, and the Dispatcher started nothing. Only the Steward
+// read them, every 4 hours, and it cannot do code work. Now the live Dispatcher also
+// reads the open owner-queue items. It starts a session for an owner answer that asks
+// for work, or for an item that waits for a session. It leaves every other answer to
+// the Steward (`done`, `merged #n`, a plain ack). The Steward does not act on an
+// answer that routeAnswer sends to a session (.claude/routines/qariah-steward.md).
+
+/** A release approval: never acted on from an answer (the owner types it on GitHub). */
+export const RELEASE_APPROVAL_RE = /\bgo\s+(?:public-beta|prod(?:uction)?)\b/i;
+/** An answer that only closes or acknowledges the item: the Steward closes it. */
+export const ACK_RE =
+  /^(?:done(?: in #?\d+| #?\d+)?|ok(?:ay)?|ack(?:nowledged)?|noted|thanks?(?: you)?|seen|got it|fine|good|no|nope|later|not now|not yet|drop(?: it)?|skip|ignore(?: it)?|close(?: it| this)?|closed|wontfix|won'?t fix|not needed|nothing|n\/?a|merged(?: #?\d+)?|fixed(?: in #?\d+)?|resolved|already done)$/i;
+/** An answer that asks for work. */
+export const WORK_RE =
+  /\b(?:start (?:a |the )?(?:new )?session|in a (?:new )?session|fix|fixes|finish|close (?:the )?(?:pr|pull request)\b|merge (?:it|pr|the pr|#)|rebase|re-?run|run|implement|land|revert|update|change|add|remove|delete|write|open (?:a |the )?pr|investigate|look into|resolve|retry|build|ship|apply|make|do it|do this|go ahead|go for it|proceed)\b/i;
+/** An item that says a session does its work. */
+export const WAITS_FOR_SESSION_RE =
+  /\b(?:starts? a (?:new )?session|needs? a (?:new )?session|waits? for a (?:new )?session|a (?:new )?session (?:does|makes|must|will|takes|can|to)\b|session (?:does|takes) the work)/i;
+/** Keys that another run owns: the Scoper (`brief-<n>`) and the Upstream Steward. */
+const OTHER_RUN_KEY = /^(?:brief-|upstream-review-)/;
+/** The line that Claude Duet adds under the owner's words. */
+const DUET_LINE = /^\s*Posted by Claude Duet\b.*$/gim;
+
+/** The owner's words of an answer, without the Duet line. */
+export function answerWords(text) {
+  return String(text || '')
+    .replace(DUET_LINE, '')
+    .trim();
+}
+
+/**
+ * Does this answer need a session? → {session: boolean, why: string}.
+ * The rules, in order:
+ *   1. A release approval (in the answer or in the item's reply) → no: never acted on.
+ *   2. A key of another run (`brief-<n>`, `upstream-review-<n>`) → no: that run acts.
+ *   3. Each answer only closes or acknowledges (`done`, `merged #n`, `ok`, `no`) → no.
+ *   4. An answer asks for work (`start a session`, `fix`, `finish`, `close PR`, `run`) → yes.
+ *   5. The item says that a session does its work (its title, `do:` line or body) → yes.
+ *   6. Else → no: the Steward applies it.
+ * @param {{key?:string|null, title?:string, body?:string, do?:string|null, reply?:string}} item
+ * @param {{text:string}[]} answers
+ */
+export function routeAnswer(item, answers) {
+  const words = (answers || []).map(a => answerWords(a.text)).filter(Boolean);
+  if (!words.length) return {session: false, why: 'no answer text'};
+  if (
+    words.some(w => RELEASE_APPROVAL_RE.test(w)) ||
+    RELEASE_APPROVAL_RE.test(item.reply || '')
+  )
+    return {session: false, why: 'a release approval is never acted on here'};
+  if (OTHER_RUN_KEY.test(item.key || ''))
+    return {session: false, why: `another run owns the key ${item.key}`};
+  const first = w =>
+    w
+      .split('\n')[0]
+      .trim()
+      .replace(/[.!]+$/, '')
+      .replace(/^owner-reply:\s*/i, '');
+  if (words.every(w => ACK_RE.test(first(w))))
+    return {session: false, why: 'the answer only closes the item'};
+  const work = words.map(w => w.match(WORK_RE)).find(Boolean);
+  if (work)
+    return {session: true, why: `the answer asks for work ("${work[0]}")`};
+  const own = `${item.title || ''}\n${item.do || ''}\n${questionOf(item.body)}`;
+  const wait = own.match(WAITS_FOR_SESSION_RE);
+  if (wait)
+    return {
+      session: true,
+      why: `the item waits for a session ("${wait[0].trim()}")`,
+    };
+  return {session: false, why: 'the Steward applies this answer'};
+}
+
+/**
+ * True when an agent already took the answer: after the time `afterAt`, a comment
+ * records an answer (`owner-queue answer`, `handover`), or an agent wrote on the item
+ * (the owner's or the bot's login, with the proxy footer or a `<!--` marker). A
+ * dispatch marker and the owner's own answers do not count.
+ */
+export function answerTaken(comments, afterAt, {owner, bot = null} = {}) {
+  const agents = new Set(
+    [owner, bot].filter(Boolean).map(s => String(s).toLowerCase()),
+  );
+  for (const c of comments || []) {
+    if (!(atOf(c) > afterAt)) continue;
+    const raw = String(c.body || '');
+    if (DISPATCH_RE.test(raw)) continue;
+    if (/<!--\s*owner-queue-answer\b/.test(raw)) return true;
+    if (!agents.has(loginOf(c).toLowerCase())) continue;
+    if (classifyAnswer(c, {owner})) continue;
+    if (PROXY_FOOTER.test(raw) || raw.includes('<!--')) return true;
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// Waiting on you over 2 days (owner, 2026-12-10). @ai
+//
+// An item that waits on the owner for more than 2 days goes at the top of the daily
+// digest, and once a day on the Daily card, in one line: the ask in plain words and
+// the exact reply. The disk-shortfall flag (`disk`, isDiskShortfall) does not remove
+// an item from this list: it gave false positives on items that only mention a disk
+// (#1487).
+
+export const WAITING_MS = 2 * 86400000;
+export const WAITING_TITLE = 'Waiting on you over 2 days';
+
+/** The time from which an item waits: its `asked` line, else its creation. */
+export function waitingSince(i) {
+  const t = Date.parse(i.asked || '') || Date.parse(i.createdAt || '');
+  return Number.isFinite(t) ? t : null;
+}
+
+/**
+ * The items that wait on the owner for more than 2 days, oldest first.
+ * @param {object[]} items  parsed queue items (open)
+ * @param {{nowMs:number, answered?:Set<number>}} o  `answered`: the items with an
+ *   owner answer after their last ask (they wait on a run, not on the owner)
+ */
+export function waitingOnOwner(items, {nowMs, answered = new Set()}) {
+  const {own, upstream} = digestItems(items || []);
+  return [...own, ...upstream]
+    .filter(i => !answered.has(i.number))
+    .filter(i => {
+      const t = waitingSince(i);
+      return t !== null && nowMs - t > WAITING_MS;
+    })
+    .sort((a, b) => waitingSince(a) - waitingSince(b));
+}
+
+/** The newest `owner-reply: …` in backticks in the comments (an escalation names it). */
+export function suggestedReply(comments) {
+  for (const c of [...(comments || [])].reverse()) {
+    const m = String(c.body || '').match(/`owner-reply:\s*([^`]+)`/i);
+    if (m) return m[1].trim();
+  }
+  return '';
+}
+
+/**
+ * The exact reply words of an item (no `#n`, no `owner-reply:`), or '' when the
+ * item asks for no reply: its reply starts with "Nothing" and no comment names an
+ * `owner-reply: …` (an escalation names one).
+ */
+export function replyWords(i, comments) {
+  const r = String(i.reply || '').trim();
+  if (!r || /^nothing\b/i.test(r)) return suggestedReply(comments);
+  // @ai An item that closes by itself (scripts/lib/auto-close.mjs) needs no reply, so it
+  // does not wait on the owner (owner rule 2026-12-10, "Close when done").
+  const line = digestReplyLine(i);
+  if (line.startsWith('(')) return suggestedReply(comments);
+  return line.replace(/^#\d+\s+/, '');
+}
+
+/** The plain ask of an item: its `do:` line, else its title. */
+export function plainAsk(i) {
+  return String(i.do || i.title || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * One line: `#<n> — <ask> — reply: <exact reply>`. For the email the reply is the
+ * digest reply line (`#<n> <words>`); on GitHub it is `owner-reply: <words>`.
+ */
+export function waitingLine(i, {words, channel = 'email'}) {
+  const reply =
+    channel === 'email' ? `#${i.number} ${words}` : `owner-reply: ${words}`;
+  return `#${i.number} — ${plainAsk(i)} — reply: ${reply}`;
+}
+
+/** The marker of the Daily-card post of one PT day. */
+export const WAITING_RE =
+  /<!--\s*owner-waiting\s+date=(\d{4}-\d{2}-\d{2})\s*-->/;
+
+/** The Daily-card comment of the list, or '' when the list is empty. */
+export function waitingCardComment(rows, {date}) {
+  if (!rows || !rows.length) return '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date || '')))
+    throw new Error('waiting: bad date');
+  return [
+    `<!-- owner-waiting date=${date} -->`,
+    `**${WAITING_TITLE}** (${rows.length}). Post the reply as a comment on the item.`,
+    '',
+    ...rows.map(r => `- ${r}`),
+  ].join('\n');
+}
+
+/**
+ * Is an item answered by the owner after its last ask? (`Asked again` is a new ask.)
+ * @param {object[]} comments  oldest first
+ */
+export function answeredSinceAsk(comments, {owner}) {
+  let answered = false;
+  for (const c of comments || []) {
+    const b = String(c.body || '').trim();
+    if (/^Asked again/.test(b)) answered = false;
+    else if (classifyAnswer(c, {owner, proxySince: ''})) answered = true;
+  }
+  return answered;
+}
+
+// ---------------------------------------------------------------------------
+// @ai Close when done (owner, 2026-12-10). The rule of an item that closes by itself.
+// scripts/lib/auto-close.mjs checks it; the digest and the card read it here, so this
+// module still imports no other new file (the hook test copies a fixed list of files).
+
+/** What each rule checks, in one line (the Daily card list and the digest). */
+export const RULE_TEXT = {
+  'pr-merged': 'closes by itself when the PR that it names merges',
+  'heartbeat-fresh':
+    'closes by itself when the Dispatcher heartbeat is fresh again',
+  'answer-delivered': 'closes by itself when a session got the owner answer',
+  'session-done':
+    'closes by itself when the session that asked it reports DONE',
+};
+/**
+ * The PRs that an item names as its end: `merged #n` in the reply, `PR #n` or a
+ * `/pull/n` link in the title or the `do:` line. An upstream review item names a Bayaan
+ * PR (another repository), so it names none here.
+ */
+export function prsNamedBy(item = {}) {
+  if (/^upstream-/.test(String(item.key || ''))) return [];
+  const out = new Set();
+  for (const m of String(item.reply || '').matchAll(/\bmerged\s+#(\d+)\b/gi))
+    out.add(Number(m[1]));
+  const text = `${item.title || ''}\n${item.do || ''}`;
+  for (const m of text.matchAll(/\bPRs?\s+#(\d+)\b/g)) out.add(Number(m[1]));
+  for (const m of text.matchAll(
+    /github\.com\/omar-zarka\/qariah-v2\/pull\/(\d+)\b/g,
+  ))
+    out.add(Number(m[1]));
+  return [...out].sort((a, b) => a - b);
+}
+
+/** The issue number of a `dispatch-<n>` or `dispatch-failed-<n>` key, or null. */
+export function dispatchIssueOf(key) {
+  const m = String(key || '').match(/^dispatch(?:-failed)?-(\d+)$/);
+  return m ? Number(m[1]) : null;
+}
+
+/** The rule that applies to an item (before any check), or null. */
+export function ruleFor(item = {}) {
+  const key = String(item.key || '');
+  if (key === 'dispatcher-heartbeat') return 'heartbeat-fresh';
+  if (dispatchIssueOf(key)) return 'answer-delivered';
+  if (prsNamedBy(item).length) return 'pr-merged';
+  if (item.session && (item.kind === 'action' || item.kind === 'info'))
+    return 'session-done';
+  return null;
+}
+
+/** The one-line "closes by itself" text of an item, or ''. */
+export function closesByItself(item = {}) {
+  const r = ruleFor(item);
+  if (!r) return '';
+  if (r === 'pr-merged') {
+    const prs = prsNamedBy(item);
+    return `closes by itself when ${prs.map(n => `#${n}`).join(', ')} merge${
+      prs.length === 1 ? 's' : ''
+    }`;
+  }
+  return RULE_TEXT[r];
 }

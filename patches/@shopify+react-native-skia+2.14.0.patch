@@ -1,0 +1,79 @@
+diff --git a/node_modules/@shopify/react-native-skia/cpp/api/JsiSkParagraphBuilder.h b/node_modules/@shopify/react-native-skia/cpp/api/JsiSkParagraphBuilder.h
+index 93b3cd6..91e52eb 100644
+--- a/node_modules/@shopify/react-native-skia/cpp/api/JsiSkParagraphBuilder.h
++++ b/node_modules/@shopify/react-native-skia/cpp/api/JsiSkParagraphBuilder.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include <memory>
++#include <stdexcept>
+ #include <string>
+ #include <utility>
+ 
+@@ -43,12 +44,21 @@ public:
+   static constexpr const char *CLASS_NAME = "ParagraphBuilder";
+ 
+   std::shared_ptr<JsiSkParagraph> build() {
+-    return std::make_shared<JsiSkParagraph>(getContext(), _builder.get());
++    return std::make_shared<JsiSkParagraph>(getContext(), &builder());
+   }
+ 
+-  void reset() { _builder->Reset(); }
++  void reset() { builder().Reset(); }
+ 
+-  void addText(std::string text) { _builder->addText(text.c_str()); }
++  // Qariah patch (#1343): free the builder and its FontCollection (with the
++  // FontCollection's ParagraphCache) now, not at a later Hermes GC. The
++  // SkJSIInstance type already declares dispose(); only the native class
++  // missed it. A built SkParagraph keeps its own FontCollection reference.
++  void dispose() {
++    _builder.reset();
++    _fontCollection.reset();
++  }
++
++  void addText(std::string text) { builder().addText(text.c_str()); }
+ 
+   void addPlaceholder(JsiOptional<double> width, JsiOptional<double> height,
+                       JsiOptional<double> alignmentParam,
+@@ -63,7 +73,7 @@ public:
+                         : para::TextBaseline::kAlphabetic;
+     para::PlaceholderStyle style(width.value_or(0), height.value_or(0),
+                                  alignment, baseline, offset.value_or(0));
+-    _builder->addPlaceholder(style);
++    builder().addPlaceholder(style);
+   }
+ 
+   void pushStyle(para::TextStyle textStyle,
+@@ -75,14 +85,16 @@ public:
+     if (background.has_value()) {
+       textStyle.setBackgroundPaint(**background);
+     }
+-    _builder->pushStyle(textStyle);
++    builder().pushStyle(textStyle);
+   }
+ 
+-  void pop() { _builder->pop(); }
++  void pop() { builder().pop(); }
+ 
+   static void definePrototype(jsi::Runtime &runtime, jsi::Object &prototype) {
+     installMethod(runtime, prototype, "build", &JsiSkParagraphBuilder::build);
+     installMethod(runtime, prototype, "reset", &JsiSkParagraphBuilder::reset);
++    installMethod(runtime, prototype, "dispose",
++                  &JsiSkParagraphBuilder::dispose);
+     installChainableMethod(runtime, prototype, "addText",
+                            &JsiSkParagraphBuilder::addText);
+     installChainableMethod(runtime, prototype, "addPlaceholder",
+@@ -117,6 +129,13 @@ public:
+   }
+ 
+ private:
++  para::ParagraphBuilder &builder() {
++    if (!_builder) {
++      throw std::runtime_error("Attempted to access a disposed object.");
++    }
++    return *_builder;
++  }
++
+   std::unique_ptr<para::ParagraphBuilder> _builder;
+   sk_sp<para::FontCollection> _fontCollection;
+ };

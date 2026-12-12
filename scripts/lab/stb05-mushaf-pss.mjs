@@ -6,7 +6,7 @@
 // 20, 50, 100, 150, 200, 250 and 300. Pass: PSS at page 300 is 10% or less above page 150,
 // and no low-memory kill.
 //
-// Why page 150 to 300 (#1343, owner choice A on 2026-12-04): the reader's bounded caches and the
+// Why page 150 to 300 (#1343, owner choice A on 2026-12-04; recorded on PR #1438 on 2026-12-08): the reader's bounded caches and the
 // Android allocator fill up over the first pages and then stop. A window that starts at page 20
 // sees that fill and reads it as growth. A leak keeps its slope after page 150; a fill does not.
 // The pages before 150 are still read, to show where the memory went.

@@ -9,6 +9,8 @@
 # It runs `node scripts/dispatcher-shadow.mjs cycle` from the task tree ($QARIAH_TASKS_TREE,
 # default "$HOME/claude/.qariah-tasks"), never from the main checkout (CLAUDE.md, always-on
 # rules). QARIAH_SHADOW=1 makes every GitHub write helper refuse.
+# With QARIAH_DISPATCHER_MODE=live (the plist of `install-dispatcher-shadow.sh --live`),
+# it runs `cycle --live` with no QARIAH_SHADOW: the live Dispatcher of rollout step 2.
 #
 # It appends its output to the log ($QARIAH_DISPATCHER_LOG, default
 # "$HOME/Library/Logs/qariah-dispatcher-shadow.log"), and moves a log bigger than 5 MB to
@@ -40,7 +42,11 @@ cd "$tasks" || {
   echo "$(stamp) dispatcher-shadow-launch: cannot enter $tasks"
   exit 0
 }
-QARIAH_SHADOW=1 "$node_bin" "$script" cycle
+if [ "${QARIAH_DISPATCHER_MODE:-shadow}" = live ]; then
+  env -u QARIAH_SHADOW "$node_bin" "$script" cycle --live
+else
+  QARIAH_SHADOW=1 "$node_bin" "$script" cycle
+fi
 status=$?
 [ "$status" -eq 0 ] || echo "$(stamp) dispatcher-shadow-launch: the cycle exited $status"
 exit 0

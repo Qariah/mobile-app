@@ -184,3 +184,28 @@ published package in a scratch git repo laid out as `node_modules/@tilawa/core`:
 --dst-prefix=b/`, which is what patch-package writes. Do not reinstall the package
 in the repo to do this: its `prepare` script rebuilds it from source that is not
 there. Check the result on a clean copy with `patch-package --error-on-fail`.
+
+# React Native Skia ParagraphBuilder.dispose (#1343)
+
+`@shopify+react-native-skia+2.14.0.patch` installs `dispose()` on the native
+`ParagraphBuilder` (`cpp/api/JsiSkParagraphBuilder.h`). The `SkJSIInstance`
+type already declares `dispose()` for the builder, but 2.14.0 (and Skia `main`
+on 2026-12-04) does not install it, so a JS call throws. `dispose()` frees the
+builder and its FontCollection. After it, each builder method throws
+"Attempted to access a disposed object." A built `SkParagraph` keeps its own
+FontCollection reference and stays valid.
+
+Why: each builder has its own FontCollection, and its ParagraphCache keeps a
+copy of each shaped paragraph. A builder reports 256 bytes to Hermes, so Hermes
+frees it only at a rare GC. The Mushaf reader makes two or more builders for
+each line. On the Pixel 3 (Android 12) about 56 MB of native memory waited for
+a GC at page 100 of STB-05, and the heap kept the pages that it grew into.
+
+Callers use `releaseParagraphBuilder()` (`utils/skiaParagraphBuilder.ts`). It
+checks for `dispose` first, so a binary without the patch and the Jest mocks
+keep the old behaviour. Both iOS and Android build the Skia JSI layer from
+`node_modules`, so no build setting is needed.
+
+Upstream: a candidate for `Shopify/react-native-skia` (not posted). Remove the
+patch at the first Skia version that installs `dispose` on the builder; the
+test `skia-paragraph-builder-dispose.test.ts` then passes without it.

@@ -15,7 +15,9 @@
 //        Read the inputs, name the findings, print the page. With --write: add one
 //        occurrence to each matched lesson (once per date: a resumed run adds none
 //        twice) and write the page. With --file-orders: file the guard work order of
-//        at most ONE lesson that needs a guard (size S, label `work-order`).
+//        at most ONE lesson that needs a guard (size S, label `work-order`). While the guard
+//        review (lessons.guardReview.issue of the policy, #1542; owner 2026-12-10) is open,
+//        the guard is one comment line on that issue instead, and no work order is filed.
 //
 // The default date is yesterday (owner time): a full day. GitHub calls are REST
 // only (`gh api repos/...`), so the script runs in Claude Cloud.
@@ -36,12 +38,14 @@ import {
   addOccurrence,
   formatLedger,
   guardOrderBody,
+  guardReviewLine,
+  guardRoute,
   needsGuard,
   parseLedger,
   validateLedger,
 } from './lib/lessons.mjs';
 import {addDays, ownerDate} from './lib/run-health.mjs';
-import {GH_REPO, createIssue} from './lib/triage-common.mjs';
+import {GH_REPO, commentOnIssue, createIssue, getIssue} from './lib/triage-common.mjs';
 import {diskFloors, maxWall, pages, readInputs, tryRead} from './lib/digest-io.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -59,6 +63,17 @@ const rel = p => (p.startsWith(ROOT) ? p.slice(ROOT.length + 1) : p);
 const LEDGER = process.env.LESSONS_FILE || join(ROOT, 'docs/operations/lessons.ndjson');
 const DRY = !!args['dry-run'];
 const SINCE = `${addDays(DATE, -1)}T00:00:00Z`;
+
+/** The guard review issue of the policy (lessons.guardReview.issue), or null. */
+function guardReviewIssue() {
+  try {
+    const p = JSON.parse(readFileSync(join(ROOT, 'docs/operations/auto-sprint-policy.json'), 'utf8'));
+    const n = Number(p?.lessons?.guardReview?.issue);
+    return n > 0 ? n : null;
+  } catch {
+    return null;
+  }
+}
 
 function loadLessons() {
   return parseLedger(readFileSync(LEDGER, 'utf8'));
@@ -131,7 +146,28 @@ function main() {
     const l = lessons
       .filter(needsGuard)
       .sort((a, b) => b.occurrences.length - a.occurrences.length)[0];
-    if (l) {
+    const reviewNo = guardReviewIssue();
+    const review = reviewNo
+      ? tryRead(`the guard review #${reviewNo}`, () => getIssue(reviewNo, {comments: true}))
+      : null;
+    // A review that is set but could not be read files nothing: a guard order must not slip
+    // past an open review.
+    if (l && reviewNo && !review) {
+      actions.push(`${l.id}: the guard review #${reviewNo} could not be read; no guard filed.`);
+    } else if (l && guardRoute(review).route === 'review') {
+      const marker = `<!-- lesson-guard ${l.id} -->`;
+      const there = (review.comments || []).some(x => (x.body || '').includes(marker));
+      if (there) {
+        actions.push(`${l.id}: its guard is already a line on the review #${review.number}.`);
+      } else if (DRY) {
+        actions.push(`${l.id}: would add its guard as a line on the review #${review.number}.`);
+      } else {
+        commentOnIssue(review.number, guardReviewLine(l));
+        actions.push(`${l.id}: added its guard as a line on the review #${review.number} (no work order).`);
+      }
+      lessons = lessons.map(x => (x.id === l.id ? {...x, guardOrder: `#${review.number}`} : x));
+      saveLessons(lessons);
+    } else if (l) {
       const marker = `<!-- lesson-guard ${l.id} -->`;
       const existing = tryRead('the work orders', () =>
         pages(`repos/${GH_REPO}/issues`, {labels: 'work-order', state: 'all'}).find(i =>

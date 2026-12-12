@@ -290,7 +290,13 @@ function answer() {
     console.log(`· DRY RUN — would answer and close #${n}:\n---\n${body}\n---`);
     return;
   }
-  closeIssue(n, {reason: 'completed', comment: body});
+  // The owner's own words keep the owner's login; a Steward answer goes as the bot
+  // (scripts/lib/gh-identity.mjs). The Dispatcher delivers only an owner answer. @ai
+  closeIssue(n, {
+    reason: 'completed',
+    comment: body,
+    as: str('by') === 'owner' ? 'owner' : undefined,
+  });
   console.log(`✓ answered and closed #${n} ${issue.url}`);
 }
 

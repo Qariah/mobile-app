@@ -34,6 +34,23 @@ export const MARGIN = 400;
 export const FONTSIZE = 1000;
 export const SPACEWIDTH = 100;
 
+// @ai-start Qariah (#1343)
+// The line caches keep at most this many lines (about 80 pages of 15 lines),
+// oldest first out. Unbounded, they kept every line the reader ever showed:
+// about 0.1 MB of JS heap for each new page on the Pixel 3 (STB-05). A line
+// that falls out is analysed again on its next use (a short string scan).
+export const MAX_CACHED_LINES = 1200;
+
+function setBounded<V>(cache: Map<string, V>, key: string, value: V): void {
+  cache.delete(key);
+  if (cache.size >= MAX_CACHED_LINES) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, value);
+}
+// @ai-end
+
 const dualJoinLetters = 'بتثجحخسشصضطظعغفقكلمنهيئى';
 const rightNoJoinLetters = 'ادذرزوؤأٱإءة';
 
@@ -119,7 +136,7 @@ class QuranTextService {
 
     const line = lines[lineIndex];
     const text = digitalKhattDataService.getLineText(line);
-    this.lineTextCache.set(key, text);
+    setBounded(this.lineTextCache, key, text); // @ai Qariah (#1343)
     return text;
   }
 
@@ -169,7 +186,7 @@ class QuranTextService {
     };
 
     if (!lineText) {
-      this.lineTextInfoCache.set(key, lineTextInfo);
+      setBounded(this.lineTextInfoCache, key, lineTextInfo); // @ai Qariah (#1343)
       return lineTextInfo;
     }
 
@@ -243,7 +260,7 @@ class QuranTextService {
       }
     }
 
-    this.lineTextInfoCache.set(key, lineTextInfo);
+    setBounded(this.lineTextInfoCache, key, lineTextInfo); // @ai Qariah (#1343)
     return lineTextInfo;
   }
 

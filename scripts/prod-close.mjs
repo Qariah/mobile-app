@@ -52,6 +52,9 @@
 // The support-mail collector on the Mac emails that comment to the person who
 // forwarded the mail. A person sends the reply to the user.
 //
+// REOPEN = REDO (owner, 2026-12-10). An issue that is open again after a close, with a
+// `fixed-in:` label from before that close, is held: the old label already closed it once.
+//
 // It does NOT add a "do not reopen" ledger line: `triage-lifecycle.mjs`
 // reopen-on-recurrence must still fire if the same signature returns on a
 // newer build — that is a real regression, not noise.
@@ -93,6 +96,7 @@ import {
 import {createSentryClient, sentryConfig} from './lib/sentry-client.mjs';
 import {closeLoopComment} from './lib/support-reply.mjs';
 import {parseTriageState} from './lib/triage-taxonomy.mjs';
+import {staleFixedIn, wasReopened} from './lib/auto-close.mjs';
 
 const args = Object.fromEntries(
   process.argv.slice(2).map(a => {
@@ -375,6 +379,8 @@ async function resolveSentry(shortId) {
       return {
         supportMail,
         platform,
+        state: i.state,
+        closedAt: i.closedAt,
         number: i.number,
         title: i.title,
         fixedIn,
@@ -385,18 +391,30 @@ async function resolveSentry(shortId) {
     })
     .filter(r => r.fixedIn !== null);
 
+  // REOPEN = REDO (owner, 2026-12-10). An issue that was closed and then reopened, with a
+  // `fixed-in:` label from before that close, is not fixed: the owner (or the recurrence
+  // check) said that the work is not done. That label already closed it once, so it must not
+  // close it again. A label added after the reopen (a new fix) counts as usual.
+  const reopenHold = [];
+  for (const r of rows.filter(x => wasReopened(x))) {
+    const ev = issueEvidence(r.number, r.fixedIn);
+    if (staleFixedIn({closedAt: r.closedAt, stampedAt: ev.stampedAt}))
+      reopenHold.push(r);
+  }
+  const live = rows.filter(r => !reopenHold.includes(r));
+
   // An issue about one platform waits for a production build of THAT platform.
-  const platformHold = rows.filter(
+  const platformHold = live.filter(
     r =>
       r.fixedIn <= t.build &&
       t.platform &&
       r.platform &&
       r.platform !== t.platform,
   );
-  const byNumber = rows.filter(
+  const byNumber = live.filter(
     r => r.fixedIn <= t.build && !platformHold.includes(r),
   );
-  const waiting = rows.filter(r => r.fixedIn > t.build);
+  const waiting = live.filter(r => r.fixedIn > t.build);
 
   // The release line: a lower number is not enough. The fix's build commit
   // must be an ancestor of the production commit (scripts/lib/build-lines.mjs).
@@ -556,6 +574,10 @@ async function resolveSentry(shortId) {
     console.log(
       `  ⏳ #${r.number} fixed-in ${r.fixedIn} > prod ${t.build} — waits for the next production promote`,
     );
+  for (const r of reopenHold)
+    console.log(
+      `  ↺ #${r.number} fixed-in ${r.fixedIn} held: the issue was reopened after that label closed it — a reopen asks for new work, so the old label does not close it again`,
+    );
   if (!due.length) console.log('  nothing to close');
 
   // build/ is a local audit file. A cloud session has no persistent disk: its
@@ -597,9 +619,9 @@ async function resolveSentry(shortId) {
       waiting.length
     }, on another line ${offLine.length}, held (line not certain) ${
       lineHold.length
-    }, held (other platform) ${platformHold.length}${
-      S.token ? '' : ' · Sentry resolve skipped (no SENTRY_WRITE_TOKEN)'
-    }`,
+    }, held (other platform) ${platformHold.length}, held (reopened) ${
+      reopenHold.length
+    }${S.token ? '' : ' · Sentry resolve skipped (no SENTRY_WRITE_TOKEN)'}`,
   );
 })().catch(e => {
   console.error(`❌ ${e.message}`);

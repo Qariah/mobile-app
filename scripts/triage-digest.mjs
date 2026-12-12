@@ -49,6 +49,7 @@ import {
   BUCKETS,
   SEV_RANK,
 } from './lib/triage-taxonomy.mjs';
+import {fixedInLabel, workClass} from './lib/work-priority.mjs';
 
 const __dir = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dir, '..');
@@ -105,7 +106,10 @@ function listOpenIssues() {
 //     is under active investigation; a competing draft would conflict,
 //   - one draft per surviving incident (prefer a `sentry` stack, then severity),
 //   - standalone (no-incident) actionables each stand alone.
-function buildLoopQueue(actionable) {
+//   - (owner, 2026-12-10, decision A) skip an issue with a `fixed-in:*` label: its fix merged
+//     and it waits only for production (#911 was picked twice);
+//   - order the queue bugs first (scripts/lib/work-priority.mjs workClass), then severity.
+export function buildLoopQueue(actionable, policy = {}) {
   const incidentsUnderWork = new Set(
     actionable.filter(it => it.pinned && it.incident).map(it => it.incident),
   );
@@ -113,6 +117,7 @@ function buildLoopQueue(actionable) {
   const standalone = [];
   for (const it of actionable) {
     if (!it.loopEligible) continue; // pinned / not eligible → surface, never draft
+    if (fixedInLabel(it)) continue; // the fix merged; it waits for production
     if (it.incident && incidentsUnderWork.has(it.incident)) continue;
     if (!it.incident) {
       standalone.push(it);
@@ -124,7 +129,9 @@ function buildLoopQueue(actionable) {
   const queue = [...standalone, ...byIncident.values()];
   queue.sort(
     (a, b) =>
-      SEV_RANK[b.severity] - SEV_RANK[a.severity] || a.number - b.number,
+      workClass(a, policy).cls - workClass(b, policy).cls ||
+      SEV_RANK[b.severity] - SEV_RANK[a.severity] ||
+      a.number - b.number,
   );
   return queue;
 }

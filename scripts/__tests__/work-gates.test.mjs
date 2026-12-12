@@ -365,13 +365,32 @@ test('train paths', () => {
     trainReasons({...base, files: ['android/app/build.gradle']}).length,
     1,
   );
-  assert.equal(
-    trainReasons({...base, files: ['services/auth/x.ts']}).length,
-    1,
+  // L3 (owner, 2026-12-10): a seam path is no train path any more.
+  assert.deepEqual(trainReasons({...base, files: ['services/auth/x.ts']}), []);
+  assert.deepEqual(
+    trainReasons({...base, files: ['config/featureFlags.ts']}),
+    [],
   );
-  assert.equal(
-    trainReasons({...base, files: ['config/featureFlags.ts']}).length,
-    1,
+  assert.deepEqual(
+    trainReasons({
+      ...base,
+      files: ['components/player/Foo.tsx', '.maestro/a.yaml'],
+    }),
+    [],
+  );
+  for (const f of [
+    'modules/bayaan-car/ios/BayaanCar.swift',
+    'modules/qariah-memory/android/build.gradle',
+    'modules/x/X.podspec',
+    'plugins/withQariahLeanStart.js',
+    'modules/x/app.plugin.js',
+    'package-lock.json',
+    'yarn.lock',
+  ])
+    assert.equal(trainReasons({...base, files: [f]}).length, 1, f);
+  assert.deepEqual(
+    trainReasons({...base, files: ['modules/qariah-memory/index.ts']}),
+    [],
   );
   const pkg = d => JSON.stringify({scripts: {a: d}, dependencies: {x: '1'}});
   assert.deepEqual(
@@ -612,53 +631,26 @@ test('PARTIAL is a listed status with a reason, and it is not a PASS (D6 A, #138
   );
 });
 
-test('Lane exemption lab-only and audit-fix (owner, 2026-12-08, D6 A)', () => {
+test('L3: a lab file or a seam path takes Lane: session with no exemption (2026-12-10)', () => {
   const lab = [
     'config/qariahLabUxPreview.ts',
     'config/__tests__/qariahLabUxPreview.test.ts',
     'scripts/android-archive.sh',
   ];
-  // Without the exemption a lab file is a seam path: Lane must be train.
-  assert.ok(
-    run({
-      files: lab,
-      cases: 'UPG-01 pixel3 PASS; UPG-01 iphone PASS',
-    }).errors.some(e => /Lane must be train/.test(e)),
-  );
-  const ok = run({
-    files: lab,
-    cases: 'UPG-01 pixel3 PASS; UPG-01 iphone PASS',
-    exemption: 'lab-only',
-  });
-  assert.ok(
-    !ok.errors.some(e => /Lane must be train|Lane exemption/.test(e)),
-    ok.errors.join('\n'),
-  );
-  assert.ok(ok.notes.some(n => /exemption lab-only/.test(n)));
+  // Before L3 a lab file was a seam path and needed Lane: train or the exemption.
   assert.ok(
     !run({
       files: lab,
-      cases: 'UPG-01 pixel3 PASS',
-      exemption: 'audit-fix',
+      cases: 'UPG-01 pixel3 PASS; UPG-01 iphone PASS',
     }).errors.some(e => /Lane must be train|Lane exemption/.test(e)),
   );
-  // No PASS of its own case: refused.
   assert.ok(
-    run({
-      files: lab,
-      cases: 'UPG-01 pixel3 NOT RUN — no device',
-      exemption: 'lab-only',
-    }).errors.some(e => /own device case/.test(e)),
-  );
-  // A seam path that is not a lab file: refused.
-  assert.ok(
-    run({
-      files: ['config/featureFlags.ts'],
+    !run({
+      files: ['services/auth/x.ts'],
       cases: 'UPG-01 pixel3 PASS',
-      exemption: 'lab-only',
-    }).errors.some(e => /not lab files/.test(e)),
+    }).errors.some(e => /Lane must be train/.test(e)),
   );
-  // A native path or QF sign-in is never covered.
+  // The exemption line still parses, and it never covers a train path that is left.
   assert.ok(
     run({
       files: ['config/qariahLabUxPreview.ts', 'ios/Podfile.lock'],
@@ -668,15 +660,14 @@ test('Lane exemption lab-only and audit-fix (owner, 2026-12-08, D6 A)', () => {
   );
   assert.ok(
     run({
-      files: ['services/auth/x.ts'],
-      cases: 'UPG-01 pixel3 PASS',
+      files: ['ios/Podfile.lock'],
+      cases: 'UPG-01 pixel3 NOT RUN — no device',
       exemption: 'audit-fix',
-    }).errors.some(e => /not lab files/.test(e)),
+    }).errors.some(e => /own device case/.test(e)),
   );
-  // An unknown word.
   assert.ok(
     run({
-      files: lab,
+      files: ['ios/Podfile.lock'],
       cases: 'UPG-01 pixel3 PASS',
       exemption: 'fast',
     }).errors.some(e => /Lane exemption "fast"/.test(e)),
@@ -737,39 +728,47 @@ test('the cases command for the train: areas, cases and platforms of a range', (
   );
 });
 
-test('a P0 case NOT RUN on a platform fails Lane: session, and passes Lane: train (#1177)', () => {
+test('L3: a P0 case needs a PASS on one platform under Lane: session; the other may be NOT RUN with a reason', () => {
   const files = ['components/player/Foo.tsx'];
   const need = requiredCases(files, plan).agent;
   const p0 = need.filter(id => /P0/.test(plan.cases[id].pri));
   assert.ok(p0.length > 0, 'the player area has a P0 agent case');
-  // Each P0 case PASS on Android, NOT RUN on the iPhone; the other cases PASS on Android.
+  // Each P0 case PASS on Android, NOT RUN with a reason on the iPhone: green under session.
   const line = need
     .flatMap(id =>
       /P0/.test(plan.cases[id].pri)
-        ? [
-            `${id} pixel3 PASS`,
-            `${id} iphone NOT RUN — the test iPhone was offline`,
-          ]
+        ? [`${id} pixel3 PASS`, `${id} iphone NOT RUN — the next train runs it`]
         : [`${id} pixel3 PASS`],
     )
     .join('; ');
   const session = run({files, cases: line});
-  for (const id of p0)
-    assert.ok(
-      session.errors.some(
-        e =>
-          e.includes(id) &&
-          /no PASS on ios/.test(e) &&
-          /Set `Lane: train`/.test(e),
-      ),
-      `${id}: ${session.errors.join('\n')}`,
-    );
+  assert.deepEqual(session.errors, []);
+  assert.ok(session.notes.some(n => /L3/.test(n)));
   assert.deepEqual(run({files, cases: line, lane: 'train'}).errors, []);
-  // A P0 case that is listed on one platform only is missing on the other.
+  // The other platform not listed at all: an error (list it as NOT RUN with a reason).
   const oneSide = need.map(id => `${id} pixel3 PASS`).join('; ');
   assert.ok(
     run({files, cases: oneSide}).errors.some(e => /not listed there/.test(e)),
   );
+  // No PASS on any platform: an error under Lane: session (#1177), green under Lane: train.
+  const none = need
+    .flatMap(id =>
+      /P0/.test(plan.cases[id].pri)
+        ? [
+            `${id} pixel3 NOT RUN — no device`,
+            `${id} iphone NOT RUN — no device`,
+          ]
+        : [`${id} pixel3 PASS`],
+    )
+    .join('; ');
+  for (const id of p0)
+    assert.ok(
+      run({files, cases: none}).errors.some(
+        e => e.includes(id) && /Set `Lane: train`/.test(e),
+      ),
+      id,
+    );
+  assert.deepEqual(run({files, cases: none, lane: 'train'}).errors, []);
   // PASS on both platforms (the simulator counts as iOS) is green under Lane: session.
   const both = need
     .flatMap(id =>
@@ -839,14 +838,28 @@ test('cleanTree: marks a worktree closed and runs the janitor on it; never the m
   }
 });
 
-// @ai #1327 (2026-11-30): a close note closed an owner-queue item that a session adopted.
-test('closePlan: an adopted owner-queue item ends the order but stays open', () => {
+// @ai Owner rule 2026-12-10 ("Close when done"): an adopted owner-queue item closes on DONE.
+// #1327 (2026-11-30) waited for a train: such an item now carries a `- not-before:` line.
+test('closePlan: an adopted owner-queue item closes on DONE, waits with not-before, stays open on FAILED', () => {
   const item = [
     {name: 'owner-queue'},
     {name: 'priority:P1'},
     {name: 'work-order'},
   ];
   assert.deepEqual(closePlan({labels: item, outcome: 'DONE'}), {
+    end: true,
+    closeIt: true,
+    dropLabel: true,
+  });
+  assert.deepEqual(
+    closePlan({
+      labels: item,
+      outcome: 'DONE',
+      body: '<!-- owner-queue:x -->\n\n- kind: info\n- not-before: build>5300\n',
+    }),
+    {end: true, closeIt: false, dropLabel: true},
+  );
+  assert.deepEqual(closePlan({labels: item, outcome: 'FAILED'}), {
     end: true,
     closeIt: false,
     dropLabel: true,

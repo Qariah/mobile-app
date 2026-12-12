@@ -390,7 +390,10 @@ function main() {
             ...waitingLines(v),
           ].join('\n'),
           do: `Open the Claude desktop app, open Scheduled, select ${v.task}, and press Run now`,
-          reply: 'done',
+          // @ai Close when done (owner, 2026-12-10): --apply answers the item when the
+          // record is on time again; the owner does not reply to close it.
+          reply:
+            'Nothing to reply. This item closes by itself when the record is on time again.',
         }),
       );
     if (v.action === 'escalate')
@@ -405,7 +408,10 @@ function main() {
             ...waitingLines(v),
           ].join('\n'),
           do: `Open https://claude.ai/code/routines/${v.trigger}, read the last run, and press Run now`,
-          reply: 'done',
+          // @ai Close when done (owner, 2026-12-10): --apply answers the item when the
+          // record is on time again; the owner does not reply to close it.
+          reply:
+            'Nothing to reply. This item closes by itself when the record is on time again.',
         }),
       );
   }
@@ -418,7 +424,8 @@ function main() {
         title: `Review and merge PR #${f.number} (${f.branch})`,
         body: `The PR #${f.number} (${f.title}) waits ${f.hours} hours with no owner-queue item. A proposal never rots (docs/operations/graph-v2.md, "Robustness" 3).`,
         do: `Review PR #${f.number}, mark it ready, and merge it`,
-        reply: `merged #${f.number}`,
+        // @ai It closes by itself when the PR merges (scripts/auto-close.mjs, pr-merged).
+        reply: `Nothing to reply. This item closes by itself when PR #${f.number} merges.`,
       }),
     );
   for (const e of rot.escalate) {

@@ -1,0 +1,12 @@
+# @ai
+# MSH-02 helper: on iOS, tap the status bar. With `scrollsToTop` on, this tap scrolls a vertical
+# reader to page 1 (#1377). Android has no status bar scroll, so the subflow does nothing there.
+appId: com.qariah.app
+---
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn:
+          point: '50%,1%'
+      - waitForAnimationToEnd

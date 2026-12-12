@@ -14,8 +14,11 @@
 //     [--interventions=<count>] [--why="why 1|why 2"]   one why for each intervention
 //     [--lesson="one line"]
 //     [--keep-open]                do not close the issue (default: close on DONE or FAILED;
-//                                  an adopted owner-queue item never closes here: it loses
-//                                  the label work-order and stays open for the Steward)
+//                                  an adopted owner-queue item closes on DONE, unless its
+//                                  body has a `- not-before:` line; on FAILED it loses the
+//                                  label work-order and stays open for the Steward).
+//                                  Owner rule 2026-12-10: close when done. Use it only for
+//                                  work with an end that this session cannot see.
 //     [--keep-tree]                leave node_modules, Pods and the build output in the tree
 //     [--dry-run]                  print the note; write nothing
 //
@@ -92,19 +95,24 @@ function prsOfBranch(branch) {
 
 /**
  * @ai What a close does to the issue. `end` = the work order ends (DONE or FAILED, no
- * --keep-open): the tree is cleaned. `closeIt` = the issue closes. An owner-queue item
- * that a session adopted as its work order (`work-start.mjs --adopt`) belongs to the
- * Steward or the train, not to the session: the order ends, the label `work-order`
- * goes (the registry drops it), and the item stays open. On 2026-11-30 a close note
- * closed the owner-queue item #1327, which the next green train was to close.
+ * --keep-open): the tree is cleaned. `closeIt` = the issue closes.
+ * An owner-queue item that a session adopted as its work order (`work-start.mjs --adopt`)
+ * closes on DONE (owner rule 2026-12-10, "Close when done": the work is done, so the item
+ * closes; the owner reopens it when it is not right). It stays open, and loses the label
+ * `work-order`, on FAILED (the work is not done: the Steward sorts it again) and when its
+ * body has a `- not-before:` line (it waits for that build or date). Before 2026-12-10 it
+ * always stayed open: on 2026-11-30 a close note closed #1327, which the next green train
+ * was to close; such an item now carries `--not-before=build>N`.
  */
-export function closePlan({labels = [], outcome, keepOpen = false}) {
+export function closePlan({labels = [], outcome, keepOpen = false, body = ''}) {
   const end = !keepOpen && (outcome === 'DONE' || outcome === 'FAILED');
   const names = labels.map(l => (l && l.name ? l.name : l));
   const ownerItem = names.includes('owner-queue');
+  const waits = /^-\s*not-before\s*:/im.test(String(body || ''));
+  const itemCloses = ownerItem && outcome === 'DONE' && !waits;
   return {
     end,
-    closeIt: end && !ownerItem,
+    closeIt: end && (!ownerItem || itemCloses),
     dropLabel: end && ownerItem && names.includes(WORK_ORDER_LABEL),
   };
 }
@@ -152,11 +160,17 @@ export function main(argv = process.argv.slice(2)) {
     labels: issue.labels,
     outcome: f.outcome,
     keepOpen: Boolean(f['keep-open']),
+    body: issue.body,
   });
+  const queueItem = (issue.labels || []).some(
+    l => ((l && l.name) || l) === 'owner-queue',
+  );
   if (plan.closeIt && issue.state === 'open') {
     closeIssue(n, {
       reason: f.outcome === 'DONE' ? 'completed' : 'not planned',
-      comment: note,
+      comment: queueItem
+        ? `${note}\nClosed by itself: the session that held this item as its work order reports DONE (the PRs above). Not done right? Reopen this issue: a reopen asks for new work.\n`
+        : note,
     });
     console.log(`work-close: wrote the close note on #${n} and closed it.`);
   } else {
@@ -165,9 +179,10 @@ export function main(argv = process.argv.slice(2)) {
   }
   if (plan.dropLabel) {
     removeIssueLabel(n, WORK_ORDER_LABEL);
-    console.log(
-      `work-close: #${n} is an owner-queue item: it stays open for the Steward or the train; removed the label ${WORK_ORDER_LABEL}.`,
-    );
+    if (!plan.closeIt)
+      console.log(
+        `work-close: #${n} is an owner-queue item: it stays open for the Steward or the train (a FAILED outcome, or a not-before line); removed the label ${WORK_ORDER_LABEL}.`,
+      );
   }
 
   if (plan.end) {

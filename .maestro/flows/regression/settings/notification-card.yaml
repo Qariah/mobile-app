@@ -31,7 +31,14 @@ tags:
 # so the field text does not match the card selector ".*Al-Kawthar.*".
 - tapOn: 'Search surahs.*'
 - inputText: 'Kawthar'
-- hideKeyboard
+# Close the keyboard on Android only. On the iOS simulator `hideKeyboard` fails ("Couldn't
+# hide the keyboard", #1458), and the Al-Kawthar row is above the keyboard, so iOS taps it
+# with the keyboard open.
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - hideKeyboard
 - tapOn: '.*Al-Kawthar.*'
 - waitForAnimationToEnd:
     timeout: 3000

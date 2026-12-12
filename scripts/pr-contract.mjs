@@ -28,16 +28,21 @@
 //      change" of docs/operations/regression-test-plan.md. This script parses that table
 //      and the catalog, so the map has one source. A listed agent P0 case with FAIL fails
 //      the check (verify.cases.blockOn). NOT RUN — <reason> counts as listed.
-//      Under Lane: session, each listed agent P0 case must PASS on each platform of rule 7
-//      (Android and iOS). NOT RUN on a platform passes only under Lane: train, because the
-//      train runs the case before the internal beta (verify.cases.notRun; PR #1177).
+//      Under Lane: session (L3, owner 2026-12-10), each listed agent P0 case must PASS on at
+//      least ONE platform of rule 7. Each other platform needs a row NOT RUN (or PARTIAL)
+//      with a reason: the head build of the next train runs it. A P0 case with no PASS on
+//      any platform passes only under Lane: train (PR #1177).
 //      PARTIAL — <reason> counts as listed, as NOT RUN does, and it is not a PASS (#1387).
 //      A PR that changes only scripts/ and docs/ maps to no case. Its Device cases line
 //      may be free text (for example "none: a script change"): a line that does not parse
 //      is a note, not an error (owner, 2026-12-08, D6 A; 15 of ~90 PR heads were red on it).
-//   5. Lane: train when the PR changes a train path: ios/, android/, a Podfile.lock, the
-//      dependencies of package.json, a seam path (adopt.upstreamSync.seamPaths), or it is
-//      an upstream sync (adopt.upstreamSync.branchPattern or label).
+//   5. Lane: train when the PR changes a train path (L3, owner 2026-12-10;
+//      scripts/lib/lane-rule.mjs): ios/, android/, native code under modules/, plugins/,
+//      the dependencies of package.json, a lock file (package-lock.json, yarn.lock,
+//      Podfile.lock), or it is an upstream sync (adopt.upstreamSync.branchPattern or label).
+//      A seam path and every other path no longer force the train lane: such a PR is low
+//      risk, takes Lane: session, and merges when every check on its head commit passes.
+//      Before L3 the seam paths (adopt.upstreamSync.seamPaths) forced it too.
 //      The exemption (owner, 2026-12-08, D6 A): a PR whose app change runs only behind an
 //      EXPO_PUBLIC_QARIAH_LAB_* switch (`Lane exemption: lab-only`), or that only fixes the
 //      audit tools (`Lane exemption: audit-fix`), may take Lane: session when (a) its only
@@ -45,6 +50,8 @@
 //      native path, a dependency, QF sign-in or an upstream sync, and (b) its own device case
 //      has a PASS on the Device cases line. Why: the lab switch PR #1299 waited 7 days in
 //      Lane: train, and the audit fix #1483 failed the contract on config/.
+//      Since L3 (2026-12-10) a lab file and config/ are no train paths, so these PRs need no
+//      exemption. The line still parses; it never covers a train path that is left.
 //
 //   node scripts/pr-contract.mjs --pr=<n> [--advisory] [--json]
 //   node scripts/pr-contract.mjs cases --base=<ref> --head=<ref> [--json]
@@ -59,6 +66,7 @@
 // Exit: 0 pass (or advisory), 1 the contract fails, 2 usage or GitHub error.
 
 import {readFileSync} from 'node:fs';
+import {trainPathReason} from './lib/lane-rule.mjs';
 import {dirname, join} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {
@@ -308,18 +316,10 @@ export function trainReasons({
 }) {
   const out = [];
   const sync = policy?.adopt?.upstreamSync || {};
-  const seams = sync.seamPaths || [];
+  // L3 (owner, 2026-12-10): native code, config plugins, dependencies and lock files only.
   for (const p of files) {
-    if (p.startsWith('ios/') || p.startsWith('android/'))
-      out.push(`${p} (native)`);
-    else if (p === 'Podfile.lock' || p.endsWith('/Podfile.lock'))
-      out.push(`${p} (Podfile.lock)`);
-    else {
-      const seam = seams.find(s =>
-        s.endsWith('/') ? p.startsWith(s) : p === s,
-      );
-      if (seam) out.push(`${p} (seam path ${seam})`);
-    }
+    const why = trainPathReason(p, policy);
+    if (why) out.push(why);
   }
   if (files.includes('package.json') && depsChanged(pkgBase, pkgHead))
     out.push('package.json (dependencies)');
@@ -345,7 +345,7 @@ export const scriptsDocsOnly = files =>
  * Why the Lane exemption does not apply ([] = it applies). `train` = trainReasons(),
  * `good` = the parsed Device cases rows.
  */
-export function exemptionProblems({exemption, files, train, good, policy}) {
+export function exemptionProblems({exemption, train, good}) {
   const out = [];
   if (!LANE_EXEMPTIONS.includes(exemption)) {
     out.push(
@@ -355,23 +355,13 @@ export function exemptionProblems({exemption, files, train, good, policy}) {
     );
     return out;
   }
-  const seams = policy?.adopt?.upstreamSync?.seamPaths || [];
-  const inSeam = p =>
-    seams.some(s => (s.endsWith('/') ? p.startsWith(s) : p === s));
-  const notSeam = train.filter(r => !/\(seam path /.test(r));
-  if (notSeam.length)
+  // Since L3 (2026-12-10) a lab file is no train path, so a lab PR needs no exemption. Each
+  // train path that is left (native code, a dependency, an upstream sync) is outside it.
+  if (train.length)
     out.push(
-      `Lane exemption ${exemption} covers lab files only, not ${notSeam
+      `Lane exemption ${exemption} covers lab files only, not ${train
         .slice(0, 3)
         .join('; ')}.`,
-    );
-  const nonLab = files.filter(p => inSeam(p) && !LAB_FILE.test(p));
-  if (nonLab.length)
-    out.push(
-      `Lane exemption ${exemption}: these seam paths are not lab files (config/qariahLab*): ${nonLab
-        .slice(0, 5)
-        .map(f => `\`${f}\``)
-        .join(', ')}.`,
     );
   if (!good.some(x => x.status === 'PASS'))
     out.push(
@@ -530,11 +520,11 @@ export function evaluate(pr) {
       );
   }
 
-  // A P0 case must PASS on each platform that rule 7 gives it (both, for a P0) before a
-  // session merges the PR. NOT RUN on a platform (an absent device) is allowed only under
-  // Lane: train: the train runs the case before the internal beta. The old auto-sprint
-  // rule held a PR for "an agent P0 case whose device is absent" (verify.cases.notRun);
-  // PR #1177 merged under Lane: session with every iPhone P0 case NOT RUN.
+  // L3 (owner, 2026-12-10): under Lane: session a P0 case needs a PASS on ONE platform that
+  // rule 7 gives it. Each other platform needs a row NOT RUN (or PARTIAL) with a reason: the
+  // head build of the next train runs it. A P0 case with no PASS at all needs Lane: train.
+  // Before L3 it needed a PASS on both platforms (PR #1177 merged under Lane: session with
+  // every iPhone P0 case NOT RUN).
   if ((v.lane || '').trim() !== 'train') {
     const byId = new Map();
     for (const x of good) {
@@ -551,6 +541,23 @@ export function evaluate(pr) {
       );
       const missing = casePlatforms(c).filter(p => !passed.has(p));
       if (!missing.length) continue;
+      const excused = p =>
+        rows.some(
+          r =>
+            devicePlatform(r.device) === p &&
+            (r.status === 'NOT RUN' || r.status === 'PARTIAL') &&
+            r.reason,
+        );
+      if (passed.size && missing.every(excused)) {
+        notes.push(
+          `Device cases: ${id} passed on ${[...passed].join(
+            ' and ',
+          )}; ${missing.join(
+            ' and ',
+          )} is NOT RUN with a reason: the next train's head build runs it (L3).`,
+        );
+        continue;
+      }
       const notRun = rows
         .filter(r => r.status !== 'PASS')
         .map(r => `${r.status} on ${r.device}`);
@@ -559,7 +566,9 @@ export function evaluate(pr) {
           ' and ',
         )}` +
           (notRun.length ? ` (${notRun.join(', ')})` : ' (not listed there)') +
-          '. Set `Lane: train`, so that the train runs it before the internal beta, or run it on that platform.',
+          (passed.size
+            ? '. List the other platform as `NOT RUN — <reason>` (L3), or run it there.'
+            : '. A P0 case needs a PASS on one platform under `Lane: session` (L3). Set `Lane: train`, so that the train runs it before the internal beta, or run it on one platform.'),
       );
     }
   }
@@ -606,7 +615,7 @@ export function evaluate(pr) {
         .slice(0, 5)
         .join('; ')}${
         train.length > 5 ? '; …' : ''
-      }). The train adopts it; the session does not merge it (D2 A).`,
+      }). The train adopts it; the session does not merge it (D2 A, L3).`,
     );
   if (!train.length && lane === 'train')
     notes.push(
@@ -622,8 +631,8 @@ export function report(r, {advisory = false} = {}) {
   const state = r.ok
     ? 'PASS'
     : advisory
-    ? 'FAIL (advisory: it does not block yet)'
-    : 'FAIL';
+      ? 'FAIL (advisory: it does not block yet)'
+      : 'FAIL';
   out.push(`## pr-contract: ${state}`, '');
   if (r.errors.length)
     out.push('**Errors**', ...r.errors.map(e => `- ${e}`), '');

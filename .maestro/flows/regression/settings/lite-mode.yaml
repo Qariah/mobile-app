@@ -43,7 +43,14 @@ tags:
 - tapOn: 'Surahs'
 - tapOn: 'Search surahs.*'
 - inputText: 'Mulk'
-- hideKeyboard
+# Close the keyboard on Android only. On the iOS simulator `hideKeyboard` fails ("Couldn't
+# hide the keyboard", #1458), and the Al-Mulk row is above the keyboard, so iOS taps it
+# with the keyboard open.
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - hideKeyboard
 - tapOn: '.*Al-Mulk.*'
 - waitForAnimationToEnd:
     timeout: 3000

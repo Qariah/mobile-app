@@ -9,6 +9,7 @@
 
 import {useEffect, useRef} from 'react';
 import {useMushafPlayerStore} from '@/store/mushafPlayerStore';
+import {foregroundHoldOf} from '@/services/player/store/foregroundHold'; // @ai #918
 import {
   isTakeActive,
   useRecitationTrackingStore,
@@ -21,13 +22,26 @@ import {digitalKhattDataService} from '@/services/mushaf/DigitalKhattDataService
 import {mushafVerseMapService} from '@/services/mushaf/MushafVerseMapService';
 import {useMushafSettingsStore} from '@/store/mushafSettingsStore';
 
+// @ai-start #918
+const selectForegroundPlaybackState = foregroundHoldOf(useMushafPlayerStore)(
+  s => s.playbackState,
+);
+const selectForegroundVerseKey = foregroundHoldOf(useMushafPlayerStore)(
+  s => s.currentVerseKey,
+);
+// @ai-end
+
 export function useMushafAutoPageTurn(
   currentPage: number,
   navigateToPage: (page: number) => void,
   navigateToVerse?: (verseKey: string) => void,
 ) {
-  const playbackState = useMushafPlayerStore(s => s.playbackState);
-  const playerVerseKey = useMushafPlayerStore(s => s.currentVerseKey);
+  // @ai-start #918: held while the app is in the background, so background
+  // playback turns no page. On return the hook reads the live verse and turns
+  // to its page once.
+  const playbackState = useMushafPlayerStore(selectForegroundPlaybackState);
+  const playerVerseKey = useMushafPlayerStore(selectForegroundVerseKey);
+  // @ai-end
   const recitedVerseKey = useRecitationTrackingStore(s =>
     isTakeActive(s.status) ? s.verseKey : null,
   );

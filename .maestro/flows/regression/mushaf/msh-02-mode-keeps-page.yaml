@@ -1,0 +1,80 @@
+# @ai
+# MSH-02 (#1377): the reader keeps its page when you change the mode.
+# Open page 440 (Ya-Sin). In each mode, do what sent the iPhone reader to page 1 before #1388:
+# a tap on the status bar and a tap on the settings button. Then go back to Mushaf + Horizontal and
+# assert page 440 (subflows/msh02-back-to-page.yaml says why that proves the page).
+# Before #1388 (`scrollsToTop` on for phones, components/mushaf/main.tsx), the status bar tap and
+# the settings-button tap each sent List + Vertical and Mushaf + Vertical to page 1 on the iPhone
+# 17 Pro simulator (iOS 27.2, 2026-12-10). The status bar tap runs on iOS only.
+# Run on an iPhone simulator with a Release build:
+#   maestro --device <udid> test .maestro/flows/regression/mushaf/msh-02-mode-keeps-page.yaml
+appId: com.qariah.app
+tags:
+  - regression
+  - mushaf
+---
+- launchApp:
+    clearState: true
+- runFlow: ../../../subflows/skip-onboarding.yaml
+- openLink: qariah://mushaf/440
+- tapOn:
+    text: 'Open'
+    optional: true
+- extendedWaitUntil:
+    visible:
+      id: 'mushaf-page-440'
+    timeout: 30000
+
+# Mushaf + Vertical: status bar tap, then a settings-button tap (in the helper).
+- runFlow:
+    file: ../../../subflows/msh02-pick.yaml
+    env:
+      OPT: 'Vertical'
+- runFlow:
+    file: ../../../subflows/msh02-status-bar-tap.yaml
+- runFlow:
+    file: ../../../subflows/msh02-back-to-page.yaml
+    env:
+      PAGE: '440'
+      STEP: 'Mushaf + Vertical'
+
+# List + Vertical (the case of #1377): status bar tap, then List + Horizontal.
+- runFlow:
+    file: ../../../subflows/msh02-pick.yaml
+    env:
+      OPT: 'List'
+- runFlow:
+    file: ../../../subflows/msh02-pick.yaml
+    env:
+      OPT: 'Vertical'
+- runFlow:
+    file: ../../../subflows/msh02-status-bar-tap.yaml
+- runFlow:
+    file: ../../../subflows/msh02-pick.yaml
+    env:
+      OPT: 'Horizontal'
+- runFlow:
+    file: ../../../subflows/msh02-back-to-page.yaml
+    env:
+      PAGE: '440'
+      STEP: 'List + Vertical, then List + Horizontal'
+
+# PAGE DESIGN: Fullscreen, then Book.
+- runFlow:
+    file: ../../../subflows/msh02-pick.yaml
+    env:
+      OPT: 'Fullscreen'
+- runFlow:
+    file: ../../../subflows/msh02-back-to-page.yaml
+    env:
+      PAGE: '440'
+      STEP: 'Fullscreen'
+- runFlow:
+    file: ../../../subflows/msh02-pick.yaml
+    env:
+      OPT: 'Book'
+- runFlow:
+    file: ../../../subflows/msh02-back-to-page.yaml
+    env:
+      PAGE: '440'
+      STEP: 'Book'

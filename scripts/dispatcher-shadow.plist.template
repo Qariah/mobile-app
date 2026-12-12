@@ -27,6 +27,8 @@
     <string>@STATE_DIR@</string>
     <key>QARIAH_DISPATCHER_NODE</key>
     <string>@NODE@</string>
+    <key>QARIAH_DISPATCHER_MODE</key>
+    <string>@MODE@</string>
   </dict>
   <key>StartInterval</key>
   <integer>@INTERVAL_SECONDS@</integer>
