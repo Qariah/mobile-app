@@ -19,7 +19,8 @@
 #   - when plutil is there (macOS): the bundle id is com.qariah.app and the display name is
 #     "Qariah PB" (the public-beta variant of scripts/qariah-ios-archive.sh).
 # The upload is `xcrun altool --upload-app`, with the App Store Connect key of the environment
-# or .env.local (scripts/lib/env.sh), as scripts/ios-archive.sh uploads. The script never
+# or .env.local (scripts/lib/env.sh), as scripts/ios-archive.sh uploads. Inside the Claude Code
+# sandbox altool cannot run, so there scripts/testflight-upload.mjs sends the file (#1643). The script never
 # prints a key value. --dry-run runs every check and prints the upload command, and uploads
 # nothing.
 #
@@ -92,10 +93,19 @@ qariah_load_env
 [ -n "${APP_STORE_CONNECT_API_KEY_ID:-}" ] && [ -n "${APP_STORE_CONNECT_ISSUER_ID:-}" ] \
   || fail "APP_STORE_CONNECT_API_KEY_ID or APP_STORE_CONNECT_ISSUER_ID is not set (environment or .env.local)"
 
+# altool cannot run in the Claude Code sandbox: there the upload goes through the API (#1643).
+# shellcheck source=lib/sandbox.sh
+. "$REPO_ROOT/scripts/lib/sandbox.sh"
+qariah_sandbox_setup
+
 echo "🚀 Upload of $IPA_REAL to App Store Connect"
-xcrun altool --upload-app \
-  --type ios \
-  --file "$IPA_REAL" \
-  --apiKey "$APP_STORE_CONNECT_API_KEY_ID" \
-  --apiIssuer "$APP_STORE_CONNECT_ISSUER_ID"
+if [ "${QARIAH_IOS_UPLOADER:-altool}" = api ]; then
+  node "$REPO_ROOT/scripts/testflight-upload.mjs" "$IPA_REAL"
+else
+  xcrun altool --upload-app \
+    --type ios \
+    --file "$IPA_REAL" \
+    --apiKey "$APP_STORE_CONNECT_API_KEY_ID" \
+    --apiIssuer "$APP_STORE_CONNECT_ISSUER_ID"
+fi
 echo "✓ uploaded $IPA_REAL"

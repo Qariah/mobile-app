@@ -325,6 +325,9 @@ describe('the Duet digest', () => {
     assert.match(m.text, /Reply: #2 done/);
     assert.match(m.text, /#4 item 4/);
     assert.match(m.text, /NOT accepted by email/);
+    // @ai The phone push is gone (owner, 2026-12-15, #1614).
+    assert.match(m.text, /Each escalated item also gets its own email\./);
+    assert.doesNotMatch(m.text, /phone push/);
     assert.deepEqual(m.items, [2, 4]);
   });
   it('the marker records the date, the thread and the items', () => {

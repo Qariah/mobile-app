@@ -13,14 +13,19 @@
 // cannot compare the dependency keys, so any package.json change goes to the train; the PR
 // contract judges the same PR with the full rule. The next train's head build tests a draft
 // that merged here; a red head bisects and reverts as before.
+// Owner decision D1 A (2026-12-12, proposal https://claude.ai/artifact/LnEWkVHLS3J3LzUu5UkaCs):
+// a PR merges when CI passes, and the train no longer adopts PRs. So a native or dependency
+// change no longer keeps a loop draft out of the session lane: the nightly build of the
+// head tests it, and a red nightly build bisects and reverts. The other conditions stay.
 //
 // A loop draft is an open PR that scripts/lib/train.mjs classifyPr calls 'loop-draft' (the
 // label `remediation-drafted` or a loop branch; no label needs-decision or blocked).
 // It is in the session lane when ALL of these are true (laneReasons gives [] ):
-//   - the file list is complete, and no path (nor the old path of a rename) is a train
-//     path of L3 (scripts/lib/lane-rule.mjs trainPathReason) or package.json;
+//   - the file list is complete (since D1 A a native path no longer refuses it);
 //   - its base is qariah-main, and its body says `Lane: session` (one Lane line only);
 //   - the last verdict of its "Two-stage review" section is SHIP.
+//   A ledger PR (ops/triage-ledger-*, only adopt.ledgerOnlyPaths) needs neither of the last
+//   two (D1 A, 2026-12-12: the train no longer adopts it).
 // Then:
 //   - a draft → `gh pr ready` (a draft skips the push checks; ready starts them);
 //   - a ready PR → a merge commit at the checked head (`gh pr merge --merge
@@ -38,8 +43,15 @@
 
 import {execFileSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
-import {changedPaths, judgePr, newestChecks} from './local-pr-checks.mjs';
+import {
+  GH_MAX_BUFFER,
+  changedPaths,
+  judgePr,
+  newestChecks,
+  readAnnotation,
+} from './local-pr-checks.mjs';
 import {readPolicy} from './lib/auto-sprint-policy.mjs';
+import {withLocalCi} from './lib/local-ci-backup.mjs';
 import {trainPathReason} from './lib/lane-rule.mjs';
 import {classifyPr} from './lib/train.mjs';
 /* global SharedArrayBuffer, Atomics -- Node globals; the shared ESLint env is the RN app's */
@@ -80,6 +92,17 @@ export function laneOf(body) {
   return new Set(values).size === 1 ? values[0] : '';
 }
 
+/** True for a ledger PR: an ops/triage-ledger-* branch that changes only the ledger paths. */
+export function isLedgerPr(pr, paths, policy = {}) {
+  const only = policy?.adopt?.ledgerOnlyPaths || [];
+  return (
+    /^ops\/triage-ledger-/.test(String(pr.headRefName || '')) &&
+    only.length > 0 &&
+    paths.length > 0 &&
+    paths.every(p => only.includes(p))
+  );
+}
+
 /**
  * Why this PR is NOT in the session lane ([] = it is). `paths` comes from changedPaths
  * (it is [] when the file list is not complete).
@@ -90,13 +113,12 @@ export function laneReasons(pr, paths, policy = {}) {
   // A PR into a release branch has no required gates here: never the session lane.
   if (pr.baseRefName !== 'qariah-main') out.push('the base is not qariah-main');
   if (!paths.length) out.push('the file list is empty or not complete');
-  const other = paths.map(p => loopTrainPath(p, policy)).filter(Boolean);
-  if (other.length)
-    out.push(
-      `it changes ${other.slice(0, 3).join(', ')}${
-        other.length > 3 ? ` and ${other.length - 3} more` : ''
-      } (a native or dependency change goes through the train, L3)`,
-    );
+  // D1 A (owner, 2026-12-12): a native or dependency path no longer refuses the lane
+  // loopTrainPath stays exported, but this rule no longer calls it.
+  // D1 A (owner, 2026-12-12): the train no longer adopts a ledger PR, so a ledger PR (an
+  // ops/triage-ledger-* branch that changes only adopt.ledgerOnlyPaths) merges here on green
+  // CI. It has no code to review, so it needs no Lane line and no review verdict.
+  if (isLedgerPr(pr, paths, policy)) return out;
   if (laneOf(pr.body) !== 'session')
     out.push('its body does not say Lane: session');
   const v = reviewVerdict(pr.body);
@@ -133,7 +155,10 @@ export function checksVerdict(judged, rollup, required) {
 }
 
 function gh(args) {
-  return execFileSync('gh', args, {encoding: 'utf8'});
+  return execFileSync('gh', args, {
+    encoding: 'utf8',
+    maxBuffer: GH_MAX_BUFFER, // @ai #1744
+  });
 }
 
 function sleep(ms) {
@@ -160,6 +185,11 @@ function readPr(n) {
       `repos/${REPO}/pulls/${n}/files?per_page=100`,
     ]),
   ).flat();
+  // @ai A billing stop: the `local-ci` status can stand in (owner, 2026-12-21).
+  pr.statusCheckRollup = withLocalCi(
+    newestChecks(pr.statusCheckRollup),
+    readAnnotation,
+  );
   pr.paths = changedPaths(rest, pr.changedFiles);
   pr.files = pr.paths; // for the paths-ignore rule of judgePr
   delete pr.changedFiles; // changedPaths checked the count

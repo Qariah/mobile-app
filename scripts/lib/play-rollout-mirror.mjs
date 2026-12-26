@@ -323,27 +323,69 @@ export function trackForPlan(track, versionCode, plan) {
   throw new Error(`no track change for action ${plan.action}`);
 }
 
+// Where `promote` takes `versionCode` from. Returns {from: 'track', release}
+// when the source track holds it, {from: 'library'} when a newer public beta
+// replaced it there, or {from: null, reason}.
+//
+// The library case (2026-12-19, #1837): a public beta upload replaces the whole
+// beta track, so the weekly production build (a public beta at least two days
+// old) can be gone from the track when a newer public beta came after it. Play
+// keeps every uploaded bundle, and a track can take any of them. The rule takes
+// it only when all of these are true, so a mistyped version code still stops:
+//   - the bundle library of the app holds the version code (`library`);
+//   - the source track holds a newer version code, the one that replaced it;
+//   - the caller gives the release notes (there is no source release to copy).
+export function promoteSource({source, versionCode, library, notes}) {
+  const release = findRelease(source, versionCode);
+  if (release) return {from: 'track', release};
+  const name = source?.track ?? 'source';
+  const missing = `version code ${versionCode} is not on the ${name} track`;
+  if (!library) return {from: null, reason: missing};
+  const vc = Number(versionCode);
+  if (!library.map(Number).includes(vc))
+    return {
+      from: null,
+      reason: `${missing}, and the bundle library of the app does not hold it`,
+    };
+  const newer = (source?.releases ?? [])
+    .flatMap(r => r.versionCodes ?? [])
+    .map(Number)
+    .filter(n => n > vc);
+  if (!newer.length)
+    return {
+      from: null,
+      reason: `${missing}, and no newer version code replaced it there`,
+    };
+  if (!notes)
+    return {
+      from: null,
+      reason: `${missing}: a release from the bundle library needs --notes-file`,
+    };
+  return {from: 'library', replacedBy: Math.max(...newer)};
+}
+
 // The production track after a promotion of `versionCode` from another track
 // at `fraction`. It keeps the completed production release, so that Play goes
 // on serving it to the users outside the fraction. It refuses while a staged
-// rollout is live, because the new release list would end it.
+// rollout is live, because the new release list would end it. With `library`
+// (the version codes of the app's bundle library), it also takes a version
+// code that a newer one replaced on the source track: see promoteSource.
 export function promoteTrack({
   production,
   source,
   versionCode,
   fraction,
   notes,
+  library,
 }) {
   if (!(fraction > 0 && fraction < 1)) {
     throw new Error(
       `a staged rollout needs a fraction strictly between 0 and 1, got ${fraction}`,
     );
   }
-  const from = findRelease(source, versionCode);
-  if (!from)
-    throw new Error(
-      `version code ${versionCode} is not on the ${source?.track ?? 'source'} track`,
-    );
+  const src = promoteSource({source, versionCode, library, notes});
+  if (!src.from) throw new Error(src.reason);
+  const from = src.release ?? {};
   if (findRelease(production, versionCode)) {
     throw new Error(
       `version code ${versionCode} is already on the production track`,

@@ -361,6 +361,18 @@ export interface Branding {
    */
   timestampLocalSurahList?: (rewayatId: string) => number[] | null;
   /**
+   * @ai Qariah (#1115): proposed extension of RFC-019, no RFC yet.
+   *
+   * The revision of a bundled surah, an integer of 0 or more. A fork that
+   * corrects bundled timings increases the surah's revision, and a phone that
+   * cached the old entries reads the bundle again (the #846 revision check).
+   * Used only for a surah that `timestampLocalSurahList` claims.
+   *
+   * Field absent → the catalog revision applies, as before. Bayaan ships
+   * this unset. Must be synchronous and side-effect-free.
+   */
+  timestampLocalRevision?: (rewayatId: string, surahNumber: number) => number;
+  /**
    * @ai Qariah (TECH_DEBT #355): proposed upstream seam, no RFC yet.
    *
    * Optional brand mark at the top of the tablet sidebar

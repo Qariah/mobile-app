@@ -162,7 +162,13 @@ describe('playerStore.play() before setPlayer (early tap)', () => {
   });
 
   it('E2: no player within the wait -> no crash, the state is not stuck on playing, loading ends', async () => {
-    jest.useFakeTimers();
+    // @ai The store remembers a failed load for 1.5 s, so the play() that
+    // follows the same tap does not load again (upstream, justFailedToLoad).
+    // The fake clock starts a minute in the past: the failure this test
+    // leaves is already old in real time, and does not hold back the plays of
+    // the same track in the next tests (a fake clock that started now would
+    // date it 10 s into the future).
+    jest.useFakeTimers({now: Date.now() - 60_000});
     try {
       showRestoredTrack();
 
@@ -222,8 +228,10 @@ describe('playerStore.play() before setPlayer (early tap)', () => {
     );
     const state = usePlayerStore.getState();
     expect(state.queue.tracks[state.queue.currentIndex]?.url).toBe(OTHER_URL);
-    // updateQueue()'s own final state, not a 'playing' from the stale tap.
-    expect(state.playback.state).toBe('ready');
+    // updateQueue()'s own final state: its load played (upstream writes
+    // 'playing' there since the 2026-11-25 merge; it was 'ready'). The one
+    // play() above is that load's, not the stale tap's.
+    expect(state.playback.state).toBe('playing');
     expect(state.loading.trackLoading).toBe(false);
   });
 

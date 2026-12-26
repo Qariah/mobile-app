@@ -1,4 +1,4 @@
-# The newest upstream/develop commit that qariah-main contains (TECH_DEBT #236).
+# The newest upstream/main commit that qariah-main contains (TECH_DEBT #236).
 #
 # scripts/lint-qariah-owned.mjs reads this SHA. A file that exists in the upstream
 # tree at this commit is an upstream file, and the blocking ESLint step skips
@@ -7,9 +7,9 @@
 # Each upstream absorption PR updates this line. The weekly sync workflow
 # (.github/workflows/upstream-sync.yml) does it in the same PR, in a second commit.
 # For a merge that you make by hand, run this after the merge:
-#   git fetch upstream develop
+#   git fetch upstream main
 #   node scripts/lint-qariah-owned.mjs --update-pin
-# The command writes `git merge-base HEAD upstream/develop` below. Keep the
+# The command writes `git merge-base HEAD upstream/main` below. Keep the
 # comment lines. The first line that is not a comment is the SHA, in full
 # (40 characters).
-473a41cf04bb6ab4bc9b39fa69caaf053948d61c
+991a17992a9073827df043ce1e53278db005322e

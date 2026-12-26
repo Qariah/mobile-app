@@ -7,20 +7,20 @@
 //
 // A file is Qariah-owned when it is tracked in this checkout and does NOT exist
 // in the upstream tree at the pinned commit. The pin is the SHA in
-// scripts/lint-qariah-owned.upstream-sha: the newest upstream/develop commit
+// scripts/lint-qariah-owned.upstream-sha: the newest upstream/main commit
 // that qariah-main contains. The ownership test reads only the file names of
 // that tree, so it needs no history and no file contents. A file that exists
 // upstream is never linted here, even when Qariah changed it. Fork economics:
 // a lint fix in an upstream file is a merge conflict at every upstream sync
 // (planning/simplify-analysis-2026-07-18.md).
 //
-// Why a pin, not the tip of upstream/develop: when upstream renames or deletes
+// Why a pin, not the tip of upstream/main: when upstream renames or deletes
 // a file that qariah-main still tracks, the file would look Qariah-owned, and
 // one lint error in it would turn the required check red for every PR. The pin
 // moves only when qariah-main absorbs upstream, so the two always agree.
 //
 // EACH UPSTREAM ABSORPTION PR UPDATES THE PIN. After the merge, run:
-//   git fetch upstream develop
+//   git fetch upstream main
 //   node scripts/lint-qariah-owned.mjs --update-pin
 // and commit scripts/lint-qariah-owned.upstream-sha. If the pin is not
 // updated, the files that the absorption brought in look Qariah-owned, and any
@@ -34,9 +34,9 @@
 //   node scripts/lint-qariah-owned.mjs --fix         lint and fix what ESLint can fix
 //   node scripts/lint-qariah-owned.mjs --list        print the owned files, lint nothing
 //   node scripts/lint-qariah-owned.mjs --print-pin   print the pinned SHA (the CI step uses it)
-//   node scripts/lint-qariah-owned.mjs --update-pin  write `git merge-base HEAD upstream/develop`
+//   node scripts/lint-qariah-owned.mjs --update-pin  write `git merge-base HEAD upstream/main`
 //
-// Locally, `git fetch upstream develop` makes the pinned commit available. CI
+// Locally, `git fetch upstream main` makes the pinned commit available. CI
 // fetches exactly the pinned commit (file names only) in the step before this
 // one. Set QARIAH_UPSTREAM_REF to compare with another ref, for a trial.
 //
@@ -66,7 +66,7 @@ const SKIPPED_SEGMENT = /^(\..*|node_modules|android|ios)$/;
 
 const PIN_FILE = 'lint-qariah-owned.upstream-sha';
 const EXCLUDE_FILE = 'lint-qariah-owned.exclude';
-const UPSTREAM_TIP = 'upstream/develop';
+const UPSTREAM_TIP = 'upstream/main';
 const FULL_SHA = /^[0-9a-f]{40}$/;
 
 /** True when `eslint .` would lint this repository path. */
@@ -228,7 +228,7 @@ function main(argv) {
     if (shallow || !hasCommit(root, UPSTREAM_TIP)) {
       console.error(
         `lint-qariah-owned: --update-pin needs the full history and ${UPSTREAM_TIP}.\n` +
-          'Run: git fetch upstream develop',
+          'Run: git fetch upstream main',
       );
       return 2;
     }
@@ -252,7 +252,7 @@ function main(argv) {
     console.error(
       `lint-qariah-owned: cannot find the upstream commit "${ref}".\n` +
         'The script needs the file names of the upstream tree to find the Qariah-owned files.\n' +
-        'Locally, run: git fetch upstream develop\n' +
+        'Locally, run: git fetch upstream main\n' +
         'In CI, the step "Fetch the upstream file names" must run before this step.',
     );
     return 2;

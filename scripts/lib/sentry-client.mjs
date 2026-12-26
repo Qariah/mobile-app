@@ -26,6 +26,8 @@
 // globals; these are Node 18+ builtins.
 /* global globalThis */
 
+import {redactSecrets} from './redact.mjs';
+
 export const SENTRY_ORG_DEFAULT = 'qariah';
 export const SENTRY_PROJECT_DEFAULT = 'qariahv2';
 export const SENTRY_EU_HOST = 'https://de.sentry.io';
@@ -74,7 +76,7 @@ export function createSentryClient({token, host = SENTRY_EU_HOST, fetchImpl}) {
       },
     });
     if (!res.ok) {
-      const text = await res.text();
+      const text = redactSecrets(await res.text(), {values: [token]}); // @ai
       const where = method === 'GET' ? `on ${path}` : `${method} ${path}`;
       throw new Error(`Sentry ${res.status} ${where}: ${text.slice(0, 300)}`);
     }

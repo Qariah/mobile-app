@@ -1,51 +1,82 @@
 // @ai-generated
-// Qariah (Sprint 47 Task 10, TECH_DEBT #281). Upstream candidate: Bayaan has
-// the same reader route and the same link routes.
-import {useEffect, useRef, useState} from 'react';
+import {useEffect, useRef} from 'react';
 import {useRoute} from 'expo-router';
 import {useMushafNavigationStore} from '@/store/mushafNavigationStore';
+import {
+  SELECTION_FLASH_MS,
+  flashedSelectionClearer,
+  useMushafVerseSelectionStore,
+} from '@/store/mushafVerseSelectionStore';
+import {useMushafWordFlashStore} from '@/store/mushafWordFlashStore';
+import {selectionForAnchor} from '@/services/mushaf/MushafVerseMapService';
+import {
+  resolveTarget,
+  type MushafOpenParams,
+} from '@/hooks/useMushafOpenTarget';
 
 /**
- * A link to the open Mushaf reader gives its route new params but does not
- * mount a new reader: a warm `qariah://mushaf?page=N` navigates to the route
- * that is already on top, and a link route pops back to it
- * (components/mushaf/ReaderLinkRedirect.tsx). MushafViewer reads its page
- * only when it mounts, so send the page of each later params change to it.
+ * A link to the open Mushaf reader gives its route new params but mounts no
+ * new reader: a link route pops back to it
+ * (components/mushaf/ReaderLinkRedirect.tsx), and app/+native-intent.tsx
+ * sends a warm bayaan://mushaf?page=N through a link route too.
+ * MushafViewer reads its page only when it mounts, and the screen flashes
+ * only the verse it opened on, so send the viewer the page of each later
+ * link, with the link's verse: the viewer selects it and clears it after
+ * 3 s, as for Similar Verses.
  *
- * The params object is compared, not the page: a second link to the same
- * page after the reader turned away must move the reader back. When `ready`
- * is false the viewer is not mounted yet, and it mounts on the new page.
+ * A Quran search hit handed to the open reader (hooks/useOpenQuranHit.ts)
+ * comes the same way, with the anchor of its first matched word and the
+ * words to flash: as when a hit opens the reader (MushafReader), the shown
+ * rewayah's verse holding that word is selected (not every verse holding
+ * its Hafs verse), and the words flash. When no verse can be named (the
+ * shown verse units are still being built, or the word is in the unnumbered
+ * Fatiha basmala), the Hafs verse is selected, as there.
  *
- * `surahId` is the surah a surah-only link asked for (qariah://quran/86):
- * the viewer then names that surah in its header on a page where two
- * surahs start (page 591: At-Tariq and Al-A'la), as it does at mount.
- *
- * `verse` is the verse or the stored anchor that the link names (#982).
- * The hook returns the last link that turned the open reader, a new object
- * for each link, or null before the first one: the screen flashes its verse,
- * as the open target's verse flashes at mount.
+ * The route's params object is compared, not the page: a second link to the
+ * same page after the reader turned away moves the reader back. While the
+ * reader is not `ready`, the viewer is not mounted yet: it mounts on the
+ * page of the latest params by itself.
  */
 export function useReaderLinkPage(
-  page: number,
+  params: MushafOpenParams,
   ready: boolean,
-  surahId?: number,
-  verse?: {verseKey?: string; anchor?: string},
-): ReaderLink | null {
-  const {params} = useRoute();
-  const handled = useRef(params);
-  const [link, setLink] = useState<ReaderLink | null>(null);
-  const verseKey = verse?.verseKey;
-  const anchor = verse?.anchor;
+): void {
+  const route = useRoute();
+  const handled = useRef(route.params);
+  // The viewer ends the flash of a verse it is sent. A verse selected here
+  // is not sent to it, so that flash ends here. One timer, cleared on
+  // unmount (not when the effect below re-runs: it does on every render).
+  const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (flashTimer.current !== null) clearTimeout(flashTimer.current);
+    },
+    [],
+  );
   useEffect(() => {
-    if (params === handled.current) return;
-    handled.current = params;
-    if (ready) {
-      useMushafNavigationStore.getState().navigateToPage(page, surahId);
-      setLink({page, verseKey, anchor});
+    if (route.params === handled.current) return;
+    handled.current = route.params;
+    if (!ready) return;
+    const {page, surahId, verseKey, anchor, words} = resolveTarget(params);
+    const unitSelection = anchor ? selectionForAnchor(anchor) : null;
+    useMushafNavigationStore.getState().navigateTo({
+      page,
+      surahId,
+      verseKey: unitSelection ? undefined : verseKey,
+    });
+    if (unitSelection) {
+      useMushafVerseSelectionStore
+        .getState()
+        .selectUnits(unitSelection.rewayah, unitSelection.units, page);
+      // Ends only this flash: a verse the reader selects meanwhile stays.
+      if (flashTimer.current !== null) clearTimeout(flashTimer.current);
+      flashTimer.current = setTimeout(
+        flashedSelectionClearer(),
+        SELECTION_FLASH_MS,
+      );
     }
-  }, [params, page, ready, surahId, verseKey, anchor]);
-  return link;
+    if (verseKey && words?.length) {
+      useMushafWordFlashStore.getState().show(verseKey, words);
+    }
+  }, [route.params, ready, params]);
 }
-
-/** A link to the open reader: its page and the verse to flash (#982). */
-export type ReaderLink = {page: number; verseKey?: string; anchor?: string};

@@ -1,7 +1,12 @@
 // @ai
 //
-// scripts/lib/lane-rule.mjs — which change needs `Lane: train` (decision L3).
+// scripts/lib/lane-rule.mjs — the native and dependency paths (decisions L3 and D1 A).
 // ---------------------------------------------------------------------------
+// Owner decision 2026-12-12 (D1 A, proposal https://claude.ai/artifact/LnEWkVHLS3J3LzUu5UkaCs):
+// a PR merges when CI passes, the paths below included. No path needs `Lane: train` any more;
+// only an upstream sync does (scripts/pr-contract.mjs trainReasons). The PR contract notes
+// these paths, and the nightly build of the head tests them. The history follows.
+//
 // Owner decision 2026-12-10 ("A B C", then "L3"; plan
 // https://claude.ai/artifact/945ScPN7Nn1tR9aNTSab31): a PR with no native change and no
 // dependency change is low risk. It may take `Lane: session` and merge as soon as every

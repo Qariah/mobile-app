@@ -16,7 +16,7 @@
 // scripts/lib/v1-restore-watch.mjs. The daily triage routine runs --check.
 //
 // Settings: POSTHOG_PERSONAL_API_TOKEN and POSTHOG_PROJECT_ID from the
-// environment (`set -a && . ./.env.local && set +a`).
+// environment (put `~/.claude/bin/qariah-run -C <this checkout>` before the command).
 //
 // Exit 0 = printed (and filed), 1 = an API, settings or filing error,
 // 2 = usage error.
@@ -87,7 +87,7 @@ async function main() {
   const config = posthogConfig();
   if (!config.token || !config.project) {
     console.error(
-      'POSTHOG_PERSONAL_API_TOKEN and POSTHOG_PROJECT_ID are not set (source .env.local).',
+      'POSTHOG_PERSONAL_API_TOKEN and POSTHOG_PROJECT_ID are not set (run it through ~/.claude/bin/qariah-run).',
     );
     process.exit(1);
   }

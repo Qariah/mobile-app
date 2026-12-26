@@ -153,20 +153,41 @@ function notReadWarnings(repo, runId) {
   }
 }
 
-/** Read the inputs from GitHub. */
-export function readSources(repo, now) {
-  const trunk = gh([`repos/${repo}`, '--jq', '.default_branch']).trim();
-  const all = ghList(`repos/${repo}/issues?state=open&per_page=100`);
-  const issues = all.filter(i => !i.pull_request);
-  const card = issues.find(
-    i =>
-      i.title === CARD_TITLE &&
-      (i.labels || []).some(l => (l.name || l) === CARD_LABEL),
-  );
+const isCard = i =>
+  !i.pull_request &&
+  i.title === CARD_TITLE &&
+  (i.labels || []).some(l => (l.name || l) === CARD_LABEL);
+
+const pause = ms =>
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/**
+ * The open issues and pull requests, and the pinned card in them. On 2026-12-21 one
+ * read came back without the card, and the card was open (#1881). Thus a list without
+ * the card gets one more read after a short wait. Then a missing card is an error.
+ */
+export function readOpenIssues(read, wait = () => pause(5000)) {
+  let all = read();
+  let card = all.find(isCard);
+  if (!card) {
+    wait();
+    all = read();
+    card = all.find(isCard);
+  }
   if (!card)
     throw new Error(
       `no open issue "${CARD_TITLE}" with the label ${CARD_LABEL}`,
     );
+  return {all, card};
+}
+
+/** Read the inputs from GitHub. */
+export function readSources(repo, now) {
+  const trunk = gh([`repos/${repo}`, '--jq', '.default_branch']).trim();
+  const {all, card} = readOpenIssues(() =>
+    ghList(`repos/${repo}/issues?state=open&per_page=100`),
+  );
+  const issues = all.filter(i => !i.pull_request);
   const since = new Date(now - COMMENT_DAYS * DAY).toISOString();
   const comments = ghList(
     `repos/${repo}/issues/${card.number}/comments?since=${since}&per_page=100`,

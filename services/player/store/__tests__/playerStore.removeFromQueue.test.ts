@@ -417,7 +417,7 @@ describe('removeFromQueue() / updateQueue() that leave no current track', () => 
     expect(mockedAudio.play).toHaveBeenCalledTimes(1);
     const state = usePlayerStore.getState();
     expect(state.queue.tracks.map(t => t.id)).toEqual(['x']);
-    expect(state.playback.state).toBe('ready');
+    expect(state.playback.state).toBe('playing');
   });
 
   it('updateQueue() with an empty list while audio plays: pause() runs before the queue is empty', async () => {

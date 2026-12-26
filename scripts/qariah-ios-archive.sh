@@ -166,6 +166,12 @@ if [ "${QARIAH_IOS_ARCHIVE_ENTRY:-}" != "1" ]; then
     exit 2
 fi
 
+# The build settings for a run inside the Claude Code sandbox (#1643): no inner Xcode
+# sandbox, and the upload through the App Store Connect API. No sandbox: no change.
+# shellcheck source=lib/sandbox.sh
+. "$SCRIPT_DIR/lib/sandbox.sh"
+qariah_sandbox_setup
+
 # ── Auto-detect workspace + scheme ────────────────────────────────────────────
 shopt -s nullglob
 WORKSPACES=(ios/*.xcworkspace)
@@ -432,6 +438,15 @@ fi
 export EXPO_PUBLIC_QARIAH_LAB_UX_PREVIEW=
 # @ai Qariah (#1479): the lab language switch goes with the lab UX preview switch.
 export EXPO_PUBLIC_QARIAH_LAB_LANGUAGE=
+# @ai Qariah (#1839): the internal-beta build switch (config/qariahInternalBeta.ts).
+# Only the .beta variant (com.qariah.app.beta, internal TestFlight) gets it. The
+# public-beta and production archives set it empty (not unset: Expo would load it
+# again from .env.local), so a feature that soaks in the internal beta stays off.
+if [ "$BETA" = true ]; then
+    export EXPO_PUBLIC_QARIAH_INTERNAL_BETA=1
+else
+    export EXPO_PUBLIC_QARIAH_INTERNAL_BETA=
+fi
 
 echo -e "${YELLOW}🔧 iOS Archive Script${NC}"
 echo "========================"
@@ -526,12 +541,14 @@ if [ "$BETA" = true ]; then
     # Internal beta ONLY → QF prelive. Internal-tester data lives in QF's
     # staging instance, never touches prod accounts. (Public beta = prod, below.)
     echo -e "  QF env:    ${YELLOW}prelive${NC} (client ${EXPO_PUBLIC_QF_CLIENT_ID:-<unset>}) — internal-tester data lives in QF's staging instance, not production"
+    echo -e "  Internal beta: ${YELLOW}ON${NC} (EXPO_PUBLIC_QARIAH_INTERNAL_BETA=1) — internal-beta features such as Goals are on"
 elif [ -n "$QF_PROD_CLIENT_ID" ] && [ -n "$QF_PROD_SECRET" ]; then
     # Public beta AND prod → QF production (real accounts + v1 restore).
     export EXPO_PUBLIC_QF_ENV=production
     export EXPO_PUBLIC_QF_CLIENT_ID="$QF_PROD_CLIENT_ID"
     export EXPO_PUBLIC_QF_CLIENT_SECRET="$QF_PROD_SECRET"
     echo -e "  QF env:    ${GREEN}production${NC} (client ${EXPO_PUBLIC_QF_CLIENT_ID})"
+    echo -e "  Internal beta: ${GREEN}OFF${NC} — internal-beta features such as Goals are off"
 else
     echo -e "${RED}❌ Prod / public-beta archive requires QF_PROD_CLIENT_ID + QF_PROD_SECRET in .env.local.${NC}"
     exit 1
@@ -813,17 +830,37 @@ CHILD_ARGS=()
 if [ "$UPLOAD" = true ]; then
     CHILD_ARGS+=(--upload)
 fi
+CHILD_STATUS=0
 env -u VERIFY_FIX \
     QARIAH_IOS_ARCHIVE_CHILD=1 \
     QARIAH_IOS_ARCHIVE_BUNDLE_ID="$ARCHIVE_BUNDLE_ID" \
     EXPORT_OPTIONS="$EXPORT_OPTIONS" \
     ARCHIVE_PATH="$ARCHIVE_PATH" \
-    bash "$SCRIPT_DIR/ios-archive.sh" "${CHILD_ARGS[@]}"
+    bash "$SCRIPT_DIR/ios-archive.sh" "${CHILD_ARGS[@]}" || CHILD_STATUS=$?
+
+RELEASES_DIR="${QARIAH_RELEASES_DIR:-$HOME/qariah-releases}"
+
+# @ai Qariah (#1751): keep the JS source map beside the IPA, and print one WARNING line
+# when Sentry does not have the map or the dSYM (SENTRY_ALLOW_FAILURE hides a failed
+# upload). Never fatal. It runs before the status check below, because a run can make the
+# archive and then fail in the store upload, and the next build replaces the map.
+if [ "$CHILD_STATUS" = 0 ] || [ -d "$ARCHIVE_PATH" ]; then
+    if [ "${SENTRY_DISABLE_AUTO_UPLOAD:-}" != "true" ]; then
+        echo -e "\n${YELLOW}🔎 Checking the symbols in Sentry...${NC}"
+        MAP_SHA="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo nogit)"
+        node "$SCRIPT_DIR/sentry-symbols.mjs" after-build --platform=ios \
+            --release="$ARCHIVE_BUNDLE_ID@$VERSION+$BUILD_NUMBER" --dist="$BUILD_NUMBER" \
+            --archive="$ARCHIVE_PATH" \
+            --keep="$RELEASES_DIR/qariah-${VERSION:-unknown}-${BUILD_NUMBER:-0}-${MAP_SHA}${VARIANT_SUFFIX:+-${VARIANT_SUFFIX%-}}.ios.map.gz" || true
+    fi
+fi
+if [ "$CHILD_STATUS" != 0 ]; then
+    exit "$CHILD_STATUS"
+fi
 
 # Keep the IPA in ~/qariah-releases, named as android-archive.sh names the APK
 # (qariah-<version>-<build>-<sha>[-<variant>].ipa). An APFS clone (cp -c) uses no
 # new space. Non-fatal: a failed copy must never fail the archive or the upload.
-RELEASES_DIR="${QARIAH_RELEASES_DIR:-$HOME/qariah-releases}"
 if [ -f "$IPA_PATH" ] && mkdir -p "$RELEASES_DIR" 2>/dev/null; then
     IPA_SUFFIX=""
     if [ "$BETA" = true ]; then

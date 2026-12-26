@@ -36,8 +36,13 @@ tags:
     timeout: 30000
     centerElement: true
 - tapOn: ".*Zaynab Talha.*"
-- waitForAnimationToEnd:
-    timeout: 3000
+# `waitForAnimationToEnd` ends at once on a still screen, and a `when` check does not wait. The
+# full player opens some seconds after the tap, so wait for it first (#1890).
+- extendedWaitUntil:
+    visible:
+      id: 'player-close'
+    timeout: 15000
+    optional: true
 - runFlow:
     when:
       visible:

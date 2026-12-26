@@ -28,10 +28,12 @@ import {usePlayCountStore} from '@/store/playCountStore';
 import {useDefaultReciterPick} from '@/store/reciterStore';
 import {useTafseerStore} from '@/store/tafseerStore';
 import {useThemeStore} from '@/store/themeStore';
+import {useFollowAlongChoice} from '@/store/timestampStore';
 // @ai Qariah: the Qariah-only persisted stores.
 import {useNotificationPrefsStore} from '@/services/notifications/prefsStore';
 import {useArabicOnlyStore} from '@/store/arabicOnlyStore';
 import {useBackgroundPlaybackStore} from '@/store/backgroundPlaybackStore';
+import {useGoalsStore} from '@/services/goals/store';
 
 export const PERSISTED_STORES: readonly PersistedStore[] = [
   useSettings,
@@ -49,7 +51,9 @@ export const PERSISTED_STORES: readonly PersistedStore[] = [
   useDefaultReciterPick,
   useTafseerStore,
   useThemeStore,
+  useFollowAlongChoice,
   useNotificationPrefsStore, // @ai Qariah
   useArabicOnlyStore, // @ai Qariah
   useBackgroundPlaybackStore, // @ai Qariah
+  useGoalsStore, // @ai Qariah (#1839)
 ];

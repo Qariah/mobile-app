@@ -4,11 +4,33 @@ import ExpoModulesCore
 // Java-heap OOM (vc1255); iOS has a different memory model (jetsam). Kept API-
 // compatible so the JS surface is identical cross-platform — getHeapStats returns
 // an empty map and the module emits no events on iOS.
+//
+// @ai #301 / #1187 / TECH_DEBT #196: the module also starts the iOS exit
+// probe (QariahExitProbe.swift) when it is created, and gives JS the
+// footprint and the record of the previous process. Report-only.
 public class QariahMemoryModule: Module {
   public func definition() -> ModuleDefinition {
     Name("QariahMemory")
 
     Events("onMemoryPressure")
+
+    OnCreate {
+      QariahExitProbe.shared.start()
+    }
+
+    // phys_footprint, the jetsam headroom and their sum, in MB. {} on error.
+    Function("getFootprint") { () -> [String: Any] in
+      return QariahExitProbe.shared.footprintNow()
+    }
+
+    // The last sample of the previous process. {} when there is none.
+    Function("takePreviousExit") { () -> [String: Any] in
+      return QariahExitProbe.shared.previousRecord()
+    }
+
+    Function("clearPreviousExit") {
+      QariahExitProbe.shared.clearPrevious()
+    }
 
     Function("setEnabled") { (_: Bool) in
       // no-op on iOS

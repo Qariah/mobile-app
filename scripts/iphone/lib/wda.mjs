@@ -1,7 +1,8 @@
 // WebDriverAgent client for the test iPhone driver (TECH_DEBT #299).
 //
 // WebDriverAgent is the XCUITest runner of Appium. It runs on the phone as a UI test, and it
-// serves an HTTP API on port 8100. This client talks to it through the CoreDevice USB tunnel.
+// serves an HTTP API on port 8100. This client talks to it through the CoreDevice tunnel (USB,
+// or Wi-Fi when no data cable is attached).
 // It uses only Node built-ins (`fetch`).
 //
 // The client reads the screen tree once for each query and finds elements in Node
@@ -22,9 +23,20 @@ import {
   coveringOverlay,
 } from './hierarchy.mjs';
 import {wdaBaseUrl} from './device.mjs';
+import {
+  assertLinkSafe,
+  assertWordsSafe,
+  isSafeApp,
+  isTouchRequest,
+  namesLinkCutter,
+  touchPoint,
+} from './link-guard.mjs';
 import {IOS_BUNDLE_ID} from '../../lib/app-ids.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+/** The time that Control Center needs to open after a swipe from the top edge. */
+const EDGE_SWIPE_SETTLE_MS = 1500;
 
 export class WdaError extends Error {}
 
@@ -40,6 +52,8 @@ export class Wda {
     this.bundleId = bundleId;
     this.sessionId = null;
     this.log = log;
+    this.fastIds = new Map(); // element uuid → the accessibility id that found it
+    this.edgeSwipeAt = 0;
   }
 
   url() {
@@ -47,8 +61,39 @@ export class Wda {
     return this.baseUrl;
   }
 
+  /**
+   * One request. Each touch passes the link guard first (`link-guard.mjs`, #1769). `node` is the
+   * element that the caller read from the screen for this touch.
+   */
+  async call(method, path, body, {node = null, ...opts} = {}) {
+    await this.guardLink(method, path, body, node);
+    const value = await this.send(method, path, body, opts);
+    if (isTouchRequest(method, path) && body?.fromY < 60)
+      this.edgeSwipeAt = Date.now();
+    return value;
+  }
+
+  /**
+   * Refuses a touch that can cut the network link of the phone. A known element with a harmless
+   * name passes with no query. Else, with Qariah in front, the check is one fast query. With
+   * another screen in front (Control Center, Settings), it reads the tree. An error in a check
+   * also stops the touch.
+   */
+  async guardLink(method, path, body, node = null) {
+    assertWordsSafe(path, body);
+    if (!isTouchRequest(method, path)) return;
+    if (node && !namesLinkCutter(node)) return;
+    // Control Center slides in for about a second, and Qariah is still the front app then.
+    const wait = this.edgeSwipeAt + EDGE_SWIPE_SETTLE_MS - Date.now();
+    if (wait > 0) await sleep(wait);
+    const front = await this.send('GET', '/wda/activeAppInfo', null);
+    if (isSafeApp(front?.bundleId)) return;
+    const raw = await this.send('GET', '/source?format=json', null);
+    assertLinkSafe(flatten(raw), touchPoint(path, body));
+  }
+
   /** One HTTP call. A network error re-reads the tunnel address once (it changes on reconnect). */
-  async call(method, path, body, {timeoutMs = 60000, retry = true} = {}) {
+  async send(method, path, body, {timeoutMs = 60000, retry = true} = {}) {
     const target = `${this.url()}${path}`;
     let res;
     try {
@@ -61,7 +106,7 @@ export class Wda {
     } catch (err) {
       if (retry && !process.env.QARIAH_WDA_URL) {
         this.baseUrl = null;
-        return this.call(method, path, body, {timeoutMs, retry: false});
+        return this.send(method, path, body, {timeoutMs, retry: false});
       }
       throw new WdaError(
         `WebDriverAgent is not reachable at ${target}: ${
@@ -265,20 +310,25 @@ export class Wda {
         {using: 'accessibility id', value: id},
         {timeoutMs: 10000},
       );
-      return el?.ELEMENT || el?.['element-6066-11e4-a52e-4f735466cecf'] || null;
+      const uuid =
+        el?.ELEMENT || el?.['element-6066-11e4-a52e-4f735466cecf'] || null;
+      if (uuid) this.fastIds.set(uuid, id);
+      return uuid;
     } catch {
       return null;
     }
   }
 
   async clickElement(uuid) {
-    return this.s('POST', `/element/${uuid}/click`, {});
+    const id = this.fastIds.get(uuid);
+    const node = id ? {id, name: id, label: ''} : null;
+    return this.s('POST', `/element/${uuid}/click`, {}, {node});
   }
 
   // ---- input ----
 
-  async tapPoint(x, y) {
-    return this.s('POST', '/wda/tap', {x, y});
+  async tapPoint(x, y, {node = null} = {}) {
+    return this.s('POST', '/wda/tap', {x, y}, {node});
   }
 
   /**
@@ -393,7 +443,7 @@ export class Wda {
   async tapNode(node) {
     if (node.alertButton) return this.alertAccept(node.alertButton);
     const p = center(node.rect);
-    return this.tapPoint(p.x, p.y);
+    return this.tapPoint(p.x, p.y, {node});
   }
 
   async longPress(x, y, durationSec = 1.0) {

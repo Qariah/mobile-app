@@ -603,7 +603,7 @@ export function namedBuildNumbers(texts) {
  * no number: the file stays, and it cannot take the "newest build" place of a store build.
  */
 export const RELEASE_NAME =
-  /^qariah-(?:\d+\.\d+\.\d+|unknown)-(\d+)-(?:[0-9a-f]{7,40}|nogit)(?:-[A-Za-z0-9-]+)?\.(?:aab|apk|ipa)(?:\.\d+)?$/;
+  /^qariah-(?:\d+\.\d+\.\d+|unknown)-(\d+)-(?:[0-9a-f]{7,40}|nogit)(?:-[A-Za-z0-9-]+)?\.(?:aab|apk|ipa|(?:ios|android)\.map\.gz)(?:\.\d+)?$/;
 export function releaseBuildNumber(rel) {
   const segs = rel.split('/');
   let n = null;
@@ -627,6 +627,9 @@ export function releaseFileKind(rel) {
   if (/\.(aab|apk)(\.\d+)?$/.test(name))
     return {platform: 'android', kind: 'build'};
   if (/\.ipa(\.\d+)?$/.test(name)) return {platform: 'ios', kind: 'build'};
+  // scripts/sentry-symbols.mjs (#1751) keeps the JS source map of each store build.
+  const map = /\.(ios|android)\.map\.gz(\.\d+)?$/.exec(name);
+  if (map) return {platform: map[1], kind: 'symbols'};
   // savedBuildPath() names them android-app-build-outputs-mapping-release-mapping.txt and
   // android-app-build-outputs-native-debug-symbols-release-native-debug-symbols.zip.
   if (/native-debug-symbols/.test(name) || /(^|-)mapping[-.]/.test(name))

@@ -149,7 +149,11 @@ export function compareWork(a, b, policy = {}) {
  * issues keep the `order:<n>` order. An issue that pickable() refuses is left out.
  * issues = [{number, labels, title}] → [{bundle, cls, issues: [...]}]
  */
-export function orderBundles(issues, policy = {}, {mergedPrs = []} = {}) {
+export function orderBundles(
+  issues,
+  policy = {},
+  {mergedPrs = [], openPrs = null, holdLabels = []} = {},
+) {
   const orderOf = i => {
     const l = names(i.labels).find(x => /^order:\d+$/.test(x));
     return l ? Number(l.slice(6)) : Infinity;
@@ -158,7 +162,7 @@ export function orderBundles(issues, policy = {}, {mergedPrs = []} = {}) {
     names(i.labels).find(x => x.startsWith('bundle:')) || `#${i.number}`;
   const by = new Map();
   for (const i of issues || []) {
-    if (!pickable(i, {mergedPrs}).ok) continue;
+    if (!pickable(i, {mergedPrs, openPrs, holdLabels}).ok) continue;
     const k = bundleOf(i);
     if (!by.has(k)) by.set(k, []);
     by.get(k).push(i);
@@ -222,6 +226,44 @@ export function mergedPrFor(n, mergedPrs = []) {
 }
 
 /**
+ * The open PR that links issue `n` by any verb (`Refs` too) or by its `Work order: #n` line,
+ * or null. An open PR means that the work is in flight. prs = [{number, body}] @ai
+ */
+export function openPrFor(n, openPrs = []) {
+  return (
+    (openPrs || []).find(p => linkedIssues(p.body).includes(Number(n))) || null
+  );
+}
+
+/** The first label of `holdLabels` that the item has, or null. @ai */
+export function heldBy(item = {}, holdLabels = []) {
+  const hold = new Set(holdLabels || []);
+  return names(item.labels).find(l => hold.has(l)) || null;
+}
+
+/**
+ * A Scope line "Start after PR #N merges": the open PR that a line with "Start after"
+ * waits for, or null. Each `#N` of the line counts: an open PR N, or an open PR that
+ * links issue N (its `Work order: #N` line, or Closes, Fixes or Resolves #N; "the PR that
+ * resolves issue #1561" is the sync PR #1578 of 2026-12-11). A line that names no open PR
+ * does not wait here: the worker reads the line itself. @ai
+ */
+export function startAfterWait(body, openPrs = []) {
+  const prs = openPrs || [];
+  const open = new Set(prs.map(p => Number(p.number)));
+  for (const line of String(body || '').split('\n')) {
+    if (!/\bstart after\b/i.test(line)) continue;
+    for (const m of line.matchAll(/(?<![\w/])#(\d+)\b/g)) {
+      const n = Number(m[1]);
+      if (open.has(n)) return n;
+      const pr = prs.find(p => linkedIssues(p.body, {refs: false}).includes(n));
+      if (pr) return Number(pr.number);
+    }
+  }
+  return null;
+}
+
+/**
  * The last close of an issue that is open again (a reopen), in ms, or -Infinity.
  * item = {state?, closedAt?|closed_at?}. The same rule as scripts/lib/auto-close.mjs
  * staleBefore (this module stays free of imports).
@@ -242,7 +284,10 @@ export function reopenLine(item = {}) {
  * once: they no longer say that the work is done, so the picker takes the issue again.
  * A PR that merged after the reopen still skips it. mergedPrs rows may carry `mergedAt`.
  */
-export function pickable(item = {}, {mergedPrs = []} = {}) {
+export function pickable(
+  item = {},
+  {mergedPrs = [], openPrs = null, holdLabels = []} = {},
+) {
   const line = reopenLine(item);
   const reopened = line > -Infinity;
   const fixed = fixedInLabel(item);
@@ -260,6 +305,26 @@ export function pickable(item = {}, {mergedPrs = []} = {}) {
   const pr = mergedPrFor(item.number, fresh);
   if (pr)
     return {ok: false, why: `PR #${pr.number} that links it is already merged`};
+  // @ai The worker loop (owner, 2026-12-12, D1 A): the three checks below run only when the
+  // caller gives openPrs or holdLabels (scripts/work-priority.mjs does). On 2026-12-12 a
+  // worker run found no bundle while `pickup` listed 7 bugs: 5 had `remediation-drafted`,
+  // 1 had `work-order`, and 1 waited for an open PR; 2 scoped items waited for an open PR.
+  const held = heldBy(item, holdLabels);
+  if (held) return {ok: false, why: `it has ${held}: another lane holds it`};
+  if (openPrs) {
+    const open = openPrFor(item.number, openPrs);
+    if (open)
+      return {
+        ok: false,
+        why: `PR #${open.number} that links it is open: the work is in flight`,
+      };
+    const wait = startAfterWait(item.body, openPrs);
+    if (wait)
+      return {
+        ok: false,
+        why: `its Scope says Start after PR #${wait}, and that PR is open`,
+      };
+  }
   return {
     ok: true,
     why: reopened
@@ -269,11 +334,14 @@ export function pickable(item = {}, {mergedPrs = []} = {}) {
 }
 
 /** The pickable items in the decision-A order. → {take: [...], skip: [{number, why}]} */
-export function orderWork(items, {policy = {}, mergedPrs = []} = {}) {
+export function orderWork(
+  items,
+  {policy = {}, mergedPrs = [], openPrs = null, holdLabels = []} = {},
+) {
   const take = [];
   const skip = [];
   for (const i of items || []) {
-    const p = pickable(i, {mergedPrs});
+    const p = pickable(i, {mergedPrs, openPrs, holdLabels});
     if (p.ok) take.push(i);
     else skip.push({number: i.number, why: p.why});
   }

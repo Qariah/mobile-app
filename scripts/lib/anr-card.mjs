@@ -45,6 +45,7 @@
 import {ANDROID_PACKAGE_NAME, APP_STORE_ID} from './app-ids.mjs';
 import {ascJwt} from './asc-client.mjs';
 import {getPlayAccessToken} from './google-play-auth.mjs';
+import {redactSecrets} from './redact.mjs';
 
 // Google's "bad behavior" threshold for user-perceived ANR rate.
 export const PLAY_BAD_BAR = 0.0047;
@@ -348,6 +349,8 @@ const isoOf = t =>
  *               the production versionCodes of active-rollout.json.
  *   seriesDays  how many of the newest Play days `series` keeps (default 7)
  *   token       a reporting-scope token that the caller minted already
+ *   d7          true adds `d7ByDate`: the 7-day rate of each day, for a caller
+ *               that compares weeks (the ops email)
  * → null when no service account is configured, {error} on a failure.
  */
 export async function fetchPlayAnr({
@@ -356,6 +359,7 @@ export async function fetchPlayAnr({
   codes: onlyCodes = null,
   seriesDays = 7,
   token = null,
+  d7 = false,
 } = {}) {
   try {
     let tk = token;
@@ -396,7 +400,8 @@ export async function fetchPlayAnr({
         end = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
         out = await run();
       }
-      if (out.error) throw new Error(out.error.message.slice(0, 80));
+      if (out.error)
+        throw new Error(redactSecrets(out.error.message).slice(0, 80)); // @ai
       return out.rows || [];
     };
 
@@ -452,9 +457,12 @@ export async function fetchPlayAnr({
       d28: last.d28,
       users: last.users,
       series: rows.slice(-seriesDays).map(r => ({date: r.date, rate: r.rate})),
+      ...(d7
+        ? {d7ByDate: Object.fromEntries(rows.map(r => [r.date, r.d7]))}
+        : {}),
     };
   } catch (e) {
-    return {error: e.message};
+    return {error: redactSecrets(e.message)}; // @ai
   }
 }
 
@@ -569,7 +577,7 @@ export async function fetchSentryAnr({
       killed: build(killed, 'iPhone'),
     };
   } catch (e) {
-    return {error: e.message};
+    return {error: redactSecrets(e.message)}; // @ai
   }
 }
 
@@ -875,10 +883,9 @@ export async function fetchSentryWeek({
   } catch (e) {
     // A failed request: each platform that has a production build is
     // unavailable, never a zero.
-    const reason = `${UNAVAILABLE.failed} (${String(e.message || e).slice(
-      0,
-      40,
-    )})`;
+    const reason = `${UNAVAILABLE.failed} (${redactSecrets(
+      String(e.message || e),
+    ).slice(0, 40)})`;
     return {
       ...win,
       android: ofPlatform('Android').length ? down(reason) : null,
@@ -904,6 +911,6 @@ export async function fetchAscHang({appId = APP_STORE_ID} = {}) {
     if (!r.ok) return {error: `ASC ${r.status}`};
     return latestV2Hang(await r.json());
   } catch (e) {
-    return {error: e.message};
+    return {error: redactSecrets(e.message)}; // @ai
   }
 }

@@ -25,6 +25,7 @@ import {
   applySimGate,
   isSimulatorEvent,
   simulatorOnly,
+  simulatorOnlySince,
 } from '../lib/triage-sim-gate.mjs';
 
 // The event shapes that Sentry returned on 2026-12-02 for QARIAHV2-9J (iOS
@@ -291,5 +292,45 @@ process.stdout.write('[]');
   it('counts the simulator-only issue out of the new signals', () => {
     assert.match(stdout, /new logical signal\(s\): 3/);
     assert.match(stdout, /would file 3/);
+  });
+});
+
+// GitHub #1355: QARIAHV2-9J was closed on 2026-12-02 as lab noise and reopened
+// on 2026-12-11 because train build 5423 sent the hang from two simulators.
+describe('simulatorOnlySince (the reopen pass, #1355)', () => {
+  const CLOSED = Date.parse('2026-12-02T06:18:25Z');
+  const at = (ev, iso) => ({...ev, dateCreated: iso});
+  const NEW_SIM = at(SIM, '2026-12-10T07:45:08Z');
+  const OLD_SIM = at(SIM, '2026-12-01T05:45:16Z');
+  const NEW_REAL = at(PIXEL3, '2026-12-10T07:45:08Z');
+
+  it('keeps the issue closed when every event after the close is a simulator', () => {
+    assert.equal(simulatorOnlySince([NEW_SIM, NEW_SIM, OLD_SIM], CLOSED), true);
+  });
+  it('reopens when one event after the close is a physical device', () => {
+    assert.equal(
+      simulatorOnlySince([NEW_SIM, NEW_REAL, OLD_SIM], CLOSED),
+      false,
+    );
+  });
+  it('ignores a real event from before the close', () => {
+    const OLD_REAL = at(PIXEL3, '2026-11-30T00:00:00Z');
+    assert.equal(simulatorOnlySince([NEW_SIM, OLD_REAL], CLOSED), true);
+  });
+  it('is unknown (reopens) when a full sample holds only new events', () => {
+    assert.equal(simulatorOnlySince([NEW_SIM, NEW_SIM], CLOSED, 2), false);
+  });
+  it('is covered when a full sample reaches back to the close', () => {
+    assert.equal(simulatorOnlySince([NEW_SIM, OLD_SIM], CLOSED, 2), true);
+  });
+  it('reopens on an empty or missing sample, or no event after the close', () => {
+    assert.equal(simulatorOnlySince([], CLOSED), false);
+    assert.equal(simulatorOnlySince(null, CLOSED), false);
+    assert.equal(simulatorOnlySince([OLD_SIM], CLOSED), false);
+    assert.equal(simulatorOnlySince([NEW_SIM], NaN), false);
+  });
+  it('treats an event with no date as new', () => {
+    const NODATE = {...PIXEL3};
+    assert.equal(simulatorOnlySince([NEW_SIM, NODATE, OLD_SIM], CLOSED), false);
   });
 });

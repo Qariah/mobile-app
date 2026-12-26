@@ -20,6 +20,7 @@ import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {MAX_BODY, planFold} from './incident-fold.mjs';
 import {ghEnvFor} from './gh-identity.mjs';
+import {redactSecrets} from './redact.mjs';
 
 export const GH_REPO = process.env.GH_REPO || 'omar-zarka/qariah-v2';
 
@@ -37,8 +38,12 @@ export function gh(args, {input, as} = {}) {
       stdio: ['pipe', 'pipe', 'pipe'],
     }).trim();
   } catch (e) {
-    const msg = (e.stderr || e.stdout || e.message || '').toString();
-    throw new Error(`gh ${args.join(' ')} failed: ${msg.slice(0, 400)}`);
+    const msg = redactSecrets(
+      (e.stderr || e.stdout || e.message || '').toString(),
+    ); // @ai
+    throw new Error(
+      redactSecrets(`gh ${args.join(' ')} failed: ${msg.slice(0, 400)}`),
+    );
   }
 }
 
@@ -108,9 +113,11 @@ function ghOnce(method, path, query, o) {
       timeout: o.timeout || 120000,
     }).trim();
   } catch (e) {
-    const msg = (e.stderr || e.stdout || e.message || '').toString();
+    const msg = redactSecrets(
+      (e.stderr || e.stdout || e.message || '').toString(),
+    ); // @ai
     const err = new Error(
-      `gh api ${method} ${path} failed: ${msg.slice(0, 400)}`,
+      redactSecrets(`gh api ${method} ${path} failed: ${msg.slice(0, 400)}`),
     );
     err.notFound = /HTTP 404/.test(msg);
     throw err;
@@ -379,8 +386,8 @@ export function listOpenPulls(o = {}) {
       pr.mergeable === false
         ? 'CONFLICTING'
         : pr.mergeable === true
-        ? 'MERGEABLE'
-        : 'UNKNOWN';
+          ? 'MERGEABLE'
+          : 'UNKNOWN';
     const runs =
       (
         ghApi(`repos/${GH_REPO}/commits/${r.headSha}/check-runs`, {
@@ -629,8 +636,8 @@ export function severityForRating(rating) {
   return rating <= 1
     ? 'critical'
     : rating === 2
-    ? 'high'
-    : rating === 3
-    ? 'medium'
-    : 'low';
+      ? 'high'
+      : rating === 3
+        ? 'medium'
+        : 'low';
 }

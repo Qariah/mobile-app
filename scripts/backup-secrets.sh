@@ -91,8 +91,8 @@ done
 TS="$(date +%Y%m%d-%H%M%S)"
 # Rule 4: $HOME, not /tmp.
 STAGING="${POSITIONAL:-$HOME/qariah-secrets-backup-$TS}"
-# Canonical maintainer checkout — .env.local lives here (worktrees only copy it
-# in and may be absent). Override with QARIAH_MAIN_REPO if your checkout differs.
+# Canonical maintainer checkout — .env.local lives here (a worktree has no copy
+# since secrets phase 3, work order #1652). Override with QARIAH_MAIN_REPO if your checkout differs.
 MAIN_REPO="${QARIAH_MAIN_REPO:-$HOME/claude/qariah-v2}"
 REPO_ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel 2>/dev/null || echo "$MAIN_REPO")"
 
@@ -214,8 +214,23 @@ note "== Files staged =="
 # .env.local: prefer the canonical main checkout; fall back to this worktree.
 if [ -f "$MAIN_REPO/.env.local" ]; then
   grab "$MAIN_REPO/.env.local"                    "env/qariah-v2.env.local"           CRITICAL envfile  ".env.local (qariah-v2 main checkout)"
-else
+elif [ -f "$REPO_ROOT/.env.local" ]; then
   grab "$REPO_ROOT/.env.local"                    "env/qariah-v2.env.local"           CRITICAL envfile  ".env.local (qariah-v2 worktree)"
+else
+  # Secrets phase 4 (#1836): no .env.local on this machine. The 1Password item
+  # "qariah-v2 env" holds the values, so write the backup copy from it.
+  env_dest="$STAGING/env/qariah-v2.env.local"
+  env_drift="$REPO_ROOT/scripts/env-drift.mjs"
+  [ -f "$env_drift" ] || env_drift="$MAIN_REPO/scripts/env-drift.mjs"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    have ".env.local  (no file: the backup writes it from the 1Password vault)  [dry-run: not written]"
+  elif mkdir -p "$(dirname "$env_dest")" && node "$env_drift" --restore="$env_dest" >/dev/null 2>&1; then
+    chmod 600 "$env_dest"
+    verify_staged "$env_dest" envfile ".env.local (from the 1Password vault)"
+    have ".env.local  (from the 1Password vault: no file on this machine)"
+  else
+    lack CRITICAL ".env.local  (no file, and the 1Password vault did not answer)"
+  fi
 fi
 grab "$HOME/claude/qariah-ops-console/.dev.vars"  "env/ops-console.dev.vars"          OPTIONAL file     "ops-console .dev.vars"
 grab "$HOME/claude/qariah-media-proxy/.dev.vars"  "env/media-proxy.dev.vars"          OPTIONAL file     "media-proxy .dev.vars"

@@ -67,10 +67,11 @@ export const RECORDS = [
     dir: 'planning/dreams/',
     re: /^(\d{4}-\d{2}-\d{2})\.md$/,
     branch: /^dream\/(\d{4}-\d{2}-\d{2})$/, // @ai
-    // Weekly, Sunday 09:00 PT. The Mac can be asleep or off; the scheduler runs a missed
-    // task at the next launch, so the grace is one day.
+    // Weekly, Sunday 09:00 PT. The scheduler does not retry a failed run, so the task also
+    // fires on Monday and Tuesday 09:00 PT and ends at once when the week is done (owner,
+    // 2026-12-16). The grace covers the Tuesday retry and its run time: 56 h = Tuesday 17:00 PT.
     due: d => zonedToUtc(addDays(d, 7), '09:00'),
-    graceHours: 24,
+    graceHours: 56,
   },
 ];
 

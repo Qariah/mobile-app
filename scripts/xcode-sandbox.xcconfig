@@ -1,0 +1,5 @@
+// An overlay for xcodebuild inside the Claude Code sandbox (XCODE_XCCONFIG_FILE, #1643).
+// scripts/lib/sandbox.sh sets it only when an outer sandbox is on.
+// macOS refuses a sandbox in a sandbox, so the Swift compiler must not start its own one for a
+// macro. The outer sandbox still holds the compiler and the macro.
+SWIFTC_DISABLE_SANDBOX = YES

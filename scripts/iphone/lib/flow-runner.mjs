@@ -10,7 +10,7 @@
 // A command that the runner does not know stops the flow with an "unsupported" error, so a
 // flow never passes by a silent skip.
 
-import {readFileSync, mkdirSync, writeFileSync} from 'node:fs';
+import {existsSync, readFileSync, mkdirSync, writeFileSync} from 'node:fs';
 import {dirname, resolve, join, basename} from 'node:path';
 import vm from 'node:vm';
 import {createRequire} from 'node:module';
@@ -72,6 +72,8 @@ export class FlowRunner {
    * @param {string} opts.outDir     evidence directory (screenshots, log)
    * @param {string} [opts.appPath]  the .app to install for `clearState`
    * @param {string} [opts.bundleId]
+   * @param {number} [opts.deadline] epoch ms; past it, the next command fails the flow
+   *   (thread retro 2026-12-13, lesson 12: a time limit on each device flow) @ai
    */
   constructor({
     wda,
@@ -80,7 +82,9 @@ export class FlowRunner {
     appPath = null,
     bundleId = IOS_BUNDLE_ID,
     log = console.log,
+    deadline = 0,
   }) {
+    this.deadline = deadline;
     this.wda = wda;
     this.udid = udid;
     this.outDir = outDir;
@@ -130,7 +134,9 @@ export class FlowRunner {
     this.shot += 1;
     const file = join(
       this.outDir,
-      `${String(this.shot).padStart(3, '0')}-${label.replace(/[^\w.-]+/g, '_').slice(0, 60)}.png`,
+      `${String(this.shot).padStart(3, '0')}-${label
+        .replace(/[^\w.-]+/g, '_')
+        .slice(0, 60)}.png`,
     );
     try {
       await this.wda.screenshot(file);
@@ -160,7 +166,9 @@ export class FlowRunner {
       await sleep(300);
     } while (Date.now() < end);
     const err = new FlowError(
-      `${not ? 'still visible' : 'not visible'} after ${timeoutMs} ms: ${JSON.stringify(sel)}`,
+      `${
+        not ? 'still visible' : 'not visible'
+      } after ${timeoutMs} ms: ${JSON.stringify(sel)}`,
     );
     err.screen = describeScreen(snap.nodes, snap.screen);
     throw err;
@@ -195,6 +203,13 @@ export class FlowRunner {
         'clearState needs the .app to install again: pass --app <path> (or run `scripts/iphone.sh install <app>` once)',
       );
     }
+    // Look before the uninstall: the recorded .app of an older run can be deleted, and the
+    // phone then stays without Qariah (2026-12-17, #1783).
+    if (!existsSync(this.appPath)) {
+      throw new FlowError(
+        `clearState needs ${this.appPath}, and it does not exist. Pass --app <path>. The app stays on the phone.`,
+      );
+    }
     try {
       await this.wda.terminate(this.bundleId);
     } catch {
@@ -221,6 +236,21 @@ export class FlowRunner {
   async runCommands(commands, ctx) {
     for (const entry of commands) {
       const [name, rawArgs] = commandOf(entry);
+      // @ai The time limit of the flow. It is checked before each command (an optional
+      // command too), and each WebDriverAgent call has its own limit, so a flow stops soon
+      // after its deadline.
+      if (this.deadline && Date.now() > this.deadline) {
+        const err = new FlowError(
+          `time limit: the flow ran past its deadline, before ${name} ${summary(
+            rawArgs,
+          )}`,
+        );
+        err.timedOut = true;
+        err.command = `${name} ${summary(rawArgs)}`;
+        err.flowFile = ctx.file;
+        err.reported = true;
+        throw err;
+      }
       const optional =
         rawArgs && typeof rawArgs === 'object' && rawArgs.optional === true;
       const started = Date.now();
@@ -229,13 +259,18 @@ export class FlowRunner {
         await this.exec(name, rawArgs, ctx);
         if (!['runFlow', 'repeat'].includes(name)) {
           this.log(
-            `${indent}✓ ${name} ${summary(rawArgs)} (${((Date.now() - started) / 1000).toFixed(1)} s)`,
+            `${indent}✓ ${name} ${summary(rawArgs)} (${(
+              (Date.now() - started) /
+              1000
+            ).toFixed(1)} s)`,
           );
         }
       } catch (err) {
-        if (optional) {
+        if (optional && !err.timedOut) {
           this.log(
-            `${indent}~ ${name} ${summary(rawArgs)} — optional, skipped: ${err.message}`,
+            `${indent}~ ${name} ${summary(rawArgs)} — optional, skipped: ${
+              err.message
+            }`,
           );
           continue;
         }
@@ -374,7 +409,9 @@ export class FlowRunner {
         const a = typeof args === 'string' ? {file: args} : args || {};
         if (!(await this.condition(a.when))) {
           this.log(
-            `${'  '.repeat(ctx.depth + 1)}· runFlow skipped (${summary(a.when)})`,
+            `${'  '.repeat(ctx.depth + 1)}· runFlow skipped (${summary(
+              a.when,
+            )})`,
           );
           return;
         }
@@ -675,17 +712,27 @@ export async function runFlowFile({
   outDir,
   appPath,
   log = console.log,
+  minutes = 0,
 }) {
-  const runner = new FlowRunner({wda, udid, outDir, appPath, log});
   const started = Date.now();
+  const runner = new FlowRunner({
+    wda,
+    udid,
+    outDir,
+    appPath,
+    log,
+    deadline: minutes > 0 ? started + minutes * 60000 : 0,
+  });
   let status = 'PASS';
   let failure = null;
+  let timedOut = false;
   log(`▶ ${file}`);
   try {
     await runner.run(file);
     await runner.screenshot('PASS-end');
   } catch (err) {
     status = 'FAIL';
+    timedOut = err.timedOut === true;
     failure = {
       message: err.message,
       command: err.command,
@@ -701,6 +748,7 @@ export async function runFlowFile({
     status,
     seconds: Math.round((Date.now() - started) / 1000),
     failure,
+    timedOut,
     outDir,
   };
   mkdirSync(outDir, {recursive: true});

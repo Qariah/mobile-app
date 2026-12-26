@@ -67,6 +67,17 @@
 //       Gradle transforms. A Gradle item stays while Gradle runs, an Xcode item while an
 //       xcodebuild runs, the Jest cache while Jest runs. It never deletes a simulator
 //       device, the Xcode archives, the OrbStack image or the Claude app's VM images.
+//   1f. THE SELF CLEAN (owner, 2026-12-12, "go 6" on #1588). In a run with no --target-gb
+//       and no --tree, when free space after 1a and 1b is below runLimits.diskFloorGB.build,
+//       it deletes the caches of janitor.selfClean (the policy file), in the order of that
+//       list, until free space reaches that floor + janitor.targetMarginGB. The list holds
+//       only caches that a test run or a build makes again: the Jest cache, Xcode's module
+//       cache, the Gradle transforms. The guards of 1d stay (no Gradle daemon or wrapper,
+//       no xcodebuild, no Jest, no process in the path). WHY the build floor and not
+//       janitor.lowWaterGB: the floor is where a build stops, and the owner approved a
+//       delete there. At the low-water mark (40 GB) the janitor would delete the caches on
+//       most runs, and each test run and build would pay to make them again. The owner-queue
+//       item of 1c leaves these caches out: they are the janitor's to delete, not the owner's.
 //
 // THE FREE-SPACE NUMBER (the same as scripts/disk-floor.sh, run-start.sh and run-end.sh):
 // the Available column of `df -k "$HOME"`, in GiB, rounded down. $HOME is on the data
@@ -151,6 +162,22 @@ export const JANITOR_DEFAULTS = Object.freeze({
   scratchBuildQuietHours: 6,
 });
 export const FREE_COMMAND = 'df -k "$HOME"';
+// Rule 1f: the caches that the janitor may delete by itself below the build floor. A
+// simulator runtime is not one: only simctl deletes it, and a download makes it again.
+export const SELF_CLEAN_KINDS = Object.freeze([
+  'jest',
+  'module-cache',
+  'gradle-transforms',
+  'gradle-old',
+]);
+// The order of least cost to make again: the Jest cache (the next test run is slower),
+// Xcode's module cache (the next Xcode build is a few minutes slower), the Gradle
+// transforms (the next Android build is a few minutes slower; 5.7 GB on 2026-12-11).
+export const SELF_CLEAN_DEFAULT = Object.freeze([
+  'jest',
+  'module-cache',
+  'gradle-transforms',
+]);
 
 // A release-train tree (Graph v2, Gate 3): the branch train/<YYYY-MM-DD>, with no pull request
 // when the train adopted no change set. The reaper takes it when its HEAD has landed (it is
@@ -308,6 +335,29 @@ export function janitorPolicy(text) {
       janitor[k] = d;
       problems.push(`janitor.${k} is not a positive number; it uses ${d}`);
     }
+  }
+  const sc = block.selfClean;
+  if (sc === undefined) {
+    janitor.selfClean = [...SELF_CLEAN_DEFAULT];
+    if (p && p.janitor)
+      problems.push(
+        `janitor.selfClean is not set; it uses ${SELF_CLEAN_DEFAULT.join(
+          ', ',
+        )}`,
+      );
+  } else if (
+    Array.isArray(sc) &&
+    sc.every(k => SELF_CLEAN_KINDS.includes(k)) &&
+    new Set(sc).size === sc.length
+  ) {
+    janitor.selfClean = [...sc];
+  } else {
+    janitor.selfClean = [...SELF_CLEAN_DEFAULT];
+    problems.push(
+      `janitor.selfClean must be a list of ${SELF_CLEAN_KINDS.join(
+        ', ',
+      )}; it uses ${SELF_CLEAN_DEFAULT.join(', ')}`,
+    );
   }
   const floors = (p && p.runLimits && p.runLimits.diskFloorGB) || {};
   return {janitor, floors, problems};
@@ -1712,11 +1762,22 @@ export const DEEP_ORDER = [
  * A dry run deletes nothing: it counts the du size of each item until the sum covers the
  * gap. Returns {deleted: [item], kept: [{item, reason}], free, estimatedBytes}.
  * deps: free(), procs(), xcodebuildRuns(), gradleRuns(), jestRuns(), removePath(p),
- *   deleteRuntime(id).
+ *   deleteRuntime(id). order: the kinds to delete, first to last (default DEEP_ORDER);
+ *   rule 1f passes janitor.selfClean. rule: the rule name in each log line.
  */
-export function deepClean({items, target, free, dryRun, deps, log, home}) {
+export function deepClean({
+  items,
+  target,
+  free,
+  dryRun,
+  deps,
+  log,
+  home,
+  order = DEEP_ORDER,
+  rule = '1d',
+}) {
   const out = {deleted: [], kept: [], free, estimatedBytes: 0};
-  const rank = c => DEEP_ORDER.indexOf(c.deep.kind);
+  const rank = c => order.indexOf(c.deep.kind);
   const list = items
     .filter(c => c.deep && rank(c) >= 0)
     .sort((a, b) => rank(a) - rank(b) || b.bytes - a.bytes);
@@ -1745,16 +1806,16 @@ export function deepClean({items, target, free, dryRun, deps, log, home}) {
     }
     if (why) {
       out.kept.push({item: c, reason: why});
-      log(`disk-janitor: kept ${label} (rule 1d): ${why}`);
+      log(`disk-janitor: kept ${label} (rule ${rule}): ${why}`);
       continue;
     }
     if (dryRun) {
-      log(`disk-janitor: would delete ${label} (rule 1d) — why: ${c.why}`);
+      log(`disk-janitor: would delete ${label} (rule ${rule}) — why: ${c.why}`);
       out.estimatedBytes += c.bytes;
       out.deleted.push(c);
       continue;
     }
-    log(`disk-janitor: deleting ${label} (rule 1d) — why: ${c.why}`);
+    log(`disk-janitor: deleting ${label} (rule ${rule}) — why: ${c.why}`);
     try {
       if (c.deep.kind === 'runtime') deps.deleteRuntime(c.deep.id);
       else for (const p of c.deep.paths) deps.removePath(p);
@@ -1825,7 +1886,7 @@ export function decisionBody({items, free, policy, floors, home, at}) {
       floors.build ?? '?'
     } GB (\`runLimits.diskFloorGB.build\`).`,
     '',
-    'The janitor deleted only what its rules allow: merged worktrees and idle build output. Each item below is outside its rules, so it deletes none of them.',
+    'The janitor deleted only what its rules allow: merged worktrees, idle build output and, below the build floor, the regenerable caches of `janitor.selfClean` (rule 1f). Each item below is outside its rules, so it deletes none of them.',
     '',
     '| # | Item | Size | Command | Why |',
     '|---|---|---|---|---|',
@@ -2040,6 +2101,7 @@ export function janitorRun(opts) {
     freedBytes: 0,
     target: null,
     deep: [],
+    selfClean: [],
   };
   const before = deps.free();
   result.free.before = before;
@@ -2194,6 +2256,62 @@ export function janitorRun(opts) {
       );
     }
   }
+  // 1f: the self clean (owner, 2026-12-12, #1588): below the build floor, the caches of
+  // janitor.selfClean go, in that order, until free space reaches floor + targetMarginGB.
+  const selfKinds = policy.selfClean || SELF_CLEAN_DEFAULT;
+  const floor = Number(opts.floors && opts.floors.build);
+  if (!opts.target && Number.isFinite(floor) && floor > 0) {
+    const now1 = opts.dryRun ? before : deps.free();
+    const goal = floor + policy.targetMarginGB;
+    if (!now1) {
+      log(
+        'disk-janitor: rule 1f: df cannot read the free space; no self clean',
+      );
+    } else if (now1.gb >= floor) {
+      log(
+        `disk-janitor: rule 1f: ${now1.gb} GB free is not below the ${floor} GB build floor; no self clean`,
+      );
+    } else {
+      log(
+        `disk-janitor: rule 1f: ${
+          now1.gb
+        } GB free is below the ${floor} GB build floor (\`runLimits.diskFloorGB.build\`); it deletes ${selfKinds.join(
+          ', ',
+        )} (janitor.selfClean), in that order, until ${goal} GB free`,
+      );
+      const d = deepClean({
+        items: rep.items,
+        target: goal,
+        free: now1,
+        dryRun: opts.dryRun,
+        deps,
+        log,
+        home: paths.home,
+        order: selfKinds,
+        rule: '1f',
+      });
+      result.selfClean = d.deleted;
+      const gone = new Set(d.deleted);
+      if (!opts.dryRun) rep.items = rep.items.filter(c => !gone.has(c));
+      log(
+        `disk-janitor: rule 1f: ${d.deleted.length} item(s), ${gb(
+          d.deleted.reduce((s, c) => s + c.bytes, 0),
+        )} GB (du)${opts.dryRun ? ' would be freed' : ' freed'}; ${
+          d.kept.length
+        } kept`,
+      );
+    }
+  }
+  // The owner-queue item lists only what the owner must do: a cache of janitor.selfClean
+  // is the janitor's to delete (rule 1f), so it is not in the item.
+  const own = c => c.deep && selfKinds.includes(c.deep.kind);
+  for (const c of rep.items.filter(own))
+    log(
+      `disk-janitor: report (rule 1f, the janitor deletes it below the build floor): ${
+        c.label
+      }, ${tildePath(c.path, paths.home)}: ${gb(c.bytes)} GB; ${c.why}`,
+    );
+  rep.items = rep.items.filter(c => !own(c));
   result.report = rep.items;
   result.notes.push(...rep.notes);
   for (const n of rep.notes) log(`disk-janitor: note: ${n}`);

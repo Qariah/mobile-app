@@ -112,3 +112,33 @@ export async function applySimGate(issues, {fetchEvents, log}) {
   }
   return {kept, skipped};
 }
+
+/**
+ * True only when every event that came AFTER `sinceMs` comes from a simulator,
+ * and the sample shows all of them. The reopen pass of
+ * scripts/triage-lifecycle.mjs uses it (GitHub #1355: QARIAHV2-9J was closed
+ * as lab noise on 2026-12-02 and reopened on 2026-12-11 because train build
+ * 5423 sent the same hang from two simulators).
+ *
+ * Sentry returns the newest events first. The sample covers every event after
+ * `sinceMs` when it is smaller than `sampleSize` (no event left out) or when
+ * it holds one event at or before `sinceMs`. A sample that does not cover them
+ * is unknown, and unknown is not a simulator: the issue reopens as before.
+ * @param {object[]} events  the sampled events (each with `dateCreated`)
+ * @param {number} sinceMs  the close time of the GitHub issue
+ * @param {number} [sampleSize]  the `per_page` of the request
+ */
+export function simulatorOnlySince(
+  events,
+  sinceMs,
+  sampleSize = SIM_SAMPLE_SIZE,
+) {
+  const list = Array.isArray(events) ? events : [];
+  if (!list.length || !Number.isFinite(sinceMs)) return false;
+  const at = e => Date.parse(e?.dateCreated);
+  const covered = list.length < sampleSize || list.some(e => at(e) <= sinceMs);
+  if (!covered) return false;
+  // An event with no readable date counts as new: it must be a simulator too.
+  const after = list.filter(e => !(at(e) <= sinceMs));
+  return after.length > 0 && after.every(isSimulatorEvent);
+}

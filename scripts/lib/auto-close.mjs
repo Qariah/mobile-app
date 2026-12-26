@@ -30,6 +30,23 @@
 //                     that asked it has a DONE close note after the item was asked; or any
 //                     queue item that holds a DONE close note itself.
 //
+// Two more rules close an open issue with a `fixed-in:<build>` label that is not a queue item
+// (planFixedInClose). The Steward hands an `info` queue item to the Fixer: it adds `bug` and
+// `loop-actionable` and removes `owner-queue`, so the rules above no longer see it. Before
+// 2026-12-12 only scripts/prod-close.mjs closed such an issue, at a production build, and a
+// pipeline fix never reached one (#1067 and eight more stayed open for days, #1607).
+//   pipeline-fix-merged  every merged fix PR changes only pipeline paths
+//                        (`workPriority.pipelinePathPrefixes`): no app build must carry it.
+//   beta-case-passed     an `info` issue whose fix changes app files: a train PR that merged
+//                        after the fix, with a build at or above the `fixed-in:` build, has a
+//                        PASS (and no FAIL) for each test case that the issue title names.
+//   An app bug that is not `info` still waits for production (prod-close.mjs).
+//
+// One rule runs only on the Mac, because GitHub cannot read 1Password (scripts/vault-watch.mjs,
+// owner 2026-12-20):
+//   vault-saved       the item has a `- vault-field:` line, no session asked it, no agent work
+//                     follows, and each field has a new value in 1Password.
+//
 // No I/O here. scripts/__tests__/auto-close.test.mjs covers every rule.
 
 import {
@@ -70,6 +87,9 @@ export const RULES = [
   'heartbeat-fresh',
   'answer-delivered',
   'session-done',
+  'pipeline-fix-merged',
+  'beta-case-passed',
+  'vault-saved',
 ];
 /** The age of a fresh heartbeat (scripts/lib/dispatcher-live.mjs HEARTBEAT_STALE_MS). */
 export const HEARTBEAT_FRESH_MIN = 70;
@@ -273,7 +293,13 @@ export function planAutoClose(item = {}, facts = {}) {
  * The close note of an automatic close. It names the rule, what was checked and the
  * evidence, and how to undo it (reopen = redo).
  */
-export function autoCloseNote({rule, checked, evidence = [], at}) {
+export function autoCloseNote({
+  rule,
+  checked,
+  evidence = [],
+  at,
+  by = 'scripts/auto-close.mjs',
+}) {
   if (!RULES.includes(rule))
     throw new Error(`auto-close: unknown rule ${rule}`);
   return [
@@ -286,7 +312,7 @@ export function autoCloseNote({rule, checked, evidence = [], at}) {
     '',
     'Not done right? Reopen this issue, or file a new one. A reopen means: do the work again. The automatic close then ignores the evidence from before the reopen.',
     '',
-    '_Closed by `scripts/auto-close.mjs`._',
+    `_Closed by \`${by}\`._`,
   ].join('\n');
 }
 
@@ -299,4 +325,168 @@ export function staleFixedIn({closedAt, stampedAt}) {
   const closed = ms(closedAt);
   if (!Number.isFinite(closed)) return false;
   return !(Number.isFinite(stampedAt) && stampedAt > closed);
+}
+
+// ---------------------------------------------------------------------------------------
+// The fixed-in close (2026-12-12, #1607): an open issue with a `fixed-in:<build>` label.
+
+const labelNames = issue =>
+  (issue.labels || []).map(l => String((l && l.name) || l));
+
+/** The build of the `fixed-in:<build>` label, or null. */
+export function fixedInBuild(issue = {}) {
+  for (const l of labelNames(issue)) {
+    const m = /^fixed-in:(\d+)$/.exec(l);
+    if (m) return Number(m[1]);
+  }
+  return null;
+}
+
+/**
+ * True when the fixed-in close looks at the issue: open, a `fixed-in:` label, not an
+ * owner-queue item (the queue rules own those) and no `behind-flag:` label (prod-close.mjs
+ * reads the flag).
+ */
+export function isFixedInCandidate(issue = {}) {
+  const names = labelNames(issue);
+  return (
+    String(issue.state || 'open').toLowerCase() === 'open' &&
+    fixedInBuild(issue) !== null &&
+    !names.includes('owner-queue') &&
+    !names.some(l => l.startsWith('behind-flag:'))
+  );
+}
+
+/** The test case ids that a title names (`QP-07`, `STB-05`), in order, once each. */
+export function caseIdsOf(title) {
+  const out = [];
+  for (const m of String(title || '').matchAll(/\b([A-Z]{2,4}-\d{2})\b/g))
+    if (!out.includes(m[1])) out.push(m[1]);
+  return out;
+}
+
+/** True when a PR names issue n: `#n` in its title, or `Work order: #n`. */
+export function prNamesIssue(pr = {}, n) {
+  return (
+    new RegExp(`#${Number(n)}(?!\\d)`).test(String(pr.title || '')) ||
+    Number(pr.workOrder) === Number(n)
+  );
+}
+
+/** True when every path starts with a pipeline prefix (and there is a path). */
+export function onlyPipelinePaths(paths, prefixes = []) {
+  return (
+    Array.isArray(paths) &&
+    paths.length > 0 &&
+    paths.every(p => prefixes.some(x => String(p).startsWith(x)))
+  );
+}
+
+/** The build of a train PR title: `… (build 5503)` or `… (5562)`, or null. */
+export function trainBuildOf(title) {
+  const m = /\((?:build\s+)?(\d{4,})\)\s*$/.exec(String(title || ''));
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * The plan for one open issue with a `fixed-in:` label → {close: true, rule, checked,
+ * evidence} or {close: false, rule, why}.
+ * @param {object} issue  {number, title, state, closedAt, labels}
+ * @param {object} facts
+ *   prs:      [{number, title, state, merged, mergedAt, base, paths}]  the PRs that name it
+ *   trains:   [{number, build, mergedAt, cases: [{id, device, status}]}]  merged train PRs
+ *   prefixes: the pipeline path prefixes (workPriority.pipelinePathPrefixes)
+ */
+export function planFixedInClose(issue = {}, facts = {}) {
+  const build = fixedInBuild(issue);
+  const prefixes = facts.prefixes || [];
+  const keep = (why, rule = null) => ({close: false, rule, why});
+  if (build === null) return keep('no fixed-in label');
+  const prs = facts.prs || [];
+  const open = prs.filter(p => p.state === 'open');
+  if (open.length)
+    return keep(
+      `${open
+        .map(p => `PR #${p.number}`)
+        .join(
+          ', ',
+        )} names this issue and is not merged: the fix is not complete`,
+    );
+  const merged = prs.filter(
+    p =>
+      p.merged &&
+      (p.base || 'qariah-main') === 'qariah-main' &&
+      isFresh(p.mergedAt, issue),
+  );
+  if (!merged.length)
+    return keep(
+      wasReopened(issue)
+        ? 'no fix PR merged into qariah-main after the reopen'
+        : 'no merged PR into qariah-main names this issue in its title or work order',
+    );
+  const unread = merged.filter(p => !Array.isArray(p.paths));
+  if (unread.length)
+    return keep(
+      `the files of ${unread.map(p => `PR #${p.number}`).join(', ')} not read`,
+    );
+  const prList = merged.map(p => `PR #${p.number}`);
+  if (merged.every(p => onlyPipelinePaths(p.paths, prefixes)))
+    return {
+      close: true,
+      rule: 'pipeline-fix-merged',
+      checked: `${merged
+        .map(p => `PR #${p.number} merged into qariah-main at ${p.mergedAt}`)
+        .join('; ')}, and it changes only pipeline paths (${prefixes.join(
+        ', ',
+      )}): no app build must carry it`,
+      evidence: prList,
+    };
+  if (!labelNames(issue).includes('info'))
+    return keep(
+      `an app fix: it closes when production carries build ${build} (scripts/prod-close.mjs)`,
+    );
+  const cases = caseIdsOf(issue.title);
+  if (!cases.length)
+    return keep(
+      'an info item with an app fix, and its title names no test case: the Steward checks it',
+      'beta-case-passed',
+    );
+  const lastFix = Math.max(...merged.map(p => ms(p.mergedAt)));
+  const passed = c => t => {
+    const rows = (t.cases || []).filter(x => x.id === c);
+    return (
+      rows.some(x => x.status === 'PASS') &&
+      !rows.some(x => x.status === 'FAIL')
+    );
+  };
+  const train = (facts.trains || [])
+    .filter(
+      t =>
+        Number(t.build) >= build &&
+        ms(t.mergedAt) > lastFix &&
+        isFresh(t.mergedAt, issue) &&
+        cases.every(c => passed(c)(t)),
+    )
+    .sort((a, b) => ms(a.mergedAt) - ms(b.mergedAt))[0];
+  if (!train)
+    return keep(
+      `no train PR merged after ${prList.join(', ')} with a build ${build} or later passed ${cases.join(
+        ', ',
+      )}`,
+      'beta-case-passed',
+    );
+  const lines = cases
+    .map(c =>
+      train.cases
+        .filter(x => x.id === c && x.status === 'PASS')
+        .map(x => `${c} ${x.device} PASS`)
+        .join(', '),
+    )
+    .join(', ');
+  return {
+    close: true,
+    rule: 'beta-case-passed',
+    checked: `${prList.join(', ')} merged into qariah-main; train PR #${train.number} (build ${train.build}, at or above fixed-in:${build}) merged at ${train.mergedAt}, and its Device cases line has ${lines}`,
+    evidence: [...prList, `PR #${train.number}`],
+  };
 }

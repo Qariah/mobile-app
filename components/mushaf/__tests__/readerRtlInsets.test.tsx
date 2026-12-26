@@ -18,7 +18,7 @@
 import {readFileSync} from 'fs';
 import {join} from 'path';
 import React, {act} from 'react';
-import {ScrollView, StyleSheet} from 'react-native';
+import {ScrollView, StyleSheet, View} from 'react-native';
 import TestRenderer from 'react-test-renderer';
 
 const mockInsets = {top: 24, bottom: 0, left: 0, right: 0};
@@ -161,6 +161,7 @@ import ReadingPageView from '@/components/mushaf/reading/ReadingPageView';
 import {
   PAGE_PADDING_HORIZONTAL,
   getMushafLayout,
+  readingColumnPadding,
 } from '@/components/mushaf/constants';
 import {sideInsetsFor} from '@/components/mushaf/readerSideInsets';
 import {digitalKhattDataService} from '@/services/mushaf/DigitalKhattDataService';
@@ -238,11 +239,17 @@ describe('sideInsetsFor', () => {
   });
 });
 
+// Since the 2026-11 upstream sync ReadingPageView takes the pager item size
+// (`pageSize`) and reads the side insets from the safe area, as
+// ContinuousListView does; `landscape()` sets them.
 describe('List + Horizontal (ReadingPageView) in landscape', () => {
   function renderPage(
     metrics: ReturnType<typeof landscape>,
     isBookLayout: boolean,
   ): TestRenderer.ReactTestRenderer {
+    mockInsets.left = metrics.pageOffsetX;
+    mockInsets.right =
+      metrics.screenWidth - metrics.pageOffsetX - metrics.pageWidth;
     let r = {} as TestRenderer.ReactTestRenderer;
     act(() => {
       r = TestRenderer.create(
@@ -257,14 +264,15 @@ describe('List + Horizontal (ReadingPageView) in landscape', () => {
           cardColor="#ffffff"
           bgColor="#fafafa"
           isBookLayout={isBookLayout}
-          metrics={metrics}
+          pageSize={{width: metrics.screenWidth, height: H}}
         />,
       );
     });
     mounted.push(r);
     return r;
   }
-  const pad = PAGE_PADDING_HORIZONTAL + 8;
+  // The centred reading column on the safe span (W less the bar).
+  const pad = readingColumnPadding(W - NAV_BAR, PAGE_PADDING_HORIZONTAL + 8);
   const padding = (r: TestRenderer.ReactTestRenderer) => {
     const style = r.root.find(n => (n.type as unknown) === ScrollView).props
       .contentContainerStyle;
@@ -291,11 +299,18 @@ describe('List + Horizontal (ReadingPageView) in landscape', () => {
   it('Arabic, book layout: the card and the edge strips move with it', () => {
     mockRtl.value = true;
     const r = renderPage(landscape(0, NAV_BAR), true);
-    // The edge strips layer: absolute, inset by the cutouts.
-    const strips = r.root.find(
-      n => n.props.pointerEvents === 'none' && flat(n).position === 'absolute',
+    // The page root is LTR (upstream: the card and its edges are drawn in
+    // physical coordinates), so the sheet holding the card and the edge
+    // strips takes the physical inset: the bar on the right.
+    const pageRoot = r.root.find(
+      n =>
+        (n.type as unknown) === View && flat(n).backgroundColor === '#fafafa',
     );
-    expect(flat(strips)).toMatchObject({left: NAV_BAR, right: 0});
+    expect(flat(pageRoot).direction).toBe('ltr');
+    const sheet = r.root.find(
+      n => (n.type as unknown) === View && flat(n).alignSelf === 'center',
+    );
+    expect(flat(sheet)).toMatchObject({marginLeft: 0, marginRight: NAV_BAR});
   });
 });
 
@@ -309,6 +324,7 @@ describe('List + Vertical (ContinuousListView) on a phone', () => {
             labelColor="#666666"
             borderColor="#cccccc"
             initialPage={1}
+            width={750}
           />,
         ),
       );
@@ -339,8 +355,11 @@ describe('List + Vertical (ContinuousListView) on a phone', () => {
   it('narrows the rows by the inset', () => {
     mockInsets.right = NAV_BAR;
     renderList();
+    // The list takes its live width (750, the jest window) as a prop since
+    // the 2026-11 sync; its column is centred on the inset width.
+    const inner = 750 - NAV_BAR;
     expect(mockRecorded.dividerWidths[0]).toBeCloseTo(
-      750 - moderateScale(8) * 2 - NAV_BAR,
+      inner - readingColumnPadding(inner, moderateScale(8)) * 2,
     );
   });
 
@@ -366,8 +385,9 @@ describe('the Skia views draw in physical coordinates', () => {
   });
 
   it('Mushaf + Vertical: the canvas margin counts from the left of an LTR view', () => {
-    const source = read('skia', 'ContinuousMushafView.tsx');
-    const start = source.indexOf('height: canvasHeight,');
+    // Since the 2026-11 sync the page view is skia/MushafPageContent.tsx.
+    const source = read('skia', 'MushafPageContent.tsx');
+    const start = source.search(/height: canvasHeight,\s*overflow: 'visible'/);
     expect(start).toBeGreaterThan(-1);
     const block = source.slice(start, source.indexOf('}}', start));
     expect(block).toMatch(/direction: 'ltr'/);

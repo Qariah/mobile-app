@@ -54,9 +54,13 @@ appId: com.qariah.app
 - tapOn:
     text: '.*Zaynab Talha.*'
     waitToSettleTimeoutMs: 1000
-- waitForAnimationToEnd:
-    timeout: 3000
-# On iOS a tap on a recitation opens the full player. Close it to reach the mini player.
+# A tap on a recitation opens the full player. Close it to reach the mini player. It opens some
+# seconds after the tap, and a `when` check does not wait, so wait for it first (#1890).
+- extendedWaitUntil:
+    visible:
+      id: 'player-close'
+    timeout: 15000
+    optional: true
 - runFlow:
     when:
       visible:

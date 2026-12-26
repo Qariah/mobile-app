@@ -25,6 +25,8 @@
 // globals; these are Node 18+ builtins.
 /* global AbortSignal, globalThis */
 
+import {redactSecrets} from './redact.mjs';
+
 export const POSTHOG_DEFAULT_HOST = 'https://us.posthog.com';
 
 /**
@@ -76,7 +78,7 @@ export function createPosthogClient({
   async function request(path, opts) {
     const res = await send(path, opts);
     if (!res.ok) {
-      const text = await res.text();
+      const text = redactSecrets(await res.text(), {values: [token]}); // @ai
       throw new Error(
         `PostHog ${res.status} on ${path}: ${text.slice(0, 300)}`,
       );
@@ -110,7 +112,7 @@ export function createPosthogClient({
       body: {query: {kind: 'HogQLQuery', query: text}},
     });
     if (!res.ok) {
-      const errText = await res.text();
+      const errText = redactSecrets(await res.text(), {values: [token]}); // @ai
       throw new Error(`PostHog ${res.status}: ${errText.slice(0, 300)}`);
     }
     const rows = (await res.json()).results || [];

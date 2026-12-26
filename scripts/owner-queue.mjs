@@ -14,7 +14,8 @@
 //        [--due=<ISO>] \
 //        [--run=<task>] [--issue=<n>] [--key=<a-z0-9->] [--priority=P0|P1|P2] [--dry-run] \
 //        [--do=<one line: what the owner does>] [--not-before=build>N|<ISO date>] \
-//        [--blocks=<steps, for example audit,promote>] [--session=<local_…>]
+//        [--blocks=<steps, for example audit,promote>] [--session=<local_…>] \
+//        [--vault-field=NAME[,NAME]] [--device-probe-override=<reason>]
 //   node scripts/owner-queue.mjs list [--json] [--kind=<k>]
 //   node scripts/owner-queue.mjs answer <n> --by=steward|owner --text-file=<path> [--dry-run]
 //   node scripts/owner-queue.mjs handover <n> --text-file=<path> [--dry-run]
@@ -49,8 +50,22 @@
 // session that asks (mcp__ccd_session_mgmt__get_session "self"). The body gets
 // a `- session:` line and the issue the label `from:session`. A P0 or P1 from a
 // session is escalated at once (the assignment and the label `escalated`, so
-// owner-push.yml pushes it), because the session waits now. The Dispatcher
+// urgent-email.mjs emails it), because the session waits now. The Dispatcher
 // (scripts/dispatcher.mjs, on the Mac) delivers the answer to that session.
+//
+// `--vault-field=NAME` (owner, 2026-12-20, #1864): the owner must save the setting NAME in
+// 1Password. The Mac sees it within 20 minutes (scripts/vault-watch.mjs), adds it to the vault
+// map and closes the item. When an agent has work to do after that, put it in the body under
+// the heading `## Next steps for an agent`: the item then goes to a session, which closes it.
+//
+// A device ask (an ask that says the Pixel 3, the Galaxy A10s, the test iPhone or
+// the emulator is absent, or that the owner must attach it) runs the device probe
+// first: `adb devices` and `xcrun xctrace list devices` (scripts/lib/device-ask-probe.mjs,
+// @ai #1650 lesson 7). When the probe shows the device, `ask` refuses with exit 1 and
+// quotes the probe output. `--device-probe-override=<reason>` files it anyway (the
+// phone is attached but locked); the body then quotes the probe output. The probe
+// is local, so a dry run runs it too. QARIAH_DEVICE_PROBE_FILE=<json> gives canned
+// probe output (the tests).
 //
 // REST only (scripts/lib/triage-common.mjs), so it works on the Mac and in a
 // cloud session. Shadow mode refuses every write. Exit 0 = done, 1 = GitHub
@@ -98,6 +113,15 @@ import {
   validateAsk,
 } from './lib/owner-queue.mjs';
 import {ownerOf} from './lib/owner-replies.mjs';
+import {
+  OVERRIDE_FLAG,
+  PROBE_FILE_ENV,
+  checkDeviceAsk,
+  probeFromFile,
+  probeSection,
+  refusalText,
+  runProbe,
+} from './lib/device-ask-probe.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -106,7 +130,8 @@ const flags = Object.fromEntries(
   argv
     .filter(a => a.startsWith('--'))
     .map(a => {
-      const m = a.match(/^--([^=]+)(?:=(.*))?$/);
+      // `s`: the weekly unblock pass gives a --reply with line breaks (#1692).
+      const m = a.match(/^--([^=]+)(?:=(.*))?$/s);
       return [m[1], m[2] ?? true];
     }),
 );
@@ -120,7 +145,8 @@ function usage(msg) {
       'usage:',
       '  owner-queue.mjs ask --kind=decision|action|info --title=<text> --body-file=<path>',
       '        [--reply=<text> | --reply-kind=promotion --build=<n>] [--due=<ISO>] [--run=<task>] [--issue=<n>] [--key=<k>] [--priority=P0|P1|P2] [--dry-run]',
-      '        [--do=<text>] [--not-before=build>N|<ISO>] [--blocks=<step,step>] [--session=<local_…>]',
+      '        [--do=<text>] [--not-before=build>N|<ISO>] [--blocks=<step,step>] [--session=<local_…>] [--vault-field=NAME[,NAME]]',
+      '        [--device-probe-override=<reason>]',
       '  owner-queue.mjs list [--json] [--kind=<k>]',
       '  owner-queue.mjs answer <n> --by=steward|owner --text-file=<path> [--dry-run]',
       '  owner-queue.mjs handover <n> --text-file=<path> [--dry-run]',
@@ -176,10 +202,12 @@ function ask() {
     notBefore: str('not-before'),
     blocks: str('blocks'),
     session: str('session'),
+    vaultField: flags['vault-field'] === true ? '' : str('vault-field'),
   });
   if (!v.ok) usage(v.errors.join('; '));
   const f = v.fields;
   const asked = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+  deviceProbe(f, asked);
   const text = renderBody({...f, asked});
   const labels = labelsFor(f);
   // @ai A disk shortfall from a session is not pushed to the owner: the session is on
@@ -238,6 +266,60 @@ function ask() {
     else escalateIssue(target.number);
   }
   console.log(`#${target.number}`);
+}
+
+function readBroker() {
+  try {
+    return JSON.parse(
+      readFileSync(
+        join(ROOT, 'docs/operations/auto-sprint-policy.json'),
+        'utf8',
+      ),
+    ).deviceBroker;
+  } catch {
+    return null;
+  }
+}
+
+// @ai #1650 lesson 7: a device ask does not reach the owner when the device answers
+// the probe. A hook item (`--run=hook`) reports a stopped run: it quotes the run's last
+// message, so it is not a device ask.
+function deviceProbe(f, at) {
+  const override = flags[OVERRIDE_FLAG];
+  if (override === true || (typeof override === 'string' && !override.trim()))
+    usage(`--${OVERRIDE_FLAG} needs a reason: --${OVERRIDE_FLAG}="<reason>"`);
+  if (f.run === 'hook') return;
+  const broker = readBroker();
+  if (!broker) return;
+  const file = process.env[PROBE_FILE_ENV];
+  const check = checkDeviceAsk({
+    title: f.title,
+    body: f.body,
+    key: f.key,
+    broker,
+    probe: file ? probeFromFile(file) : runProbe,
+  });
+  if (!check.targets.length) {
+    if (override)
+      console.log(
+        `· --${OVERRIDE_FLAG}: this ask names no absent device, so the flag does nothing.`,
+      );
+    return;
+  }
+  if (check.present.length && !override) {
+    console.error(refusalText(check));
+    process.exit(1);
+  }
+  if (check.present.length)
+    console.log(
+      `· --${OVERRIDE_FLAG}: the probe shows ${check.present
+        .map(d => d.label)
+        .join(', ')}; the body quotes the probe output.`,
+    );
+  f.body = `${String(f.body).trimEnd()}\n\n${probeSection(check, {
+    at,
+    override: check.present.length ? override : undefined,
+  })}\n`;
 }
 
 function list() {
@@ -404,7 +486,7 @@ async function escalate() {
   escalateIssue(n);
 }
 
-// The assignment, then the label `escalated` (it starts owner-push.yml).
+// The assignment, then the label `escalated` (it starts the urgent email).
 function escalateIssue(n) {
   const owner = ownerOf(GH_REPO);
   ensureQueueLabels([ESCALATED_LABEL]);

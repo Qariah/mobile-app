@@ -2,7 +2,7 @@
 // Runs `.maestro` flows, or catalog cases, on the test iPhone (TECH_DEBT #299).
 // `scripts/iphone-device-test.sh` calls it inside the device lock, after WebDriverAgent starts.
 //
-//   node scripts/iphone/run.mjs [--app <Qariah.app>] [--out <dir>] <flow.yaml | dir | CASE-ID>...
+//   node scripts/iphone/run.mjs [--app <Qariah.app>] [--out <dir>] [--minutes <n>] <flow.yaml | dir | CASE-ID>...
 //
 // A CASE-ID (for example QP-04) maps to the flows in its "Maestro" column in
 // docs/operations/regression-test-plan.md. A directory runs each `.yaml` in it, in name order.
@@ -10,6 +10,9 @@
 // `maestro test --exclude-tags=android-only` does on iOS (.maestro/README.md). A flow file
 // that you name runs, whatever its tags.
 // It writes one folder of evidence for each flow, `summary.json`, and exits 1 when a flow fails.
+// `--minutes <n>` is the time limit of ONE flow (default: runLimits.commandMinutes.default of
+// docs/operations/auto-sprint-policy.json, 15). A flow past it fails at its next command
+// and the run goes on with the next flow (thread retro 2026-12-13, lesson 12). @ai
 
 import {
   existsSync,
@@ -29,6 +32,7 @@ import {runFlowFile, parseFlow} from './lib/flow-runner.mjs';
 import {CASES} from './cases.mjs';
 import {lastApp} from './cli.mjs';
 import {IOS_BUNDLE_ID} from '../lib/app-ids.mjs';
+import {defaultMinutes} from '../lib/maestro-flows.mjs';
 
 const ROOT = execFileSync(
   'git',
@@ -139,12 +143,15 @@ async function main() {
   const args = process.argv.slice(2);
   let appPath = null;
   let out = null;
+  let minutes = 0;
   const targets = [];
   for (let i = 0; i < args.length; i += 1) {
     if (args[i] === '--app') appPath = resolve(args[(i += 1)]);
     else if (args[i] === '--out') out = resolve(args[(i += 1)]);
+    else if (args[i] === '--minutes') minutes = Number(args[(i += 1)]);
     else targets.push(args[i]);
   }
+  if (!(minutes > 0)) minutes = defaultMinutes();
   if (targets.length === 0)
     throw new Error('give a flow, a directory or a case id');
   const udid = resolveUdid();
@@ -184,7 +191,14 @@ async function main() {
     results.push(
       flow.startsWith('case:')
         ? await runCase({wda, id: name, outDir: dir})
-        : await runFlowFile({wda, udid, file: flow, outDir: dir, appPath}),
+        : await runFlowFile({
+            wda,
+            udid,
+            file: flow,
+            outDir: dir,
+            appPath,
+            minutes,
+          }),
     );
   }
   const summary = {
@@ -198,6 +212,7 @@ async function main() {
       status: r.status,
       seconds: r.seconds,
       failure: r.failure?.message,
+      timedOut: r.timedOut === true,
     })),
   };
   writeFileSync(

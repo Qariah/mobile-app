@@ -142,12 +142,21 @@ describe('the wiring in the upstream files (DO NOT DROP)', () => {
   // upstream 473a41cf0 QCFPage (Mushaf 1440) long-presses through the same
   // drag-select as SkiaPage, so that test covers both renderers.
   it('both page renderers long-press through the drag-select that moves the panel', () => {
+    expect(read('components/mushaf/qcf/QCFPage.tsx')).toMatch(
+      /useVerseUnitDragSelect\(/,
+    );
+    // Since the 2026-11 upstream sync the Skia page views (SkiaPage, and
+    // MushafPageContent of the vertical Mushaf) take their text gestures
+    // from usePageTextGestures, which holds the drag-select.
     for (const renderer of [
-      'components/mushaf/qcf/QCFPage.tsx',
       'components/mushaf/skia/SkiaPage.tsx',
+      'components/mushaf/skia/MushafPageContent.tsx',
     ]) {
-      expect(read(renderer)).toMatch(/useVerseUnitDragSelect\(/);
+      expect(read(renderer)).toMatch(/usePageTextGestures\(/);
     }
+    expect(read('components/mushaf/skia/usePageTextGestures.ts')).toMatch(
+      /useVerseUnitDragSelect\(/,
+    );
     expect(read('components/mushaf/skia/verseUnitDragSelect.ts')).toMatch(
       /showVerseActions\(payload\)/,
     );

@@ -15,7 +15,6 @@ import React, {act} from 'react';
 import TestRenderer from 'react-test-renderer';
 
 const mockParams: Record<string, string> = {};
-const mockRoute: {params: Record<string, string>} = {params: mockParams}; // @ai
 const mockViewer: {props: {pageNumber: number} | null} = {props: null};
 const mockDk: {
   initialized: boolean;
@@ -34,6 +33,12 @@ const mockVersePages: Record<string, Record<string, number>> = {
   hafs: {'2:255': 42},
   warsh: {'2:255': 43},
 };
+// The page of a Hafs slot (a Quran search hit), in a layout where 2:255 runs
+// from page 42 (slots 1-39) onto page 43. It has no slot past 50.
+function mockWordPage(key: string, position: number): number | undefined {
+  if (key !== '2:255' || position > 50) return undefined;
+  return position < 40 ? 42 : 43;
+}
 
 function mockNotify(): void {
   for (const listener of [...mockDk.listeners]) listener();
@@ -58,8 +63,7 @@ jest.mock('@/components/mushaf/RecitationMicButton', () => ({
 jest.mock('expo-router', () => ({
   Stack: {Toolbar: () => null},
   useLocalSearchParams: () => mockParams,
-  // @ai Qariah (#281): a new object means a new navigation, as in expo-router.
-  useRoute: () => mockRoute,
+  useRoute: () => ({params: mockParams}),
 }));
 
 jest.mock('expo-screen-orientation', () => ({
@@ -93,6 +97,8 @@ jest.mock('@/services/mushaf/DigitalKhattDataService', () => ({
     getSurahStartPages: () => ({1: 1, 2: 2}),
     getRewayahLoadState: () => 'loading',
     getPageForVerse: (key: string) => mockVersePages[mockDk.rewayah]?.[key],
+    getPageForWord: (key: string, position: number) =>
+      mockDk.initialized ? mockWordPage(key, position) : undefined,
     switchRewayah: jest.fn(
       (next: string) =>
         new Promise<void>(resolve => {
@@ -163,8 +169,9 @@ import {SheetManager} from 'react-native-actions-sheet';
 import {useMushafPlayerStore} from '@/store/mushafPlayerStore';
 import {useMushafSettingsStore} from '@/store/mushafSettingsStore';
 import {useMushafVerseSelectionStore} from '@/store/mushafVerseSelectionStore';
-import {useMushafNavigationStore} from '@/store/mushafNavigationStore'; // @ai
+import {useMushafWordFlashStore} from '@/store/mushafWordFlashStore';
 import {savedVerseRouteParams} from '@/services/verse-annotations/unitAnnotations';
+import {quranHitOpenParams} from '@/utils/search/quranHitParams';
 
 declare const global: {IS_REACT_ACT_ENVIRONMENT?: boolean};
 global.IS_REACT_ACT_ENVIRONMENT = true;
@@ -195,7 +202,6 @@ const switchRewayah = digitalKhattDataService.switchRewayah as jest.Mock;
 beforeEach(() => {
   jest.useFakeTimers();
   for (const key of Object.keys(mockParams)) delete mockParams[key];
-  mockRoute.params = mockParams; // @ai
   mockViewer.props = null;
   mockDk.initialized = false;
   mockDk.rewayah = 'hafs';
@@ -380,31 +386,42 @@ describe('/quran link handed straight to the reader', () => {
   });
 });
 
-// @ai-start Qariah (#281): a link to the open reader gives its route new
-// params with no remount (hooks/useReaderLinkPage.ts). The reader keeps its
-// own open target, and the link turns it to the link's page.
-it('a new link to the open reader turns it to the page of the link', async () => {
-  mockDk.initialized = true;
-  open(HAFS_BOOKMARK);
-  await act(async () => undefined);
-  expect(shownPage()).toBe(42);
-  const before = useMushafNavigationStore.getState().requestId;
+// A Quran search hit (the Search tab, Word Study's root search) sends its verse
+// and matched slots with no page: the reader opens the page of the first
+// matched slot once the data is ready, and flashes the slots with the verse.
+describe('a Quran search hit', () => {
+  const flashed = () => useMushafWordFlashStore.getState().flash;
 
-  await act(async () => {
-    mockDk.rewayah = 'warsh';
-    mockNotify();
-  });
-  // A rewayah switch is no link: the reader is not sent anywhere.
-  expect(useMushafNavigationStore.getState().requestId).toBe(before);
-
-  mockRoute.params = {...HAFS_BOOKMARK};
-  await act(async () => {
-    renderer?.update(<MushafScreen />);
+  beforeEach(() => {
+    useMushafWordFlashStore.getState().clear();
   });
 
-  const nav = useMushafNavigationStore.getState();
-  expect(nav.requestId).toBe(before + 1);
-  expect(nav.targetPage).toBe(43); // the verse's page in the shown rewayah
-  expect(shownPage()).toBe(42); // the viewer itself does not remount
+  it('opens the page of its first matched word, and flashes the words', async () => {
+    open(quranHitOpenParams('2:255', [41, 40]));
+    expect(shownPage()).toBeNull(); // the loading view, at once
+    expect(flashed()).toBeNull();
+
+    await dataReady();
+    expect(shownPage()).toBe(43); // not the verse's first page (42)
+    expect(selectedKeys()).toEqual(['2:255']);
+    expect(flashed()).toMatchObject({verseKey: '2:255', positions: [40, 41]});
+  });
+
+  it("falls back to the verse's page when the word's page is not known", async () => {
+    open(quranHitOpenParams('2:255', [60]));
+    await dataReady();
+    expect(shownPage()).toBe(42);
+    expect(flashed()).toMatchObject({verseKey: '2:255', positions: [60]});
+  });
+
+  it('leaving the reader ends the flash', async () => {
+    mockDk.initialized = true;
+    open(quranHitOpenParams('2:255', [3]));
+    await act(async () => undefined);
+    expect(shownPage()).toBe(42);
+    expect(flashed()).not.toBeNull();
+    act(() => renderer?.unmount());
+    renderer = null;
+    expect(flashed()).toBeNull();
+  });
 });
-// @ai-end

@@ -227,11 +227,16 @@ echo -e "${GREEN}✅ IPA exported to $IPA_PATH${NC}"
 if [ "$UPLOAD" = true ]; then
     echo -e "\n${YELLOW}🚀 Uploading to App Store Connect...${NC}"
     if [ -n "$APP_STORE_CONNECT_API_KEY_ID" ] && [ -n "$APP_STORE_CONNECT_ISSUER_ID" ]; then
-        xcrun altool --upload-app \
-            --type ios \
-            --file "$IPA_PATH" \
-            --apiKey "$APP_STORE_CONNECT_API_KEY_ID" \
-            --apiIssuer "$APP_STORE_CONNECT_ISSUER_ID"
+        # Qariah (#1643): altool cannot run in the Claude Code sandbox, so there the API uploads.
+        if [ "${QARIAH_IOS_UPLOADER:-altool}" = api ]; then
+            node "$(dirname "${BASH_SOURCE[0]}")/testflight-upload.mjs" "$IPA_PATH"
+        else
+            xcrun altool --upload-app \
+                --type ios \
+                --file "$IPA_PATH" \
+                --apiKey "$APP_STORE_CONNECT_API_KEY_ID" \
+                --apiIssuer "$APP_STORE_CONNECT_ISSUER_ID"
+        fi
     else
         echo -e "${YELLOW}⚠️  APP_STORE_CONNECT_API_KEY_ID / _ISSUER_ID not set in env.${NC}"
         echo -e "${YELLOW}   Manual upload options:${NC}"

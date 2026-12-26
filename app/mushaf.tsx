@@ -18,7 +18,15 @@ import {
   type MushafOpenTarget,
 } from '@/hooks/useMushafOpenTarget'; // @ai
 import {useFirstContent} from '@/hooks/useFirstContent'; // @ai
-import {useMushafVerseSelectionStore} from '@/store/mushafVerseSelectionStore';
+import {useReaderLinkPage} from '@/hooks/useReaderLinkPage'; // @ai
+// @ai-start
+import {
+  SELECTION_FLASH_MS,
+  flashedSelectionClearer,
+  useMushafVerseSelectionStore,
+} from '@/store/mushafVerseSelectionStore';
+// @ai-end
+import {useMushafWordFlashStore} from '@/store/mushafWordFlashStore'; // @ai
 // @ai-start
 import {
   mushafVerseMapService,
@@ -35,6 +43,7 @@ import {
 } from '@/store/mushafPlayerStore';
 import {useMushafSettingsStore} from '@/store/mushafSettingsStore'; // @ai
 import {showToast} from '@/utils/toastUtils'; // @ai
+import {isRTL} from '@/utils/rtl'; // @ai
 import {mushafAudioService} from '@/services/audio/MushafAudioService';
 import {SheetManager} from 'react-native-actions-sheet';
 import {SURAHS} from '@/data/surahData';
@@ -52,15 +61,10 @@ import {playbackNoticeText} from '@/i18n/playback';
 import {useTranslation} from 'react-i18next';
 import {getSurahDisplayName, localizeDigits} from '@/i18n/format';
 import {useContentReadyWatchdog} from '@/hooks/useContentReadyWatchdog';
-import {useReaderLinkPage} from '@/hooks/useReaderLinkPage';
-import {digitalKhattDataService} from '@/services/mushaf/DigitalKhattDataService';
 import {useResponsive} from '@/hooks/useResponsive';
 import {AYAH_PANEL_WIDTH} from '@/components/mushaf/ayah-panel/ayahPanelStore';
 import {useAyahPanelPresentation} from '@/components/mushaf/ayah-panel/useAyahPanelPresentation';
-import {
-  askedSurahStartFor,
-  midPageSurahStartKey,
-} from '@/utils/mushafSurahStart';
+import {askedSurahStartFor} from '@/utils/mushafSurahStart';
 // @ai-end
 
 export type MushafScreenParams = {
@@ -82,6 +86,12 @@ export type MushafScreenParams = {
   // player options when the page of the verse is known.
   playerOptions?: string;
   // @ai-end
+  // @ai-start
+  // Digital Khatt slots of Hafs verse `surah`:`ayah` to flash, comma-
+  // separated ('3,4'): the words a Quran search matched. Sent with no page:
+  // the screen opens the page of the first of them (useMushafOpenTarget).
+  words?: string;
+  // @ai-end
 };
 
 export default function MushafScreen() {
@@ -90,6 +100,8 @@ export default function MushafScreen() {
   // The data loads after the splash, so this screen can open first. The reader
   // mounts when the data, the fonts and its page are ready, and then stays.
   const open = useMushafOpenTarget(params);
+  // A link to the open reader turns it to the link's page.
+  useReaderLinkPage(params, open.state === 'ready');
   // The restore of this launch (app/_layout.tsx) waits for the first content:
   // the page that the reader opens on, or the failed view (it reports itself).
   const reportRestore = useContext(ReaderRestoreContext);
@@ -100,17 +112,6 @@ export default function MushafScreen() {
   // @ai-end
 
   // @ai-start
-  // Qariah (#281): a link to this open reader turns it to the link's page and
-  // surah (the reader's own target is worked out once). Its verse flashes
-  // (#982).
-  const linkTarget =
-    open.state === 'ready' ? resolveLinkTarget(params) : undefined;
-  const link = useReaderLinkPage(
-    linkTarget?.page ?? 1,
-    open.state === 'ready',
-    linkTarget?.surahId,
-    linkTarget,
-  );
   // Qariah (PR #203): REPORT-ONLY content-stall watchdog on the loading view.
   useContentReadyWatchdog({
     screen: 'mushaf',
@@ -148,7 +149,6 @@ export default function MushafScreen() {
       <>
         <MushafReader
           target={open.target}
-          flashTarget={link ?? undefined} // @ai Qariah (#982)
           playerOptions={params.playerOptions === '1'}
           covered={open.data !== 'ready'}
           onFirstContent={onFirstContent}
@@ -223,22 +223,14 @@ function MushafLoadFailed({retry}: {retry: () => void}) {
 
 // @ai-start
 // The reader at its open target. The target is fixed, so each effect here runs
-// once: the player options open once, and the verse flashes once. A link to
-// the open reader gives a new `flashTarget`, and its verse flashes too.
+// once: the player options open once, and the verse flashes once.
 function MushafReader({
   target,
-  flashTarget = target,
   playerOptions,
   covered,
   onFirstContent,
 }: {
   target: MushafOpenTarget;
-  /**
-   * The verse to flash: the open target, or the verse of a later link to the
-   * open reader (a new object for each link, so a second link to the same
-   * verse flashes it again).
-   */
-  flashTarget?: Pick<MushafOpenTarget, 'page' | 'verseKey' | 'anchor'>;
   /** The player's Repeat opened the reader: show the player options. */
   playerOptions: boolean;
   /**
@@ -250,7 +242,7 @@ function MushafReader({
   onFirstContent: () => void;
 }) {
   const {theme} = useTheme();
-  const {page} = target;
+  const {page, anchor, verseKey, words} = target;
 
   // The options of the player's Repeat need the page (VerseActionsSheet).
   useEffect(() => {
@@ -261,8 +253,6 @@ function MushafReader({
 
   // Set verse highlight on mount, auto-clear after 3s, clear on unmount
   useEffect(() => {
-    // @ai The open target's verse, or the verse of a later link.
-    const {page: flashPage, anchor, verseKey} = flashTarget;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const flash = () => {
@@ -271,17 +261,17 @@ function MushafReader({
       if (!unitSelection && !verseKey) return;
       const selection = useMushafVerseSelectionStore.getState();
       if (unitSelection) {
-        selection.selectUnits(
-          unitSelection.rewayah,
-          unitSelection.units,
-          flashPage, // @ai
-        );
+        selection.selectUnits(unitSelection.rewayah, unitSelection.units, page);
       } else if (verseKey) {
-        selection.selectVerse(verseKey, flashPage); // @ai
+        selection.selectVerse(verseKey, page);
       }
-      timer = setTimeout(() => {
-        useMushafVerseSelectionStore.getState().clearSelection();
-      }, 3000);
+      // The words a Quran search matched flash with their verse.
+      if (verseKey && words?.length) {
+        useMushafWordFlashStore.getState().show(verseKey, words);
+      }
+      // Ends only this flash: a verse the reader long-pressed meanwhile
+      // keeps its highlight.
+      timer = setTimeout(flashedSelectionClearer(), SELECTION_FLASH_MS);
     };
     // Verse units are built after interactions, never here: right after a
     // rewayah switch (a bookmark saved in another rewayah) they may still
@@ -303,8 +293,9 @@ function MushafReader({
       cancelled = true;
       if (timer !== null) clearTimeout(timer);
       useMushafVerseSelectionStore.getState().clearSelection();
+      useMushafWordFlashStore.getState().clear();
     };
-  }, [flashTarget]); // @ai
+  }, [anchor, verseKey, page, words]);
 
   return (
     <View
@@ -315,7 +306,7 @@ function MushafReader({
       <MushafViewer
         pageNumber={page}
         initialSurahId={target.surahId}
-        initialVerseKey={target.verseKey} // @ai
+        initialVerseKey={verseKey}
         onFirstContent={onFirstContent}
       />
     </View>
@@ -328,31 +319,6 @@ function MushafReader({
 // ============================================================================
 
 // @ai-start
-/**
- * Qariah (#281): the page and surah of a link to the open reader, worked out
- * as useMushafOpenTarget works out the open target.
- */
-function resolveLinkTarget(params: MushafScreenParams): MushafOpenTarget {
-  const {surah, page, ayah, anchor} = params;
-  const verseKey = surah && ayah ? `${surah}:${ayah}` : undefined;
-  const p = page ? parseInt(page, 10) : NaN;
-  if (p >= 1 && p <= 604) return {page: p, verseKey, anchor};
-  const dk = digitalKhattDataService;
-  const s = surah ? parseInt(surah, 10) : NaN;
-  const surahStart = dk.getSurahStartPages()[s];
-  const surahId = !page && surahStart ? s : undefined;
-  const versePage =
-    surah && ayah ? dk.getPageForVerse(`${s}:${parseInt(ayah, 10)}`) : 0;
-  return {
-    page: versePage || surahStart || 1,
-    surahId,
-    // Qariah: a surah that starts mid-page flashes its first verse.
-    verseKey:
-      verseKey ?? (surahId ? midPageSurahStartKey(surahId, dk) : undefined),
-    anchor,
-  };
-}
-
 const surahNameOf = (surah: number): string =>
   surah >= 1 && surah <= 114 ? getSurahDisplayName(SURAHS[surah - 1]) : '';
 // @ai-end
@@ -448,11 +414,11 @@ export function MushafToolbar() {
   }, []);
 
   const handlePrev = useCallback(() => {
-    mushafAudioService.seekToPreviousAyah();
+    useMushafPlayerStore.getState().previousVerse(); // @ai
   }, []);
 
   const handleNext = useCallback(() => {
-    mushafAudioService.seekToNextAyah();
+    useMushafPlayerStore.getState().nextVerse(); // @ai
   }, []);
 
   const handleOptions = useCallback(() => {
@@ -552,6 +518,32 @@ export function MushafToolbar() {
     );
   }
 
+  // @ai-start
+  // The toolbar lays its items out from the leading edge, so in a
+  // right-to-left app it reverses them, while the transport symbols do not
+  // flip. Declared in reading order, Arabic showed ⏭ ▶ ⏮. Transport stays
+  // left to right (docs/i18n/README.md, rule 8), so the two outer buttons are
+  // declared the other way round there.
+  // Qariah (UX critique 2026-11-11): VoiceOver labels. The skip buttons had
+  // none, and the pause button said only the verse; the verse is its hint.
+  const previousButton = (
+    <Stack.Toolbar.Button
+      icon="backward.end.fill"
+      onPress={handlePrev}
+      disabled={verseNavDisabled}
+      accessibilityLabel={t('playerBar.previousAyah')}
+    />
+  );
+  const nextButton = (
+    <Stack.Toolbar.Button
+      icon="forward.end.fill"
+      onPress={handleNext}
+      disabled={verseNavDisabled}
+      accessibilityLabel={t('playerBar.nextAyah')}
+    />
+  );
+  // @ai-end
+
   // Active: [Stop] — spacer — [Prev] [Play/Pause] [Next] — spacer — [Options]
   return (
     <Stack.Toolbar>
@@ -559,15 +551,7 @@ export function MushafToolbar() {
         {t('toolbar.stop')}
       </Stack.Toolbar.Button>
       <Stack.Toolbar.Spacer />
-      {/* @ai-start Qariah (UX critique 2026-11-11): VoiceOver labels. The
-       * skip buttons had none, and the pause button said only the verse. The
-       * verse is now its hint. */}
-      <Stack.Toolbar.Button
-        icon="backward.end.fill"
-        onPress={handlePrev}
-        disabled={verseNavDisabled} // @ai
-        accessibilityLabel={t('playerBar.previousAyah')}
-      />
+      {isRTL ? nextButton : previousButton /* @ai */}
       <Stack.Toolbar.Button
         icon={isPlaying ? 'pause.fill' : 'play.fill'}
         onPress={handlePlayPause}
@@ -578,13 +562,7 @@ export function MushafToolbar() {
         accessibilityHint={verseLabel || undefined}>
         {verseLabel}
       </Stack.Toolbar.Button>
-      <Stack.Toolbar.Button
-        icon="forward.end.fill"
-        onPress={handleNext}
-        disabled={verseNavDisabled} // @ai
-        accessibilityLabel={t('playerBar.nextAyah')}
-      />
-      {/* @ai-end */}
+      {isRTL ? previousButton : nextButton /* @ai */}
       <Stack.Toolbar.Spacer />
       <Stack.Toolbar.Button icon="ellipsis.circle" onPress={handleOptions}>
         {t('toolbar.options')}

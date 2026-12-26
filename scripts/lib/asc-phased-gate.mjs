@@ -25,6 +25,8 @@
 
 // Apple's states for a version that is already out. Any other state, and any
 // state we do not know, counts as "not released": the gate fails closed.
+import {redactSecrets} from './redact.mjs';
+
 export const RELEASED_STATES = new Set([
   'READY_FOR_SALE',
   'READY_FOR_DISTRIBUTION',
@@ -165,9 +167,9 @@ export function didNotRun(reason) {
 
 /** The text of a thrown value. A failed `fetch` keeps its reason in `cause`. */
 export function errorText(e) {
-  if (!(e instanceof Error)) return String(e);
+  if (!(e instanceof Error)) return redactSecrets(String(e));
   const cause = e.cause && (e.cause.code || e.cause.message);
-  return cause ? `${e.message} (${cause})` : e.message;
+  return redactSecrets(cause ? `${e.message} (${cause})` : e.message); // @ai
 }
 
 /**

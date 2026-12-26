@@ -135,6 +135,8 @@ export const CARRY_LABEL = 'train:carry';
  *      the PR and of the issues it links (candidate.labels), its branch, title and paths;
  *   3. the kind (train.adoptOrder: upstream-sync, lane-train, loop-draft);
  *   4. the PR number.
+ * Since D1 A (owner, 2026-12-12) train.adoptKinds limits the kinds: ["upstream-sync"]. Each
+ * other kind waits with the reason "it merges on green CI".
  * Each taken change set gets `tier`: 'planned' for the first `changeSetsPerRun`, 'if-time'
  * for the rest (with no limit, every one is planned). mayAdoptNext still asks before each.
  * An upstream sync goes ALONE (adopt.upstreamSync.adoptAlone): when the first pick is a
@@ -185,7 +187,18 @@ export function pickChangeSets(
   );
   const take = [];
   const wait = [];
+  // D1 A (owner, 2026-12-12): a PR merges when CI passes, and the nightly build adopts only
+  // an upstream sync. train.adoptKinds names the kinds that it still adopts; absent = all.
+  const kinds = Array.isArray(train.adoptKinds) ? train.adoptKinds : null;
   for (const c of sorted) {
+    if (kinds && !kinds.includes(c.kind)) {
+      wait.push({
+        number: c.number,
+        kind: c.kind,
+        why: 'it merges on green CI; the nightly build does not adopt it (D1 A)',
+      });
+      continue;
+    }
     const linked = c.linked || [];
     if (linked.length && linked.every(i => fixedInLabel(i))) {
       wait.push({
@@ -554,6 +567,17 @@ export function redBatchOutcome({
   };
 }
 
+/**
+ * The `case` text of the Tier 1 row of a train build (owner, 2026-12-19, #1827: "every build
+ * must get one full test run. Make sure the nightly build tests the exact code it builds").
+ * Train mode step 4 runs `node scripts/ci-local.mjs` (the full suite, with the *.alldbs Jest
+ * suites) on the commit of the build, before any native build, and writes one row with this
+ * case text. isTier1Row also takes a rerun marker after it (`Tier 1 ci-local rerun`).
+ */
+export const TIER1_CASE = 'Tier 1 ci-local';
+export const isTier1Row = r =>
+  /^\s*tier[\s-]*1\b/i.test(String((r && r.case) || ''));
+
 /** The batch label after `label`: batch → batch-2 → batch-3. */
 export function nextBatchLabel(label) {
   const m = /^batch(?:-(\d+))?$/.exec(String(label || ''));
@@ -572,13 +596,16 @@ export function nextBatchLabel(label) {
  *   - NOT RUN or PARTIAL with a reason is a GAP: it does not hold the build. The train writes each gap
  *     in the PR comment, in the run-health line (`notRun=<n>`) and on the Daily card.
  *   - NOT RUN or PARTIAL with no reason is red: the train must say what did not run.
+ *   - With requireTier1 (the CLI `train-plan.mjs verdict` sets it, #1843): the build needs a
+ *     Tier 1 row (TIER1_CASE) whose last result is PASS. No row is red. A Tier 1 row that is
+ *     not a PASS is red, also NOT RUN with a reason: Tier 1 is never a gap and never a hold.
  * rows = parsed results.ndjson rows; changeSet = a PR number, a batch label (`batch`,
  * `batch-2`), or null for the head build (the rows with no `changeSet`).
  * → {verdict: 'green'|'red', passed, failed: [row], gaps: [row], held: [row], why}
  */
 export function buildVerdict(
   rows,
-  {changeSet = null, priorityOf = () => undefined} = {},
+  {changeSet = null, priorityOf = () => undefined, requireTier1 = false} = {},
 ) {
   // A FAIL is red when one of its case ids is P0, or has no priority in the catalog.
   const p0 = r => {
@@ -612,10 +639,24 @@ export function buildVerdict(
   const held = [];
   const known = [];
   const minor = [];
+  let tier1 = null;
   for (const r of last.values()) {
     const res = String(r.result || '')
       .toUpperCase()
       .trim();
+    if (isTier1Row(r)) {
+      // Tier 1 is the full suite on the commit of the build: only a PASS counts.
+      tier1 = r;
+      if (/^PASS\b/.test(res)) passed.push(r);
+      else
+        failed.push({
+          ...r,
+          why: `Tier 1 ${res.split(/\s+—|\s+-/)[0] || 'with no result'}${
+            r.step ? `: ${r.step}` : ''
+          }`,
+        });
+      continue;
+    }
     if (/^PASS\b/.test(res)) passed.push(r);
     else if (/^HOLD\b/.test(res)) held.push(r);
     else if (/^FAIL\b/.test(res) && heldBy(r)) held.push(r);
@@ -627,6 +668,12 @@ export function buildVerdict(
         failed.push({...r, why: `${res.split(/\s+—|\s+-/)[0]} with no reason`});
     } else failed.push(r);
   }
+  if (requireTier1 && !tier1)
+    failed.push({
+      case: TIER1_CASE,
+      device: 'the train tree',
+      why: 'no Tier 1 row: run node scripts/ci-local.mjs on the commit of this build',
+    });
   const verdict = failed.length ? 'red' : 'green';
   const why = failed.length
     ? `${failed.length} case(s) red: ${failed

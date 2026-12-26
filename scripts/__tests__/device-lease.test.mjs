@@ -29,6 +29,7 @@ import {
   pruneState,
   staleReason,
   validateRequest,
+  wakeOfflineIphones,
 } from '../lib/device-lease.mjs';
 
 const SCRIPTS = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -420,6 +421,36 @@ test('parseXctraceDevices splits connected and offline devices', () => {
   const out = parseXctraceDevices(text);
   assert.deepEqual(out.offline, ['00008130-001675D43E98001C']);
   assert.deepEqual(out.online, ['31DC62B0-A023-5764-AC39-46DD6010AE1B']);
+});
+
+test('wakeOfflineIphones wakes only the named phone, then reads again (#1778)', () => {
+  const phone = '00008130-001675D43E98001C';
+  const watch = '00008310-00065B440228A01E';
+  const asleep = `== Devices Offline ==\nWatch (${watch})\niPhone (${phone})\n`;
+  const awake = `== Devices ==\niPhone (${phone})\n== Devices Offline ==\nWatch (${watch})\n`;
+  const run = (text, again, serials = [phone]) => {
+    const woken = [];
+    let reads = 0;
+    const out = wakeOfflineIphones({
+      text,
+      serials,
+      wake: u => woken.push(u),
+      read: () => {
+        reads += 1;
+        return again;
+      },
+    });
+    return {out, woken, reads};
+  };
+  assert.deepEqual(run(asleep, awake), {out: awake, woken: [phone], reads: 1});
+  // A phone that stays away is still missing.
+  assert.equal(run(asleep, asleep).out, asleep);
+  // The second read failed: keep the first one.
+  assert.equal(run(asleep, null).out, asleep);
+  // Nothing to wake: no query and no second read.
+  assert.deepEqual(run(awake, 'x'), {out: awake, woken: [], reads: 0});
+  assert.deepEqual(run(asleep, 'x', []), {out: asleep, woken: [], reads: 0});
+  assert.deepEqual(run(null, 'x'), {out: null, woken: [], reads: 0});
 });
 
 test('presenceReport: an unauthorized phone and an offline iPhone are missing', () => {

@@ -99,8 +99,10 @@ describe('main.tsx keys every reader list on readerListKey', () => {
     const start = SOURCE.indexOf('<ContinuousListView\n');
     expect(start).toBeGreaterThan(-1);
     expect(SOURCE.slice(start, start + 120)).toMatch(/key=\{verticalListKey\}/);
+    // Since the 2026-11 upstream sync readingPageSize is always set (the
+    // live window), so there is no listKey fallback.
     expect(SOURCE).toMatch(
-      /const verticalListKey = readingPageSize\s*\?\s*readingListKey\(readingPageSize\.width\)\s*:\s*listKey;/,
+      /const verticalListKey = readingListKey\(readingPageSize\.width\);/,
     );
   });
 });

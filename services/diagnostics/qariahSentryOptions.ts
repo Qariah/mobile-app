@@ -18,6 +18,10 @@ import {
 } from '@/services/diagnostics/diagnostics';
 import {isMinor} from '@/services/ageSignals/minor'; // @ai RFC-027
 import {startMemoryWatch} from '@/services/diagnostics/memoryWatch';
+import {
+  firstLaunchOfBuild,
+  previousIosExitContext,
+} from '@/services/diagnostics/iosExitRecord';
 import {applyPerProcessEventBudget} from '@/services/diagnostics/sentryEventBudget';
 import {
   getDebugId,
@@ -222,4 +226,22 @@ export function initQariahSentryScope(): void {
   // SIGABRT (GH #143) or the OOM cluster carries the memory state right before the
   // crash — classifying it OOM-adjacent vs a logic abort. Telemetry only.
   startMemoryWatch();
+
+  // @ai #301 / #1187 — the iOS exit probe. How the previous process ended
+  // rides on each event of this process, and the tag says whether this is the
+  // first launch of the build (a cold Metal shader cache after an update).
+  // No new event. Nothing on Android (no record).
+  try {
+    const prevExit = previousIosExitContext();
+    if (prevExit) {
+      Sentry.setContext('prev_process_exit', prevExit);
+      const build = readVersionInfo()?.buildNumber;
+      Sentry.setTag(
+        'first_launch_of_build',
+        firstLaunchOfBuild(build != null ? String(build) : undefined),
+      );
+    }
+  } catch {
+    // report-only
+  }
 }

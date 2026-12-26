@@ -16,13 +16,7 @@
  */
 
 import React, {useState, useMemo, useEffect, useCallback} from 'react';
-import {
-  View,
-  Text,
-  Pressable,
-  ScrollView,
-  ActivityIndicator,
-} from 'react-native';
+import {View, Text, Pressable, ActivityIndicator} from 'react-native';
 // Qariah: a bare Linking.openURL rejects unhandled when the OS declines the URL (QARIAHV2-1Y).
 import {openExternalUrl} from '@/utils/openExternalUrl';
 import {ScaledSheet, moderateScale, verticalScale} from '@/utils/scale';
@@ -36,6 +30,7 @@ import type {CommunityReflection} from '@/types/CommunityReflection';
 import {useTranslation} from 'react-i18next';
 import {latinLetterSpacing} from '@/utils/rtl';
 // @ai-end
+import {SheetScrollView} from './sheetGestures';
 
 interface CommunityReflectionsContentProps {
   surahNumber: number;
@@ -94,11 +89,10 @@ export const CommunityReflectionsContent: React.FC<
 
   return (
     <View style={styles.container}>
-      <ScrollView
+      <SheetScrollView
         style={styles.scrollContent}
         contentContainerStyle={styles.scrollInner}
-        showsVerticalScrollIndicator={false}
-        bounces={true}>
+        showsVerticalScrollIndicator={false}>
         <View style={[styles.verseBadge, inPanel && styles.hidden] /* @ai */}>
           {/* @ai: the rewayah's own label when given */}
           <Text style={styles.verseBadgeText}>{label ?? verseKey}</Text>
@@ -142,7 +136,7 @@ export const CommunityReflectionsContent: React.FC<
             </View>
           </>
         )}
-      </ScrollView>
+      </SheetScrollView>
     </View>
   );
 };

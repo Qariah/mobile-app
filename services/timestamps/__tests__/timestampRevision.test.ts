@@ -85,7 +85,11 @@ function hasNodeSqlite(): boolean {
   }
 }
 
-const DB_NAME = 'timestamps_v4.db';
+// Upstream 2efcd1c15 (2026-11-25 sync) renamed the cache to timestamps_v5.db
+// and deletes timestamps_v4.db, so an older build's v4 cache is dropped, not
+// migrated. The "older build" caches below are written to the v5 file in the
+// older schema: they hold the column migration, which still runs on open.
+const DB_NAME = 'timestamps_v5.db';
 const REWAYAT_ID = 'fixture-timing-revision-rewayat';
 // The URL after the RFC-015 CDN base. The base comes from the environment
 // (EXPO_PUBLIC_TIMESTAMP_CDN_BASE), so the checks compare the rest of the URL.
@@ -492,3 +496,81 @@ describeSqlite('timing revision through the SQLite cache', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
+
+// Qariah (#1115): a bundled ('local') surah takes the bundle's revision.
+describeSqlite(
+  'bundled timing revision (branding.timestampLocalRevision)',
+  () => {
+    const ZAYNAB = 'f543c610-837d-5fc5-825f-0b51752aa3a4';
+    type Db =
+      (typeof import('../TimestampDatabaseService'))['timestampDatabaseService'];
+
+    beforeEach(() => {
+      for (const db of mockSqliteFiles.values()) db.close();
+      mockSqliteFiles.clear();
+      fetchMock.mockReset();
+      global.fetch = fetchMock as unknown as typeof fetch;
+    });
+
+    // A new app launch that also returns its database service.
+    async function launchWithDb(): Promise<{service: Service; db: Db}> {
+      let service: Service | undefined;
+      let db: Db | undefined;
+      jest.isolateModules(() => {
+        service = (
+          require('../TimestampService') as {timestampService: Service}
+        ).timestampService;
+        db = (
+          require('../TimestampDatabaseService') as {
+            timestampDatabaseService: Db;
+          }
+        ).timestampDatabaseService;
+      });
+      if (!service || !db) throw new Error('services did not load');
+      await service.initialize();
+      return {service, db};
+    }
+
+    it('a phone that cached the old Fatir at revision 0 gets the corrected bundle', async () => {
+      const {getBundledTimings} = require('@/assets/data/timings') as {
+        getBundledTimings: (id: string, s: number) => AyahTimestamp[] | null;
+      };
+      const corrected = getBundledTimings(ZAYNAB, 35) ?? [];
+      expect(corrected).toHaveLength(45);
+      // The file a build before #1115 cached: no ayah 1, every label one early.
+      const old = corrected
+        .slice(1)
+        .map(t => ({...t, ayahNumber: t.ayahNumber - 1}));
+
+      const first = await launchWithDb();
+      await first.db.writeTimestamps(ZAYNAB, 35, old, 'local', 0);
+
+      const {service} = await launchWithDb();
+      const result = await service.getTimestampsForSurah(ZAYNAB, 35);
+      expect(result?.[0]).toMatchObject({ayahNumber: 1, timestampFrom: 5170});
+      expect(result).toHaveLength(45);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(
+        mockSqliteFiles
+          .get(DB_NAME)
+          ?.prepare(
+            'SELECT rev FROM cached_surahs WHERE rewayat_id = ? AND surah_number = ?',
+          )
+          .get(ZAYNAB, 35)?.rev,
+      ).toBe(1);
+    });
+
+    it('a bundled surah that was not corrected keeps revision 0', () => {
+      let rev: number | null = null;
+      jest.isolateModules(() => {
+        const {timestampFetchService} = require('../TimestampFetchService') as {
+          timestampFetchService: {
+            revision(id: string, s: number): number | null;
+          };
+        };
+        rev = timestampFetchService.revision(ZAYNAB, 36);
+      });
+      expect(rev).toBe(0);
+    });
+  },
+);

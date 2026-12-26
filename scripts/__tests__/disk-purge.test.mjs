@@ -820,6 +820,8 @@ test('releaseBuildNumber and releaseFileKind: the names that the build scripts w
     'qariah-3.2.3-3763-cfaa0c8e6.aab': 3763,
     'qariah-3.2.5-4419-7a8645985-public-beta.ipa': 4419,
     'qariah-3.2.4-3774-14851787a.ipa': 3774,
+    'qariah-3.2.5-6224-27644bcd8-public-beta.ios.map.gz': 6224,
+    'qariah-3.2.5-6224-27644bcd8.android.map.gz': 6224,
     '3.2.1-2027-anr-hotfix-v2/qariah-3.2.1-2027-b5b032f9-hotfix-v2-arm64.apk': 2027,
     'auto-2026-11-14-android/qariah-4571-auto-2026-11-14-android.apk': null,
     'qariah-3.2.5-9999-debug.apk': null,
@@ -840,6 +842,11 @@ test('releaseBuildNumber and releaseFileKind: the names that the build scripts w
   assert.equal(kind('qariah-3.2.3-3763-cfaa0c8e6.aab'), 'android/build');
   assert.equal(kind('x/qariah-3.2.3-3763-cfaa0c8e6.apk'), 'android/build');
   assert.equal(kind('qariah-3.2.5-4419-7a8645985.ipa'), 'ios/build');
+  assert.equal(kind('qariah-3.2.5-6224-27644bcd8.ios.map.gz'), 'ios/symbols');
+  assert.equal(
+    kind('qariah-3.2.5-6224-27644bcd8.android.map.gz'),
+    'android/symbols',
+  );
   assert.equal(
     kind(
       'saved-builds/t/4401/android-app-build-outputs-bundle-release-app-release.aab.2',

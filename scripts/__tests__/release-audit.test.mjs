@@ -1,16 +1,25 @@
 // @ai
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {readFileSync} from 'node:fs';
 import {
+  INTERNAL_BETA_CASES,
   androidSlug,
   appPaths,
+  checkLogos,
   claimBuildNumber,
   claimsFrom,
   installDirs,
   installFileNames,
+  internalBetaFlags,
+  internalBetaRefusals,
   decideCandidate,
+  installLine,
   failedGates,
   lastVerdict,
+  logoRefusals,
+  logoTargets,
+  logoVerdict,
   notReadyMeta,
   readyReportProblems,
   toolPaths,
@@ -525,6 +534,74 @@ test('D3 A: after a NOT READY the candidate re-runs only the failed gates', () =
   );
 });
 
+test('#1763: the internal Play code of the claim build is not another build', () => {
+  const text = code => `versionCode=${code} versionName=3.2.5`;
+  const line = code =>
+    installLine('f.txt', text(code), '3.2.5 (6331) 285d40759');
+  assert.match(line(6331), /equals the claim build/);
+  assert.match(line(6332), /the internal Play code of the claim build/);
+  assert.match(line(6333), /DIFFERS from the claim build/);
+});
+
+test('#1763: a version code that Play holds with another file is never the candidate', () => {
+  const sha = 'c'.repeat(40);
+  const no = {
+    kind: 'not-ready',
+    action: 'public-beta',
+    build: '6331',
+    at: '2026-11-09T23:00:00Z',
+  };
+  const last = changed => ({...no, sha, gates: ['3', '5a'], changed});
+  const spent = {last: 'Play holds version code 6331 with another file'};
+  const both = {...spent, head: 'Play holds version code 6335'};
+  // The same commit, also with --rerun: no gate can make this build a public beta.
+  for (const rerun of [false, true]) {
+    const r = decideCandidate({
+      ...base,
+      head: sha,
+      events: [no],
+      last: last([]),
+      rerun,
+      spent: {...spent, head: spent.last},
+    });
+    assert.equal(r.audit, false);
+    assert.match(r.reason, /version code 6331/);
+  }
+  // A later commit with no app change: build head, which has a new number. Never `partial`.
+  for (const changed of [['scripts/x.mjs'], ['docs/a.md']]) {
+    const r = decideCandidate({
+      ...base,
+      events: [no],
+      last: last(changed),
+      spent,
+    });
+    assert.equal(r.mode, 'rebuild');
+    assert.deepEqual(r.gates, ['1', '2', '3', '4', '5a', '7']);
+    assert.equal(
+      decideCandidate({
+        ...base,
+        events: [no],
+        last: last(changed),
+        spent: both,
+      }).audit,
+      false,
+    );
+  }
+  // The code of head is spent: no full audit, and no rebuild.
+  assert.equal(decideCandidate({...base, spent: {head: 'x'}}).audit, false);
+  assert.equal(
+    decideCandidate({
+      ...base,
+      events: [no],
+      last: last(['components/x.tsx']),
+      spent: {head: 'x'},
+    }).audit,
+    false,
+  );
+  // Play did not answer: the decision is as before.
+  assert.equal(decideCandidate({...base, spent: {}}).mode, 'full');
+});
+
 test('a sampled claim prints its note and its PASS (…) text; a partial PASS is not sampled (#1342)', () => {
   const lines = [
     JSON.stringify({
@@ -636,4 +713,226 @@ test('a device name with the adb serial gives the model slug', () => {
     androidSlug({device: 'android-emulator qariah_pixel_7', artifact: 'a.log'}),
     'emulator',
   );
+});
+
+// Gate 2: the QF OAuth client logo URL (thread retro 2026-12-13, lesson 24). @ai
+// Public beta 5477 showed a broken logo on the QF sign-in screen: the URL
+// https://qariah.app/icon.png redirected to an HTML page.
+const LOGO = 'https://qariah.app/icon.png';
+// A fake fetch: each URL answers with the given status, Content-Type and final URL.
+const fakeFetch = answers => async (url, init) => {
+  const a = answers[url];
+  if (!a) throw new Error(`unexpected fetch ${url}`);
+  if (a.throw) throw a.throw;
+  assert.equal(init.redirect, 'follow');
+  let cancelled = false;
+  return {
+    status: a.status,
+    url: a.finalUrl || url,
+    headers: {get: k => (k === 'content-type' ? (a.type ?? null) : null)},
+    body: {
+      cancel: async () => {
+        cancelled = true;
+        a.cancelled = cancelled;
+      },
+    },
+  };
+};
+
+test('logoTargets: the URLs of promotion.qfClientLogos, without the comment', () => {
+  assert.deepEqual(
+    logoTargets({qfClientLogos: {_comment: 'x', production: LOGO, empty: ''}}),
+    [{client: 'production', url: LOGO}],
+  );
+  assert.deepEqual(logoTargets({}), []);
+  assert.deepEqual(logoTargets(null), []);
+});
+
+test('logoTargets: the policy file names the production logo', () => {
+  const policy = JSON.parse(
+    readFileSync(
+      new URL('../../docs/operations/auto-sprint-policy.json', import.meta.url),
+      'utf8',
+    ),
+  );
+  const targets = logoTargets(policy.promotion);
+  assert.ok(targets.length >= 1);
+  assert.ok(targets.some(t => t.client === 'production'));
+  for (const t of targets) assert.match(t.url, /^https:\/\//);
+});
+
+test('logoVerdict: an image is ok, an HTML page fails, no answer is not run', () => {
+  const ok = logoVerdict({
+    client: 'production',
+    url: LOGO,
+    status: 200,
+    contentType: 'image/png',
+    finalUrl: 'https://qariah.app/favicon.png',
+  });
+  assert.equal(ok.state, 'ok');
+  assert.match(
+    ok.line,
+    /answers 200 image\/png \(after redirects: https:\/\/qariah\.app\/favicon\.png\)/,
+  );
+
+  const html = logoVerdict({
+    client: 'production',
+    url: LOGO,
+    status: 200,
+    contentType: 'text/html; charset=utf-8',
+    finalUrl: 'https://qariah.app/',
+  });
+  assert.equal(html.state, 'fail');
+  // The reason names the URL and the content type.
+  assert.match(
+    html.line,
+    /https:\/\/qariah\.app\/icon\.png answers 200 text\/html; charset=utf-8/,
+  );
+  assert.match(html.line, /not an image/);
+
+  assert.equal(
+    logoVerdict({client: 'p', url: LOGO, status: 404, contentType: 'image/png'})
+      .state,
+    'fail',
+  );
+  assert.match(
+    logoVerdict({client: 'p', url: LOGO, status: 200, contentType: null}).line,
+    /with no Content-Type/,
+  );
+  const down = logoVerdict({
+    client: 'p',
+    url: LOGO,
+    error: 'fetch failed (ENOTFOUND)',
+  });
+  assert.equal(down.state, 'not-run');
+  assert.match(down.line, /did not answer: fetch failed \(ENOTFOUND\)/);
+});
+
+test('checkLogos: follows the redirects, reads only the headers, keeps the order', async () => {
+  const answers = {
+    [LOGO]: {
+      status: 200,
+      type: 'image/png',
+      finalUrl: 'https://qariah.app/favicon.png',
+    },
+    'https://example.invalid/logo.png': {status: 200, type: 'text/html'},
+  };
+  const results = await checkLogos(
+    [
+      {client: 'production', url: LOGO},
+      {client: 'prelive', url: 'https://example.invalid/logo.png'},
+    ],
+    {fetchImpl: fakeFetch(answers)},
+  );
+  assert.deepEqual(
+    results.map(r => [r.client, r.state]),
+    [
+      ['production', 'ok'],
+      ['prelive', 'fail'],
+    ],
+  );
+  assert.equal(answers[LOGO].cancelled, true);
+});
+
+test('checkLogos: a network error is not run, with its cause', async () => {
+  const err = new Error('fetch failed');
+  err.cause = {code: 'ECONNRESET'};
+  const [r] = await checkLogos([{client: 'production', url: LOGO}], {
+    fetchImpl: fakeFetch({[LOGO]: {throw: err}}),
+  });
+  assert.equal(r.state, 'not-run');
+  assert.match(r.line, /did not answer: fetch failed \(ECONNRESET\)/);
+});
+
+test('logoRefusals: a READY is refused for a fail, a not-run, or no URL', () => {
+  const ok = {state: 'ok', line: 'ok'};
+  const fail = {
+    state: 'fail',
+    line: 'the production QF client logo x answers 200 text/html',
+  };
+  const down = {state: 'not-run', line: 'x did not answer: timeout'};
+  assert.deepEqual(logoRefusals([ok]), []);
+  assert.deepEqual(logoRefusals([ok, fail]), [fail.line]);
+  assert.deepEqual(logoRefusals([down]), [
+    'the logo check did not run: x did not answer: timeout',
+  ]);
+  assert.match(
+    logoRefusals([])[0],
+    /no QF client logo URL in promotion\.qfClientLogos/,
+  );
+});
+
+// Gate 2b (#1839): a feature that soaks in the internal beta stays hidden in the public beta.
+
+const flagsFile = new URL(
+  '../../config/qariahFeatureFlags.ts',
+  import.meta.url,
+);
+
+test('internalBetaFlags reads the flags whose value is the internal-beta switch', () => {
+  const src = [
+    'export const qariahFeatureFlags = {',
+    '  deferMushafPreload: true, // v2',
+    '  goals: isInternalBetaBuild(), // internal beta',
+    '  goalsSync: isInternalBetaBuild(),',
+    '} as const;',
+  ].join('\n');
+  assert.deepEqual(internalBetaFlags(src), ['goals', 'goalsSync']);
+  assert.deepEqual(internalBetaFlags('  goals: true,'), []);
+});
+
+test('the committed flag file soaks Goals, and each soaking flag has a case', () => {
+  const flags = internalBetaFlags(readFileSync(flagsFile, 'utf8'));
+  assert.ok(flags.includes('goals'), 'goals is on only in an internal beta');
+  for (const f of flags) assert.ok(INTERNAL_BETA_CASES[f], `${f} has a case`);
+});
+
+const rec = (result, extra = {}) => ({
+  case: 'GOL-04',
+  device: 'pixel3',
+  build: '3.2.6 (6400) abc1234',
+  result,
+  artifact: '/x.png',
+  ...extra,
+});
+const files = (...records) => [{name: 'results.ndjson', records}];
+
+test('internalBetaRefusals: a PASS on the candidate build clears it', () => {
+  assert.deepEqual(
+    internalBetaRefusals(['goals', 'goalsSync'], files(rec('PASS')), 6400),
+    [],
+  );
+});
+
+test('internalBetaRefusals: no record, another build or a partial PASS refuses', () => {
+  for (const f of [
+    files(),
+    files(rec('PASS', {build: '3.2.6 (6399) def5678'})),
+    files(rec('PASS — steps 3-4 not run')),
+  ]) {
+    const out = internalBetaRefusals(['goals'], f, 6400);
+    assert.equal(out.length, 1);
+    assert.match(out[0], /no PASS of GOL-04 on build 6400/);
+  }
+});
+
+test('internalBetaRefusals: a FAIL on any device refuses; a later PASS of that device clears it', () => {
+  const fail = internalBetaRefusals(
+    ['goals'],
+    files(rec('PASS'), rec('FAIL', {device: 'iphone15pro'})),
+    6400,
+  );
+  assert.equal(fail.length, 1);
+  assert.match(fail[0], /GOL-04 FAILED on build 6400 \(iphone15pro\)/);
+  assert.deepEqual(
+    internalBetaRefusals(['goals'], files(rec('FAIL'), rec('PASS')), 6400),
+    [],
+  );
+});
+
+test('internalBetaRefusals: a soaking flag with no case refuses; no soaking flag needs nothing', () => {
+  const out = internalBetaRefusals(['newThing'], files(), 6400);
+  assert.equal(out.length, 1);
+  assert.match(out[0], /newThing is on only in an internal beta/);
+  assert.deepEqual(internalBetaRefusals([], files(), 6400), []);
 });

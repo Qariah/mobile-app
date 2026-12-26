@@ -44,6 +44,7 @@ import {
   pathTokens,
   requiredCases,
   tokenMatches,
+  nativeReasons,
   trainReasons,
 } from '../pr-contract.mjs';
 
@@ -51,6 +52,8 @@ const REPO = fileURLToPath(new URL('../..', import.meta.url));
 const read = rel => readFileSync(join(REPO, rel), 'utf8');
 const plan = parsePlan(read('docs/operations/regression-test-plan.md'));
 const policy = JSON.parse(read('docs/operations/auto-sprint-policy.json'));
+/** An upstream-sync branch: since D1 A (2026-12-12) the only PR that takes Lane: train. */
+const SYNC = 'chore/upstream-sync-2026-12-12';
 
 const ORDER = {
   size: 'S',
@@ -357,22 +360,22 @@ test('changed paths map to cases; scripts and docs map to none', () => {
 
 // --- train paths ---------------------------------------------------------------
 
-test('train paths', () => {
+test('native paths (L3) and train paths (D1 A: an upstream sync only)', () => {
   const base = {branch: 'qariah/x', policy};
-  assert.deepEqual(trainReasons({...base, files: ['scripts/a.mjs']}), []);
-  assert.equal(trainReasons({...base, files: ['ios/Podfile.lock']}).length, 1);
+  assert.deepEqual(nativeReasons({...base, files: ['scripts/a.mjs']}), []);
+  assert.equal(nativeReasons({...base, files: ['ios/Podfile.lock']}).length, 1);
   assert.equal(
-    trainReasons({...base, files: ['android/app/build.gradle']}).length,
+    nativeReasons({...base, files: ['android/app/build.gradle']}).length,
     1,
   );
   // L3 (owner, 2026-12-10): a seam path is no train path any more.
-  assert.deepEqual(trainReasons({...base, files: ['services/auth/x.ts']}), []);
+  assert.deepEqual(nativeReasons({...base, files: ['services/auth/x.ts']}), []);
   assert.deepEqual(
-    trainReasons({...base, files: ['config/featureFlags.ts']}),
+    nativeReasons({...base, files: ['config/featureFlags.ts']}),
     [],
   );
   assert.deepEqual(
-    trainReasons({
+    nativeReasons({
       ...base,
       files: ['components/player/Foo.tsx', '.maestro/a.yaml'],
     }),
@@ -387,14 +390,14 @@ test('train paths', () => {
     'package-lock.json',
     'yarn.lock',
   ])
-    assert.equal(trainReasons({...base, files: [f]}).length, 1, f);
+    assert.equal(nativeReasons({...base, files: [f]}).length, 1, f);
   assert.deepEqual(
-    trainReasons({...base, files: ['modules/qariah-memory/index.ts']}),
+    nativeReasons({...base, files: ['modules/qariah-memory/index.ts']}),
     [],
   );
   const pkg = d => JSON.stringify({scripts: {a: d}, dependencies: {x: '1'}});
   assert.deepEqual(
-    trainReasons({
+    nativeReasons({
       ...base,
       files: ['package.json'],
       pkgBase: pkg('1'),
@@ -404,7 +407,7 @@ test('train paths', () => {
     'a scripts-only package.json change is not a train path',
   );
   assert.equal(
-    trainReasons({
+    nativeReasons({
       ...base,
       files: ['package.json'],
       pkgBase: JSON.stringify({dependencies: {x: '1'}}),
@@ -421,6 +424,8 @@ test('train paths', () => {
     trainReasons({...base, labels: ['upstream-sync'], files: []}).length,
     1,
   );
+  // D1 A (owner, 2026-12-12): a native path is no train path.
+  assert.deepEqual(trainReasons({...base, files: ['ios/Podfile.lock']}), []);
 });
 
 // --- the contract ---------------------------------------------------------------
@@ -453,7 +458,10 @@ const run = (o = {}) =>
     files: o.files ?? ['scripts/a.mjs'],
     branch: o.branch ?? 'qariah/x',
     labels: [],
-    issue: o.issue === undefined ? issue() : o.issue,
+    issue:
+      o.issue === undefined
+        ? issue(o.branch ? {branch: o.branch} : {})
+        : o.issue,
     policy,
     plan,
   });
@@ -561,8 +569,12 @@ test('device cases: fewer than the map computes fails; NOT RUN with a reason cou
   const none = run({files});
   assert.ok(none.errors.some(e => /does not list/.test(e)));
   const all = need.map(id => `${id} pixel3 NOT RUN — no device`).join('; ');
-  // Under Lane: train, NOT RUN with a reason passes: the train runs the cases.
-  assert.deepEqual(run({files, cases: all, lane: 'train'}).errors, []);
+  // Under Lane: train (an upstream sync, D1 A), NOT RUN with a reason passes: its own
+  // build runs the cases.
+  assert.deepEqual(
+    run({files, cases: all, lane: 'train', branch: SYNC}).errors,
+    [],
+  );
   const noReason = need.map(id => `${id} pixel3 NOT RUN`).join('; ');
   assert.ok(
     run({files, cases: noReason}).errors.some(e => /no reason/.test(e)),
@@ -622,10 +634,13 @@ test('PARTIAL is a listed status with a reason, and it is not a PASS (D6 A, #138
   const files = ['components/player/Foo.tsx'];
   const need = requiredCases(files, plan).agent;
   const partial = need.map(id => `${id} pixel3 PARTIAL — a part`).join('; ');
-  assert.deepEqual(run({files, cases: partial, lane: 'train'}).errors, []);
+  assert.deepEqual(
+    run({files, cases: partial, lane: 'train', branch: SYNC}).errors,
+    [],
+  );
   const bare = need.map(id => `${id} pixel3 PARTIAL`).join('; ');
   assert.ok(
-    run({files, cases: bare, lane: 'train'}).errors.some(e =>
+    run({files, cases: bare, lane: 'train', branch: SYNC}).errors.some(e =>
       /PARTIAL with no reason/.test(e),
     ),
   );
@@ -650,40 +665,51 @@ test('L3: a lab file or a seam path takes Lane: session with no exemption (2026-
       cases: 'UPG-01 pixel3 PASS',
     }).errors.some(e => /Lane must be train/.test(e)),
   );
-  // The exemption line still parses, and it never covers a train path that is left.
+  // The exemption line still parses, and it never covers an upstream sync (D1 A).
   assert.ok(
     run({
-      files: ['config/qariahLabUxPreview.ts', 'ios/Podfile.lock'],
+      files: ['config/qariahLabUxPreview.ts'],
+      branch: SYNC,
       cases: 'UPG-01 pixel3 PASS',
       exemption: 'lab-only',
     }).errors.some(e => /covers lab files only/.test(e)),
   );
   assert.ok(
     run({
-      files: ['ios/Podfile.lock'],
+      files: ['scripts/a.mjs'],
+      branch: SYNC,
       cases: 'UPG-01 pixel3 NOT RUN — no device',
       exemption: 'audit-fix',
     }).errors.some(e => /own device case/.test(e)),
   );
   assert.ok(
     run({
-      files: ['ios/Podfile.lock'],
+      files: ['scripts/a.mjs'],
+      branch: SYNC,
       cases: 'UPG-01 pixel3 PASS',
       exemption: 'fast',
     }).errors.some(e => /Lane exemption "fast"/.test(e)),
   );
 });
 
-test('lane: a train path needs Lane train', () => {
+test('D1 A: a native change takes Lane: session; only an upstream sync takes Lane: train', () => {
+  // A native or dependency change merges on green CI, with a note (owner, 2026-12-12).
+  const nat = run({files: ['ios/Podfile.lock']});
+  assert.deepEqual(nat.errors, []);
+  assert.ok(nat.notes.some(n => /nightly build tests it/.test(n)));
+  assert.ok(nat.native.length === 1 && nat.train.length === 0);
+  // Lane: train on a PR that is not an upstream sync: an error (nothing adopts it).
   assert.ok(
-    run({files: ['ios/Podfile.lock']}).errors.some(e =>
-      /Lane must be train/.test(e),
+    run({files: ['ios/Podfile.lock'], lane: 'train'}).errors.some(e =>
+      /upstream sync only/.test(e),
     ),
   );
-  assert.deepEqual(
-    run({files: ['ios/Podfile.lock'], lane: 'train'}).errors,
-    [],
+  assert.ok(
+    run({lane: 'train'}).errors.some(e => /upstream sync only/.test(e)),
   );
+  // An upstream sync still needs Lane: train.
+  assert.ok(run({branch: SYNC}).errors.some(e => /Lane must be train/.test(e)));
+  assert.deepEqual(run({branch: SYNC, lane: 'train'}).errors, []);
   assert.ok(run({lane: 'fast'}).errors.some(e => /Lane "fast"/.test(e)));
 });
 
@@ -744,13 +770,17 @@ test('L3: a P0 case needs a PASS on one platform under Lane: session; the other 
   const session = run({files, cases: line});
   assert.deepEqual(session.errors, []);
   assert.ok(session.notes.some(n => /L3/.test(n)));
-  assert.deepEqual(run({files, cases: line, lane: 'train'}).errors, []);
+  assert.deepEqual(
+    run({files, cases: line, lane: 'train', branch: SYNC}).errors,
+    [],
+  );
   // The other platform not listed at all: an error (list it as NOT RUN with a reason).
   const oneSide = need.map(id => `${id} pixel3 PASS`).join('; ');
   assert.ok(
     run({files, cases: oneSide}).errors.some(e => /not listed there/.test(e)),
   );
-  // No PASS on any platform: an error under Lane: session (#1177), green under Lane: train.
+  // No PASS on any platform: an error under Lane: session (#1177), green under Lane: train
+  // (an upstream sync only since D1 A).
   const none = need
     .flatMap(id =>
       /P0/.test(plan.cases[id].pri)
@@ -761,14 +791,19 @@ test('L3: a P0 case needs a PASS on one platform under Lane: session; the other 
         : [`${id} pixel3 PASS`],
     )
     .join('; ');
-  for (const id of p0)
+  // D1 A (2026-12-12): NOT RUN with a reason on every platform is a note, not an error.
+  const noneRun = run({files, cases: none});
+  for (const id of p0) {
+    assert.ok(!noneRun.errors.some(e => e.includes(id)), id);
     assert.ok(
-      run({files, cases: none}).errors.some(
-        e => e.includes(id) && /Set `Lane: train`/.test(e),
-      ),
+      noneRun.notes.some(n => n.includes(id) && /nightly build/.test(n)),
       id,
     );
-  assert.deepEqual(run({files, cases: none, lane: 'train'}).errors, []);
+  }
+  assert.deepEqual(
+    run({files, cases: none, lane: 'train', branch: SYNC}).errors,
+    [],
+  );
   // PASS on both platforms (the simulator counts as iOS) is green under Lane: session.
   const both = need
     .flatMap(id =>

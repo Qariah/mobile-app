@@ -1,7 +1,12 @@
 #!/usr/bin/env node
 // @ai
 //
-// scripts/train-plan.mjs — what today's release train does (Graph v2, Gate 3).
+// scripts/train-plan.mjs — what tonight's nightly build does (Graph v2, Gate 3).
+//
+// Owner, 2026-12-12, D1 A ("merge all day, one build each night"): every PR merges on green
+// CI, so the plan adopts only an upstream sync (train.adoptKinds in the policy); every other
+// open PR is in `wait` with the reason "it merges on green CI". The last green train is the
+// last green nightly build: the newest train-green/* tag.
 //
 //   node scripts/train-plan.mjs [--date=YYYY-MM-DD] [--since=<ref>] [--no-checks] [--json] [--out=<file>]
 //
@@ -15,8 +20,8 @@
 //   3. asks scripts/pr-contract.mjs for the required device cases of that range, when the
 //      script has the `cases` command (Gate 2, stream W3); else it says "Stage 1 + the
 //      areas in the plan file" (the fallback);
-//   4. lists the open PRs the train may adopt (an upstream sync, a Lane: train PR, a loop
-//      draft), checks each with scripts/local-pr-checks.mjs (skip with --no-checks), and
+//   4. lists the open PRs the train may adopt (an upstream sync; before D1 A also a Lane: train
+//      PR and a loop draft), checks each with scripts/local-pr-checks.mjs (skip with --no-checks), and
 //      picks the change sets in the policy order (scripts/lib/train.mjs pickChangeSets):
 //      train:carry first, then bugs first (decision A, owner 2026-12-10; the labels of the PR
 //      and of the issues it links, scripts/lib/work-priority.mjs), with no count limit
@@ -39,7 +44,9 @@
 //        [--gaps-out=<file>] [--json]
 // reads the results of one build of the train (the head, the change set <n>, or a batch) and prints
 // its verdict (lib/train.mjs buildVerdict): FAIL is red; NOT RUN with a reason is a gap and
-// does not hold the build; NOT RUN with no reason is red. --gaps-out appends the gap lines
+// does not hold the build; NOT RUN with no reason is red. Each build needs its Tier 1 row
+// (`"case": "Tier 1 ci-local"`, the result of `node scripts/ci-local.mjs` on the commit of the
+// build, Train mode step 4; #1843): no row, or a row that is not a PASS, is red. --gaps-out appends the gap lines
 // (Markdown) to a file, for `run-end.sh --not-run=<file>` (the Daily card) and the PR
 // comment. Exit 0 = green, 4 = red, 2 = usage error. It does not fetch.
 
@@ -129,6 +136,8 @@ if (args[0] === 'verdict') {
   const v = buildVerdict(rows, {
     changeSet: cs ? (/^\d+$/.test(cs) ? Number(cs) : cs) : null,
     priorityOf: id => (catalog.cases[id] || {}).pri,
+    // Every build of the train needs its Tier 1 row (Train mode step 4, #1843).
+    requireTier1: true,
   });
   const lines = gapLines(v.gaps);
   const out = opt('gaps-out');

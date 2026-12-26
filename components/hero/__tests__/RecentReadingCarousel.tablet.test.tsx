@@ -21,6 +21,8 @@ jest.mock('react-i18next', () => ({
 jest.mock('@/services/mushaf/MushafSessionStore', () => ({
   mushafSessionStore: {
     getLastReadPage: () => 50,
+    // Upstream's single card reads the surah saved with the page.
+    getLastReadSurahId: () => null,
     getRecentPages: () =>
       [
         {page: 50, openedAt: Date.now() - 60_000},

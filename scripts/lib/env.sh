@@ -8,6 +8,9 @@
 #      qariah_vault_load below).
 #   2. Else the value comes from `.env.local` of the checkout that holds this file.
 #   3. Else from `.env.local` of the main checkout.
+#   4. Else from the 1Password vault (secrets phase 4, work order #1836): with the
+#      default files only, qariah_load_env calls qariah_vault_load when no file
+#      was read, or when a name that it was asked for is still empty.
 #
 # An empty value counts as no value. QARIAH_ENV_FILES (a `:`-separated list; an
 # empty string = no file) replaces step 2 and step 3.
@@ -128,6 +131,21 @@ qariah_load_env() {
       QARIAH_ENV_SET="${QARIAH_ENV_SET:+$QARIAH_ENV_SET }$_qe_name"
     done < <(_qariah_env_parse "$_qe_file")
   done < <(qariah_env_files)
+  # Step 4: the vault, only with the default files (QARIAH_ENV_FILES unset), and in
+  # a test runner only with a fake CLI (QARIAH_OP).
+  if [ -z "${QARIAH_ENV_FILES+x}" ] &&
+    { [ -z "${NODE_TEST_CONTEXT:-}${JEST_WORKER_ID:-}" ] || [ -n "${QARIAH_OP:-}" ]; }; then
+    local _qe_ask=0
+    if [ "$#" -gt 0 ]; then
+      for _qe_w in "$@"; do [ -n "${!_qe_w:-}" ] || _qe_ask=1; done
+    elif [ -z "$QARIAH_ENV_READ" ]; then
+      _qe_ask=1
+    fi
+    if [ "$_qe_ask" = 1 ]; then
+      qariah_vault_load || true
+      [ -n "$QARIAH_VAULT_SET" ] && QARIAH_ENV_SET="${QARIAH_ENV_SET:+$QARIAH_ENV_SET }$QARIAH_VAULT_SET"
+    fi
+  fi
   return 0
 }
 
@@ -165,6 +183,8 @@ qariah_require_env() {
 qariah_vault_load() {
   QARIAH_VAULT_SET=""
   [ "${QARIAH_VAULT:-1}" = 0 ] && return 1
+  # Asked already in this shell or by a parent: its values are in the environment.
+  case "${QARIAH_VAULT_ASKED:-}" in 0) return 0 ;; 2) return 2 ;; esac
   local _qe_map="${QARIAH_ENV_OP:-$HOME/.config/qariah/env.op}" _qe_op="${QARIAH_OP:-}"
   [ -n "$_qe_op" ] || _qe_op="$(command -v op-auto 2>/dev/null || true)"
   [ -n "$_qe_op" ] || _qe_op="$HOME/.claude/bin/op-auto"
@@ -198,7 +218,11 @@ qariah_vault_load() {
     _qe_n=$((_qe_n + 1))
   done < <("$_qe_op" run --no-masking --env-file="$_qe_map" -- \
     /bin/sh -c '/usr/bin/env -0 && printf "%s\0" "$1"' sh "$_qe_mark" 2>/dev/null)
-  [ "$_qe_ok" = 1 ] || return 2
+  if [ "$_qe_ok" != 1 ]; then
+    export QARIAH_VAULT_ASKED=2
+    return 2
+  fi
+  export QARIAH_VAULT_ASKED=0
   while [ "$_qe_i" -lt "$_qe_n" ]; do
     export "${_qe_vnames[$_qe_i]}=${_qe_vvals[$_qe_i]}"
     QARIAH_VAULT_SET="${QARIAH_VAULT_SET:+$QARIAH_VAULT_SET }${_qe_vnames[$_qe_i]}"

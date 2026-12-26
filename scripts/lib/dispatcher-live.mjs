@@ -41,6 +41,7 @@ import {spawnSync} from 'node:child_process';
 import {readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
+import {laDate, laWallToUtc} from '../signals/lib/rules.mjs';
 
 /** The time of each try after the first one (try 2 at +15 min, try 3 at +30 min). */
 export const RETRY_AFTER_MS = [0, 15 * 60 * 1000, 30 * 60 * 1000];
@@ -62,7 +63,7 @@ const lc = s => String(s || '').toLowerCase();
 // Trust.
 
 /**
- * Keep the trusted items and the owner's answers.
+ * Keep the trusted items and the owner's answers (and the vault comments of this Mac).
  * @param {object[]} pending  the entries of pendingFrom()
  * @param {{owner:string, bot?:string|null}} o
  * @returns {{keep: object[], ignored: {issue:number, comment:number, why:string}[]}}
@@ -85,7 +86,12 @@ export function trustedPending(pending, {owner, bot = null}) {
     }
     const answers = [];
     for (const a of p.answers || []) {
-      if (lc(a.author) === lc(owner)) answers.push(a);
+      if (
+        lc(a.author) === lc(owner) ||
+        // The 1Password check of this Mac writes as the owner or as the bot. @ai
+        (a.by === 'vault-check' && filers.has(lc(a.author)))
+      )
+        answers.push(a);
       else
         ignored.push({
           issue: p.number,
@@ -769,6 +775,279 @@ export function promotionStep(deps) {
 }
 
 // ---------------------------------------------------------------------------
+// The urgent email for each escalated item (owner, 2026-12-15, #1614). @ai
+
+/** After this many failures in a row, file one owner-queue item and try every 10 minutes. */
+export const URGENT_MAX_FAILS = 3;
+export const URGENT_RETRY_MS = 10 * 60 * 1000;
+
+/**
+ * Run `urgent-email.mjs run` when the owner queue changed (`changed`: the cycle read
+ * the lists in full), or when the last run left an email unsent. Three failures in a
+ * row file one item: the Daily card and the daily health note (a GitHub job with its
+ * own mailbox) then show it, because the email channel itself is broken.
+ */
+export function urgentEmailStep(deps, {changed = false} = {}) {
+  return scriptStep(deps, {
+    changed,
+    name: 'urgent-email',
+    title: 'The urgent emails do not go out',
+    impact: 'An escalation then reaches nobody by email.',
+    works: 'an urgent email goes out again',
+  });
+}
+
+/** A read of the closed items starts this long before the last good run (a late GitHub list). */
+export const RESOLVED_OVERLAP_MS = 60 * 60 * 1000;
+
+/**
+ * Run `resolved-email.mjs run` in the same way: one email for each owner item that closed
+ * (owner request 2026-12-20, #1862). It reads the closes since the last good run, so a Mac
+ * that was off sends what is missing. The first run starts one hour back, not at the
+ * start of the queue. The record on the issue stops a second email for one close.
+ */
+export function resolvedEmailStep(deps, {changed = false} = {}) {
+  const last = readJsonFile(join(deps.stateDir, 'resolved-email.json'));
+  const from = Date.parse(last.okAt) || deps.now();
+  return scriptStep(deps, {
+    changed,
+    name: 'resolved-email',
+    args: [`--since=${iso(from - RESOLVED_OVERLAP_MS)}`],
+    title: 'The emails for resolved owner items do not go out',
+    impact: 'Nothing then tells the owner what got done.',
+    works: 'a resolved email goes out again',
+  });
+}
+
+/** The 1Password check runs at most this often (one request for each run that has work). */
+export const VAULT_EVERY_MS = 10 * 60 * 1000;
+
+/**
+ * Run `vault-watch.mjs run`: an open owner item that waits for a token closes, or goes to a
+ * session, after the owner saved the token in 1Password (owner, 2026-12-20, #1864).
+ */
+export function vaultWatchStep(deps) {
+  const last = readJsonFile(join(deps.stateDir, 'vault-watch.json'));
+  return scriptStep(deps, {
+    changed: deps.now() - (Date.parse(last.checkedAt) || 0) >= VAULT_EVERY_MS,
+    name: 'vault-watch',
+    args: [`--state-dir=${deps.stateDir}`],
+    title: 'The 1Password check for owner items does not work',
+    impact:
+      'An item that waits for a token then stays open after the token is saved. A reply on the item still works.',
+    works: 'the check runs again',
+    fix: 'Try `~/.claude/bin/op-auto whoami`: it must answer with no prompt.',
+  });
+}
+
+/** The ops email starts in this part of the day (Los Angeles). After it, the GitHub cron sends. */
+export const OPS_EMAIL_HOURS = [6, 12];
+
+/**
+ * Run `ops-email-start.mjs run` once a day from 06:00 in Los Angeles: GitHub starts its own
+ * cron hours late, and the triage run at 13:07 must find the issues of the email (#1866).
+ */
+export function opsEmailStep(deps) {
+  const now = deps.now();
+  const today = laDate(new Date(now));
+  const [from, to] = OPS_EMAIL_HOURS.map(h => +laWallToUtc(today, h));
+  if (now < from || now >= to) return 'skip';
+  const last = readJsonFile(join(deps.stateDir, 'ops-email-start.json'));
+  return scriptStep(deps, {
+    // A failed run sets `retry`, so the next cycles try again.
+    changed: laDate(new Date(Date.parse(last.checkedAt) || 0)) !== today,
+    name: 'ops-email-start',
+    title: 'The daily ops email does not start on time',
+    impact: 'The email then waits for the GitHub cron, which is hours late.',
+    works: 'the email starts again',
+    fix: 'Try `gh auth status`.',
+  });
+}
+
+const GMAIL_FIX =
+  'When it says that the token refresh failed, sign in again: `~/.claude/bin/google-qariah-mcp.sh --auth`.';
+
+/** One script of the Dispatcher: when to run it, and what a failure does. */
+function scriptStep(
+  deps,
+  {changed, name, args = [], title, impact, works, fix = GMAIL_FIX},
+) {
+  const p = join(deps.stateDir, `${name}.json`);
+  const last = readJsonFile(p);
+  const now = deps.now();
+  const fails = Number(last.fails) || 0;
+  if (!changed) {
+    if (!last.retry) return 'skip';
+    if (
+      fails >= URGENT_MAX_FAILS &&
+      now - (Date.parse(last.checkedAt) || 0) < URGENT_RETRY_MS
+    )
+      return 'skip';
+  }
+  // okAt: the start of the last run that left nothing unsent.
+  const save = o =>
+    writeFileSync(
+      p,
+      JSON.stringify({
+        checkedAt: iso(now),
+        ...(last.okAt ? {okAt: last.okAt} : {}),
+        ...o,
+      }) + '\n',
+    );
+  // A cycle that dies in the run leaves `retry`, so the next cycle runs it again.
+  save({retry: true, fails});
+  const r = node(deps, `${name}.mjs`, ['run', ...args]);
+  for (const l of String(r.stdout || '').split('\n'))
+    if (l.trim()) deps.log(l.trim());
+  if (r.status === 0) {
+    save({retry: false, fails: 0, okAt: iso(now)});
+    return 'ok';
+  }
+  save({retry: true, fails: fails + 1});
+  if (!String(r.stdout || '').trim())
+    deps.log(`${name}: exited ${r.status}: ${firstLine(r.stderr)}`);
+  if (fails + 1 === URGENT_MAX_FAILS) {
+    const a = ask(deps, {
+      key: `${name}-failed`,
+      title,
+      body: [
+        `\`node scripts/${name}.mjs run\` failed ${URGENT_MAX_FAILS} times in a row on the Mac. ${impact}`,
+        '',
+        `The last line: ${firstLine(r.stdout || r.stderr)}`,
+        '',
+        `Read \`$HOME/Library/Logs/qariah-dispatcher-shadow.log\`. ${fix}`,
+      ].join('\n'),
+      reply: `No reply is needed: the Steward closes this item when ${works}.`,
+    });
+    deps.log(
+      a.ok
+        ? `${name}: ${URGENT_MAX_FAILS} failures; owner-queue #${a.item}`
+        : `${name}: ${URGENT_MAX_FAILS} failures; the item failed too: ${a.error}`,
+    );
+  }
+  return 'error';
+}
+
+// ---------------------------------------------------------------------------
+// The worker loop (owner, 2026-12-12, D1 A) and the pipeline watchdog (D3 A).
+
+/** A check for the next worker runs at most this often, or at once after a worker run ends. */
+export const WORKER_EVERY_MS = 10 * 60 * 1000;
+/** The watchdog step runs at most this often; the script itself keeps `watchdog.everyMinutes`. */
+export const WATCHDOG_EVERY_MS = 10 * 60 * 1000;
+
+export const WORKER_PROMPT = [
+  'Run the scheduled task qariah-scoped-worker now, as its scheduled run would: read',
+  '~/.claude/scheduled-tasks/qariah-scoped-worker/SKILL.md and follow it exactly.',
+  'The live Dispatcher (scripts/dispatcher-shadow.mjs) started this session because',
+  '`node scripts/worker-loop.mjs due` said that eligible work waits and no worker runs',
+  '(the worker loop, owner 2026-12-12, D1 A).',
+].join(' ');
+
+function readJsonFile(p) {
+  try {
+    return JSON.parse(readFileSync(p, 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * The worker loop: at most every 10 minutes, or at once when the loop state shows a worker
+ * end after the last check (`deps.loopState()`, scripts/lib/worker-loop.mjs). `worker-loop.mjs
+ * due` exit 0 starts the worker (`claude --bg`) and records the start; a failed start is
+ * recorded too (the loop waits `startRetryMinutes`, and the watchdog flags a stall).
+ * @returns {'skip'|'not-due'|'started'|'start-failed'|'error'}
+ */
+export function workerStep(deps) {
+  const p = join(deps.stateDir, 'worker.json');
+  const last = readJsonFile(p);
+  const now = deps.now();
+  const loop = deps.loopState ? deps.loopState() : {};
+  const ends = (loop && loop.ends) || [];
+  const endAt = ends.length ? Date.parse(ends[ends.length - 1].at) || 0 : 0;
+  const checked = Date.parse(last.checkedAt) || 0;
+  if (now - checked < WORKER_EVERY_MS && !(endAt > checked)) return 'skip';
+  const r = node(deps, 'worker-loop.mjs', ['due', '--json']);
+  let out = 'error';
+  if (r.status === 3) out = 'not-due';
+  else if (r.status === 0) {
+    const s = startClaude({cwd: deps.repoDir, prompt: WORKER_PROMPT}, deps);
+    if (s.ok) {
+      out = 'started';
+      node(deps, 'worker-loop.mjs', [
+        'started',
+        `--job=${s.job}`,
+        `--session=${s.sessionId || ''}`,
+      ]);
+      deps.log(`worker: due; started job ${s.job}`);
+    } else {
+      out = 'start-failed';
+      node(deps, 'worker-loop.mjs', ['start-failed', `--error=${s.error}`]);
+      deps.log(`worker: due; the start failed (${s.error})`);
+    }
+  } else
+    deps.log(
+      `worker: worker-loop due exited ${r.status}; the next check tries again`,
+    );
+  if (out !== 'error')
+    writeFileSync(p, JSON.stringify({checkedAt: iso(now), out}) + '\n');
+  return out;
+}
+
+/**
+ * The pipeline watchdog: at most every 10 minutes, `pipeline-watchdog.mjs run --json`
+ * (the script runs its checks every `watchdog.everyMinutes`, 30)
+ * (scripts/lib/pipeline-watchdog.mjs). It can start repair sessions, so it gets 10 minutes.
+ * @returns {'skip'|'ran'|'error'}
+ */
+export function watchdogStep(deps) {
+  const p = join(deps.stateDir, 'watchdog-step.json');
+  const last = readJsonFile(p);
+  const now = deps.now();
+  if (now - (Date.parse(last.checkedAt) || 0) < WATCHDOG_EVERY_MS)
+    return 'skip';
+  const r = deps.run(
+    process.execPath,
+    [
+      join(deps.scriptsDir, 'pipeline-watchdog.mjs'),
+      'run',
+      '--json',
+      `--state-dir=${deps.stateDir}`,
+    ],
+    {cwd: deps.treeDir, env: deps.childEnv, timeout: 600000},
+  );
+  if (r.status !== 0) {
+    deps.log(
+      `watchdog: exited ${r.status}: ${firstLine(
+        r.stderr || r.stdout,
+      )}; the next cycle tries again`,
+    );
+    return 'error';
+  }
+  let res = null;
+  try {
+    res = JSON.parse(String(r.stdout).trim().split('\n').pop());
+  } catch {
+    res = null;
+  }
+  if (res && res.flags && res.flags.length)
+    deps.log(
+      `watchdog: ${res.flags.length} flag(s): ${res.flags
+        .map(f => f.key)
+        .join(', ')}`,
+    );
+  writeFileSync(
+    p,
+    JSON.stringify({
+      checkedAt: iso(now),
+      flags: res ? res.flags.length : null,
+    }) + '\n',
+  );
+  return 'ran';
+}
+
+// ---------------------------------------------------------------------------
 // The heartbeat comment on the Daily card.
 
 export function heartbeatBody(beat) {
@@ -923,7 +1202,7 @@ export function heartbeatIncident(res, deps) {
         ? `The newest Dispatcher heartbeat on the Daily card is from ${res.at} (${res.ageMin} minutes ago).`
         : 'No Dispatcher heartbeat on the Daily card changed in the last 70 minutes.',
       '',
-      'The live Dispatcher (LaunchAgent org.qariah.dispatcher-shadow on the Mac) delivers the owner answers. While it is stopped, no answer reaches a session.',
+      'The live Dispatcher (LaunchAgent org.qariah.dispatcher-shadow on the Mac) delivers the owner answers. While it is stopped, no answer reaches a session, and no urgent email goes out.',
       '',
       'Check on the Mac: `launchctl list | grep qariah.dispatcher`, the log `$HOME/Library/Logs/qariah-dispatcher-shadow.log`, and `node scripts/dispatcher-shadow.mjs status` in the task tree. The Mac sleeps or is off: wake it.',
     ].join('\n'),

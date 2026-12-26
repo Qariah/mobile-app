@@ -1,0 +1,22 @@
+diff --git a/node_modules/expo-modules-jsi/apple/scripts/build-xcframework.sh b/node_modules/expo-modules-jsi/apple/scripts/build-xcframework.sh
+index e38a4d2..c0d816c 100755
+--- a/node_modules/expo-modules-jsi/apple/scripts/build-xcframework.sh
++++ b/node_modules/expo-modules-jsi/apple/scripts/build-xcframework.sh
+@@ -239,10 +239,16 @@ build_slice() {
+   # DEVELOPER_DIR and TOOLCHAINS are forwarded so the nested build uses the same Xcode and
+   # Swift toolchain as compute_hash and the app build, not the xcode-select Xcode or the
+   # default toolchain.
++  # Qariah patch (#1643): inside an outer macOS sandbox (Claude Code), SwiftPM cannot start its own
++  # sandbox for Package.swift (`sandbox_apply: Operation not permitted`). Only then, turn that one off.
++  local manifest_sandbox=""
++  if [[ -x /usr/bin/sandbox-exec ]] && ! /usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/true 2>/dev/null; then
++    manifest_sandbox="-IDEPackageSupportDisableManifestSandbox=YES"
++  fi
+   (cd "$PACKAGE_DIR" && env -i PATH="$PATH" HOME="$HOME" PODS_ROOT="$PODS_ROOT" RN_ROOT="$RN_ROOT" \
+     ${DEVELOPER_DIR:+"DEVELOPER_DIR=$DEVELOPER_DIR"} ${TOOLCHAINS:+"TOOLCHAINS=$TOOLCHAINS"} \
+     EXPO_CUSTOM_BUILD_ROOT="$BUILD_ROOT" \
+-    xcodebuild \
++    xcodebuild ${manifest_sandbox:+"$manifest_sandbox"} \
+     build \
+     -scheme "$PACKAGE_NAME" \
+     -sdk "$sdk" \

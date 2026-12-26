@@ -60,8 +60,12 @@ tags:
     timeout: 30000
     centerElement: true
 - tapOn: '.*Zaynab Talha.*'
-- waitForAnimationToEnd:
-    timeout: 5000
+# The full player can open some seconds after the tap, and a `when` check does not wait (#1890).
+- extendedWaitUntil:
+    visible:
+      id: 'player-close'
+    timeout: 15000
+    optional: true
 - runFlow:
     when:
       notVisible:

@@ -289,6 +289,23 @@ export function gitBuildLines({
         return null;
       }
     },
+    /**
+     * The build number that one commit derives: `git rev-list --count <sha>` +
+     * the VERSION_CODE_OFFSET of that commit's generate-version.js. Null when the
+     * commit has no generate-version.js or git fails. No index is built. @ai
+     * @param {string} sha @returns {?number}
+     */
+    derivedBuild(sha) {
+      try {
+        const count = Number(git(['rev-list', '--count', sha]).trim());
+        const text = git(['show', `${sha}:${VERSION_SCRIPT}`]);
+        return Number.isInteger(count) && count > 0
+          ? count + parseVersionCodeOffset(text)
+          : null;
+      } catch {
+        return null;
+      }
+    },
     /** `git merge-base --is-ancestor a b` */
     isAncestor(a, b) {
       try {

@@ -310,7 +310,7 @@ describe('parseRecords, inWindow, ledgerRowsFor, reportRows, renderReport, rende
     assert.match(seed, /## Alternatives considered/);
     assert.match(
       seed,
-      /git diff upstream\/develop -- components\/RecitersView.tsx/,
+      /git diff upstream\/main -- components\/RecitersView.tsx/,
     );
   });
   it('the committed record file parses and the latest line is the 2026-11-02 dry run', () => {

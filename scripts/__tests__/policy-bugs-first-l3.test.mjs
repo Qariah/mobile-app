@@ -27,6 +27,9 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const policy = JSON.parse(
   readFileSync(join(ROOT, 'docs/operations/auto-sprint-policy.json'), 'utf8'),
 );
+// The adoption rules before D1 A (2026-12-12): every kind. The live policy adopts only an
+// upstream sync (train.adoptKinds; scripts/__tests__/train.test.mjs).
+const trainAllKinds = {...policy.train, adoptKinds: undefined};
 const L = (...n) => n.map(name => ({name}));
 
 describe('decision A: the work class', () => {
@@ -110,7 +113,7 @@ describe('decision A: the work class', () => {
       })),
     ];
     const {take, wait} = pickChangeSets(c, {
-      train: policy.train,
+      train: trainAllKinds,
       adopt: policy.adopt,
       policy,
     });
@@ -140,7 +143,7 @@ describe('decision A: the work class', () => {
       },
     ];
     const {take} = pickChangeSets(c, {
-      train: policy.train,
+      train: trainAllKinds,
       adopt: policy.adopt,
       policy,
     });
@@ -173,7 +176,7 @@ describe('decision A: the work class', () => {
       },
     ];
     const {take, wait} = pickChangeSets(c, {
-      train: policy.train,
+      train: trainAllKinds,
       adopt: policy.adopt,
       policy,
     });

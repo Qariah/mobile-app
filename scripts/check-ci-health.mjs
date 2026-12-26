@@ -33,15 +33,19 @@
 //   unchecked      a required gate could not be read                        → NOT CHECKED
 //
 // The script judges two kinds of gate (docs/operations/auto-sprint-policy.json).
-// The REQUIRED gates (`adopt.requiredWorkflows`) run on pull requests and on
-// pushes to release/* and hotfix/*: one query of push runs for each release
+// The REQUIRED gates (`adopt.healthWorkflows`, else `adopt.requiredWorkflows`)
+// run on pushes to release/* and hotfix/* (and on pull requests: since #1843
+// only Qariah checks and PR contract do): one query of push runs for each release
 // branch. A required gate fails when its newest run on a release branch used
 // in the last 14 days failed. Since 2026-10-25 a merge to qariah-main does not
 // run them again. The TRUNK gate (`adopt.trunkWorkflow`, main-check.yml) runs
 // them on the qariah-main head, and its newest run is the state of qariah-main.
-// It fails when that run failed. It is silent when it has no completed run on
-// qariah-main, or when its newest run is more than 36 h older than the newest
-// qariah-main commit. A gate is "not checked" when a read fails or its first
+// Since #1843 that run can pass with no test job, when the nightly build ran the
+// full suite on the head or was green last night (scripts/main-check-decide.mjs):
+// its conclusion is still the state of qariah-main, and the cron still makes one
+// run a day. It fails when that run failed. It is silent when it has no completed
+// run on qariah-main, or when its newest run is more than 36 h older than the
+// newest qariah-main commit. A gate is "not checked" when a read fails or its first
 // run is still in progress. Draft-PR runs never count: a draft's failure
 // belongs to that PR.
 //
@@ -84,7 +88,8 @@ const ADVISORY = new Set(
 // `disabled_manually` with zero runs, and this script listed it as
 // "disabled (expected)".
 const REQUIRED_GATES = new Set(
-  ADOPT.requiredWorkflows || ['Lint & Typecheck', 'Test'],
+  ADOPT.healthWorkflows ||
+    ADOPT.requiredWorkflows || ['Lint & Typecheck', 'Test'],
 );
 // The workflow that runs the required gates on the qariah-main head.
 const TRUNK_GATE = ADOPT.trunkWorkflow || 'Main check';

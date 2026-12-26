@@ -25,6 +25,9 @@
 set -euo pipefail
 
 ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
+# shellcheck source=../lib/sandbox.sh
+. "$ROOT/scripts/lib/sandbox.sh"
+qariah_iphone_needs_no_sandbox || exit 2
 CACHE="${QARIAH_IPHONE_DRIVER_HOME:-$HOME/Library/Caches/qariah-iphone-driver}"
 # 16.18.5 was published 2026-11-10. Raise it only after a probe on the test iPhone. @ai
 # 16.16.3 and later lock iOS 27 with a 0.2 s Power press. The 0.5 s press of 16.14.0 starts

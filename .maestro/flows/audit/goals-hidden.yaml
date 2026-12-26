@@ -1,0 +1,52 @@
+# @ai
+# GOL-04 (#1839): Goals stays hidden in a public-beta candidate.
+# Goals soaks in the internal beta until Omar replies `go goals` (owner, 2026-12-20). The flags
+# `goals` and `goalsSync` are on only in a build that an archive script marks as an internal
+# beta (config/qariahInternalBeta.ts). The Auditor runs this flow at Gate 2b on the APK of the
+# store build (`android-archive.sh --bundle --prod`), and on the iPhone build of Gate 2. A Goals
+# card or a Goals row in Settings makes the candidate NOT READY: `release-audit.mjs post
+# --verdict=READY` refuses without a PASS line of GOL-04 on the candidate build.
+# An internal-beta build fails this flow on purpose: run GOL-01 there instead.
+# Run: maestro --device <id> test .maestro/flows/audit/goals-hidden.yaml
+appId: com.qariah.app
+tags:
+  - audit
+  - goals
+---
+- launchApp:
+    clearState: true
+- runFlow: ../../subflows/skip-onboarding.yaml
+- extendedWaitUntil:
+    visible: 'Browse by'
+    timeout: 30000
+
+# 1. The Listen tab has no first-run card and no Today card, down to the end of the tab.
+- repeat:
+    times: 6
+    commands:
+      - assertNotVisible:
+          id: 'goals-first-run'
+      - assertNotVisible:
+          id: 'goals-today-card'
+      - scroll
+- takeScreenshot: goals-hidden-01-listen
+# iOS makes the tab bar small when the tab scrolls, and it stays small at the top, so the
+# Settings tab has no label. Start the app again (the onboarding stays done) for a full tab bar.
+- stopApp
+- launchApp
+- extendedWaitUntil:
+    visible: 'Browse by'
+    timeout: 30000
+
+# 2. Settings has no Goals row. The row would be in the second section, under Translations.
+- tapOn: 'Settings'
+- extendedWaitUntil:
+    visible: '.*Translations.*'
+    timeout: 15000
+- repeat:
+    times: 4
+    commands:
+      - assertNotVisible: '.*Set daily goals for listening and reading.*'
+      - assertNotVisible: '(.*, )?Goals(, .*)?'
+      - scroll
+- takeScreenshot: goals-hidden-02-settings

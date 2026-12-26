@@ -84,7 +84,9 @@ export function qariahSkippedServices(): string[] {
   // lazy, the bundled Ibn Kathir import is folded into
   // `tafseerDbService.initialize()` (S35.1) so the default '169' tafseer is
   // readable on first off-Listen access; `loadDownloadedMeta` then runs on the
-  // tafseer surface mount (TafseerContent) instead of at boot. Flip the flag
+  // tafseer surface mount (TafseerContent) instead of at boot. Translation DB:
+  // qariahBootCompleted() (services/qariahBoot.ts) loads the names and applies
+  // the selected translation after the splash (#1745). Flip the flag
   // off to restore legacy boot-time opens.
   if (isQariahFeatureEnabled('lazyOpenFeatureDbs')) {
     skipped.push('QUL Data', 'Translation DB', 'Tafseer DB', 'WBW Data');

@@ -11,9 +11,22 @@ import {
   resolvePoint,
   fullMatch,
 } from '../iphone/lib/hierarchy.mjs';
-import {parseFlow, commandOf} from '../iphone/lib/flow-runner.mjs';
+import {
+  parseFlow,
+  commandOf,
+  runFlowFile,
+  FlowRunner,
+} from '../iphone/lib/flow-runner.mjs';
 import {flowsForCase, isAndroidOnly, iosFlows} from '../iphone/run.mjs';
-import {readFileSync, readdirSync} from 'node:fs';
+import {
+  readFileSync,
+  readdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+  realpathSync,
+} from 'node:fs';
+import {tmpdir} from 'node:os';
 import {join, dirname, basename} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
@@ -680,6 +693,58 @@ test('aboveMiniPlayer: a text that the mini player also shows matches only the r
   );
 });
 
+// 2026-12-20: one new Settings row (Goals) moved "Storage" behind the mini player. The tap
+// opened the full player, QP-08 failed, and the nightly build reverted Goals (#1839).
+test('scrollTo: a row behind the mini player is not reached, so the scroll goes on (#1839)', async () => {
+  const {scrollTo} = await import('../iphone/cases.mjs');
+  const screenAt = (y, withBar) =>
+    flatten({
+      type: 'XCUIElementTypeApplication',
+      rect: rect(0, 0, 393, 852),
+      children: [
+        {
+          type: 'XCUIElementTypeButton',
+          label: 'Storage, View and manage storage usage',
+          rect: rect(20, y, 350, 65),
+          isAccessible: '1',
+        },
+        ...(withBar
+          ? [
+              {
+                type: 'XCUIElementTypeOther',
+                rawIdentifier: 'mini-player-bar',
+                rect: rect(10, 690, 373, 70),
+                isAccessible: '1',
+              },
+            ]
+          : []),
+      ],
+    });
+  const swipesFor = async (start, withBar) => {
+    let y = start;
+    let swipes = 0;
+    const wda = {
+      snapshot: async () => {
+        const nodes = screenAt(y, withBar);
+        return {nodes, screen: screenOf(nodes)};
+      },
+      find: async selector => {
+        const {nodes, screen} = await wda.snapshot();
+        return {node: findOne(nodes, selector, screen), nodes, screen};
+      },
+      swipe: async (from, to) => {
+        swipes += 1;
+        y += to.y - from.y;
+      },
+    };
+    await scrollTo(wda, 'Storage, View and manage storage.*', {settleMs: 0});
+    return swipes;
+  };
+  assert.equal(await swipesFor(695, true), 1, 'behind the mini player');
+  assert.equal(await swipesFor(500, true), 0, 'above the mini player');
+  assert.equal(await swipesFor(695, false), 0, 'no mini player');
+});
+
 // 2026-12-04: QP-07 failed its first try at each train, because a stale reader flag restored
 // the reader at the case's relaunch. clearReaderRestore opens and closes the reader first.
 function readerWda({opensReader = true, hasBack = true} = {}) {
@@ -747,4 +812,79 @@ test('clearReaderRestore: a reader that does not close fails the case', async ()
     ),
     /still open after Back/,
   );
+});
+
+// @ai A time limit on each device flow (thread retro 2026-12-13, lesson 12).
+test('runFlowFile: a flow past its time limit fails at its next command; with no limit it passes', async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'iphone-limit-')));
+  try {
+    const flow = join(dir, 'slow.yaml');
+    // The first command waits 30 ms; the limit (6 ms) passes during it.
+    writeFileSync(
+      flow,
+      [
+        'appId: com.qariah.app',
+        '---',
+        "- evalScript: '${(() => { const e = Date.now() + 30; while (Date.now() < e) {} return 1; })()}'",
+        '- evalScript:',
+        "    script: '${1}'",
+        '    optional: true',
+        '',
+      ].join('\n'),
+    );
+    const shots = [];
+    const wda = {screenshot: async f => shots.push(f)};
+    const log = () => undefined;
+    const late = await runFlowFile({
+      wda,
+      udid: 'u',
+      file: flow,
+      outDir: join(dir, 'late'),
+      log,
+      minutes: 0.0001,
+    });
+    assert.equal(late.status, 'FAIL');
+    assert.equal(late.timedOut, true);
+    // The limit holds through an optional command.
+    assert.match(late.failure.message, /time limit: .*before evalScript/);
+    const ok = await runFlowFile({
+      wda,
+      udid: 'u',
+      file: flow,
+      outDir: join(dir, 'ok'),
+      log,
+    });
+    assert.equal(ok.status, 'PASS');
+    assert.equal(ok.timedOut, false);
+    // A runner with no deadline never stops on time.
+    assert.equal(new FlowRunner({wda, udid: 'u', outDir: dir}).deadline, 0);
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('clearState keeps the app on the phone when the .app to install again is gone (#1783)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'iphone-clear-'));
+  try {
+    const gone = join(dir, 'Qariah.app');
+    let touched = false;
+    const wda = {
+      terminate: async () => {
+        touched = true;
+      },
+    };
+    const runner = new FlowRunner({
+      wda,
+      udid: 'u',
+      outDir: dir,
+      appPath: gone,
+    });
+    await assert.rejects(
+      runner.clearState(),
+      /does not exist\. Pass --app <path>\. The app stays on the phone/,
+    );
+    assert.equal(touched, false);
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
 });

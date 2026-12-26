@@ -80,7 +80,7 @@ export function planFor(f, o = {}) {
   if (kind === 'ours-modified-theirs-deleted')
     return {
       resolution: 'accept-delete',
-      note: 'upstream removed or moved the file: find where the content went (`git log --diff-filter=D upstream/develop -- <file>`) and re-apply the Qariah lines there (ledger row)',
+      note: 'upstream removed or moved the file: find where the content went (`git log --diff-filter=D upstream/main -- <file>`) and re-apply the Qariah lines there (ledger row)',
     };
   if (kind === 'ours-deleted-theirs-modified' || kind === 'theirs-added')
     return {resolution: 'take-theirs', note: 'Qariah has no copy of this file'};
@@ -378,6 +378,6 @@ Each conflict costs a three-way resolution and a verification beta. A seam remov
 
 ## How we'll know it worked
 
-\`git diff upstream/develop -- ${row.file}\` is empty in the fork after the seam lands, and the file does not appear in the next seam report.
+\`git diff upstream/main -- ${row.file}\` is empty in the fork after the seam lands, and the file does not appear in the next seam report.
 `;
 }

@@ -924,6 +924,151 @@
   "privacy": {
     "analyticsOffMinor": "متوقفة للمستخدمين دون الثامنة عشرة."
   },
+  "goals": {
+    "title": "الأهداف",
+    "card": {
+      "title": "اليوم",
+      "emptyBody": "يحسب تطبيق {{appName}} ما تستمع إليه وما تقرؤه."
+    },
+    "empty": {
+      "title": "حدّد هدفًا يوميًا",
+      "body": "اختر مقدارًا تستمع إليه أو تقرؤه كل يوم. يحسبه تطبيق {{appName}} وأنت تستمع وتقلّب الصفحات."
+    },
+    "new": "هدف جديد",
+    "limit": "لديك {{num}} أهداف. احذف هدفًا لتضيف هدفًا جديدًا.",
+    "met": "تحقّق الهدف",
+    "deleted": "حُذف الهدف",
+    "noTimings": "تُحسب السورة عند تشغيلها حتى نهايتها",
+    "name": {
+      "listenMinutes_zero": "استمع {{count}} دقيقة",
+      "listenMinutes_one": "استمع دقيقة واحدة",
+      "listenMinutes_two": "استمع دقيقتين",
+      "listenMinutes_few": "استمع {{count}} دقائق",
+      "listenMinutes_many": "استمع {{count}} دقيقة",
+      "listenMinutes_other": "استمع {{count}} دقيقة",
+      "listenAyahs_zero": "استمع إلى {{count}} آية",
+      "listenAyahs_one": "استمع إلى آية واحدة",
+      "listenAyahs_two": "استمع إلى آيتين",
+      "listenAyahs_few": "استمع إلى {{count}} آيات",
+      "listenAyahs_many": "استمع إلى {{count}} آية",
+      "listenAyahs_other": "استمع إلى {{count}} آية",
+      "readPages_zero": "اقرأ {{count}} صفحة",
+      "readPages_one": "اقرأ صفحة واحدة",
+      "readPages_two": "اقرأ صفحتين",
+      "readPages_few": "اقرأ {{count}} صفحات",
+      "readPages_many": "اقرأ {{count}} صفحة",
+      "readPages_other": "اقرأ {{count}} صفحة",
+      "readAyahs_zero": "اقرأ {{count}} آية",
+      "readAyahs_one": "اقرأ آية واحدة",
+      "readAyahs_two": "اقرأ آيتين",
+      "readAyahs_few": "اقرأ {{count}} آيات",
+      "readAyahs_many": "اقرأ {{count}} آية",
+      "readAyahs_other": "اقرأ {{count}} آية",
+      "readJuz": "اقرأ {{num}} جزء"
+    },
+    "sentence": "{{goal}} كل يوم",
+    "short": {
+      "minutes_zero": "{{count}} دقيقة",
+      "minutes_one": "{{count}} دقيقة",
+      "minutes_two": "{{count}} دقيقة",
+      "minutes_few": "{{count}} دقائق",
+      "minutes_many": "{{count}} دقيقة",
+      "minutes_other": "{{count}} دقيقة",
+      "ayahs_zero": "{{count}} آية",
+      "ayahs_one": "{{count}} آية",
+      "ayahs_two": "{{count}} آية",
+      "ayahs_few": "{{count}} آيات",
+      "ayahs_many": "{{count}} آية",
+      "ayahs_other": "{{count}} آية",
+      "pages_zero": "{{count}} صفحة",
+      "pages_one": "{{count}} صفحة",
+      "pages_two": "{{count}} صفحة",
+      "pages_few": "{{count}} صفحات",
+      "pages_many": "{{count}} صفحة",
+      "pages_other": "{{count}} صفحة",
+      "juz": "{{num}} جزء"
+    },
+    "cell": "{{value}} / {{target}}",
+    "progress": "{{value}} من {{target}} اليوم",
+    "week": {
+      "title": "آخر ٧ أيام",
+      "daysMet": "{{num}} من آخر ٧ أيام",
+      "run_zero": "{{count}} يوم متتالٍ",
+      "run_one": "يوم واحد",
+      "run_two": "يومان متتاليان",
+      "run_few": "{{count}} أيام متتالية",
+      "run_many": "{{count}} يومًا متتاليًا",
+      "run_other": "{{count}} يوم متتالٍ",
+      "rule": "يُحسب اليوم عندما تحقق كل أهدافك."
+    },
+    "kind": {
+      "listen": "استماع",
+      "read": "قراءة"
+    },
+    "unit": {
+      "minutes": "دقائق",
+      "ayahs": "آيات",
+      "pages": "صفحات",
+      "juz": "أجزاء"
+    },
+    "sheet": {
+      "hintAyahs": "مع توقيت الآيات تُحسب كل آية. ومن دون توقيت تُحسب السورة عند تشغيلها حتى نهايتها.",
+      "range": "من {{min}} إلى {{max}}.",
+      "replace": "لديك هذا الهدف. احفظ لتغيير مقداره.",
+      "start": "ابدأ الهدف",
+      "save": "احفظ الهدف",
+      "delete": "احذف الهدف"
+    },
+    "sync": {
+      "title": "المزامنة مع Quran Foundation",
+      "rowOn": "مفعّلة · آخر مزامنة {{when}}",
+      "rowIdle": "مفعّلة",
+      "rowOffline": "مفعّلة · تتم المزامنة عند الاتصال بالإنترنت",
+      "rowOff": "متوقفة · تبقى أهدافك على هذا الهاتف",
+      "rowReauth": "سجّل الدخول مرة أخرى لتفعيل المزامنة",
+      "rowError": "تعذّرت المزامنة · أهدافك محفوظة",
+      "body": "يُزامَن نشاط قراءتك مع حسابك في Quran Foundation.",
+      "items": {
+        "goals": "الأهداف",
+        "read": "نشاط القراءة",
+        "listen": "نشاط الاستماع",
+        "qfGoal": "هدف القراءة في Quran.com"
+      },
+      "synced": "متزامن",
+      "notSynced": "غير متزامن",
+      "notChanged": "بلا تغيير",
+      "phoneOnly": "على هذا الهاتف فقط",
+      "note": "ما تقرؤه في تطبيق {{appName}} يُحسب أيضًا في سلسلة أيامك على Quran.com.",
+      "now": "زامن الآن",
+      "offTitle": "احتسب قراءتك على Quran.com",
+      "offBody": "تعمل أهدافك على هذا الهاتف دون حساب. سجّل الدخول بحساب Quran Foundation لترسل نشاط قراءتك إلى Quran.com.",
+      "reauthTitle": "سجّل الدخول مرة أخرى لمزامنة قراءتك",
+      "reauthBody": "تحتاج مزامنة الأهداف إلى إذن جديد واحد من Quran Foundation. سجّل الدخول مرة أخرى لتفعيلها.",
+      "errorBody": "تعذّر على تطبيق {{appName}} الوصول إلى Quran Foundation. أهدافك وتقدّمك محفوظة على هذا الهاتف.",
+      "last": "آخر مزامنة {{when}}",
+      "never": "لم تتم المزامنة بعد",
+      "retry": "حاول مرة أخرى"
+    },
+    "settings": {
+      "desc": "حدّد أهدافًا يومية للاستماع والقراءة"
+    },
+    "a11y": {
+      "card": "أهداف اليوم",
+      "cardGoal": "{{kind}}: {{value}} من {{target}}",
+      "cardGoalMet": "{{kind}}: {{value}} من {{target}}، تحقّق الهدف",
+      "cardHint": "يفتح الأهداف",
+      "hideCard": "أخفِ هذه البطاقة",
+      "goalCard": "{{goal}} كل يوم. {{value}} من {{target}} اليوم.",
+      "goalCardMet": "{{goal}} كل يوم. {{value}} من {{target}} اليوم، تحقّق الهدف.",
+      "editHint": "عدّل الهدف",
+      "kind": "النوع",
+      "unit": "الوحدة",
+      "amount": "المقدار",
+      "decrease": "أنقص",
+      "increase": "زد",
+      "readerPill": "هدف القراءة: {{value}} من {{target}} اليوم"
+    }
+  },
   "countries": {
     "DZ": "الجزائر",
     "AU": "أستراليا",

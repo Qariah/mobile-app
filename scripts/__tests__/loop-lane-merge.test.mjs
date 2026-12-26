@@ -148,7 +148,7 @@ describe('laneReasons', () => {
       assert.deepEqual(laneReasons(pr, ['scripts/a.mjs', p], policy), [], p);
   });
 
-  it('L3: native code, config plugins, package.json and lock files go through the train', () => {
+  it('D1 A: native code, config plugins, package.json and lock files take the session lane too', () => {
     const pr = basePr();
     for (const p of [
       'ios/Podfile.lock',
@@ -159,21 +159,37 @@ describe('laneReasons', () => {
       'package.json',
       'package-lock.json',
       'yarn.lock',
-    ]) {
-      const r = laneReasons(pr, ['scripts/a.mjs', p], policy);
-      assert.equal(r.length, 1, p);
-      assert.match(r[0], /goes through the train, L3/);
-    }
+      'ios/Qariah/x.swift',
+    ])
+      assert.deepEqual(laneReasons(pr, ['scripts/a.mjs', p], policy), [], p);
   });
 
-  it('a rename from native code into scripts/ goes through the train', () => {
-    // changedPaths keeps the old path of a rename.
-    const r = laneReasons(
-      basePr(),
-      ['scripts/x.swift', 'ios/Qariah/x.swift'],
-      policy,
+  it('D1 A: a ledger PR merges with no Lane line and no review verdict', () => {
+    const lp = {
+      ...policy,
+      adopt: {
+        ...policy.adopt,
+        branchPatterns: [...policy.adopt.branchPatterns, '^ops/triage-ledger-'],
+        ledgerOnlyPaths: ['docs/operations/triage-state.md'],
+      },
+    };
+    const ledger = basePr({
+      headRefName: 'ops/triage-ledger-2026-12-12',
+      labels: [],
+      body: 'Ledger update.',
+    });
+    assert.deepEqual(
+      laneReasons(ledger, ['docs/operations/triage-state.md'], lp),
+      [],
     );
-    assert.equal(r.length, 1);
+    // Another path: the normal rules (Lane line, review verdict) apply.
+    assert.ok(
+      laneReasons(
+        ledger,
+        ['docs/operations/triage-state.md', 'scripts/a.mjs'],
+        lp,
+      ).length > 0,
+    );
   });
 
   it('an incomplete file list, a non-SHIP review, Lane: train, or not a loop draft refuse', () => {
@@ -273,7 +289,7 @@ describe('run', () => {
     assert.match(line(r), /^loop-lane-merge: MERGED #1271 qariah\/fix-1255/);
   });
 
-  it('does not merge a PR that changes native code (L3)', () => {
+  it('merges a green PR that changes native code (D1 A, 2026-12-12)', () => {
     const {calls, deps} = fakeDeps(
       basePr({
         paths: ['scripts/a.mjs', 'ios/Qariah/b.swift'],
@@ -281,8 +297,8 @@ describe('run', () => {
       }),
     );
     const [r] = run([1271], {policy, dry: false, deps});
-    assert.equal(r.verdict, 'train');
-    assert.deepEqual(calls, []);
+    assert.equal(r.verdict, 'merged');
+    assert.deepEqual(calls, [['merge', 1271, 'c98f16921abc']]);
   });
 
   it('does not merge when a check failed', () => {

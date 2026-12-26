@@ -21,6 +21,7 @@ export const featureFlags = {
   multiTranslation: true,
   tafsir: true,
   sleepTimer: true,
+  wordStudyAudio: false, // Qariah: the word audio is not a Qariah reciter (#1746)
   recitation: false, // Qariah: playback-only; no microphone permission (#291)
 } as const;
 

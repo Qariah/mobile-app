@@ -16,7 +16,7 @@
 //
 // Env: POSTHOG_PERSONAL_API_TOKEN + POSTHOG_PROJECT_ID (required), SENTRY_READ_TOKEN,
 // GOOGLE_PLAY_SA_JSON, APP_STORE_CONNECT_API_KEY_*, SIGNALS_R2_* (for --upload and
-// the App Store reports), V1_DB_RO_URL (optional). Locally: source .env.local.
+// the App Store reports), V1_DB_RO_URL (optional). Locally: run it through ~/.claude/bin/qariah-run.
 //
 // Exit 1 when the file fails the schema, a people count of 1 to 4 is left in
 // it, or a required section is not `ok` or `partial` (in a run without

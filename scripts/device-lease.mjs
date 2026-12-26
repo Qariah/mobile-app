@@ -65,6 +65,8 @@ import {
   staleReason,
   staleText,
   validateRequest,
+  wakeIphoneArgs,
+  wakeOfflineIphones,
 } from './lib/device-lease.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -437,11 +439,19 @@ function adbPath() {
   return candidates.find(p => existsSync(p)) || 'adb';
 }
 
-function gatherFacts() {
+function gatherFacts(broker) {
   const adbText = tryRun(adbPath(), ['devices']);
+  const readXctrace = () => tryRun('xcrun', ['xctrace', 'list', 'devices']);
   const xc =
     process.platform === 'darwin'
-      ? tryRun('xcrun', ['xctrace', 'list', 'devices'])
+      ? wakeOfflineIphones({
+          text: readXctrace(),
+          serials: Object.values(broker.devices || {})
+            .filter(d => d.kind === 'ios')
+            .map(d => d.serial),
+          wake: udid => tryRun('xcrun', wakeIphoneArgs(udid)),
+          read: readXctrace,
+        })
       : null;
   const simText =
     process.platform === 'darwin'
@@ -474,7 +484,7 @@ function gatherFacts() {
 function cmdPresence() {
   const broker = readBroker();
   const checkedAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
-  const rows = presenceReport(broker, gatherFacts());
+  const rows = presenceReport(broker, gatherFacts(broker));
   const missing = rows.filter(r => r.required && !r.present);
   const run = typeof flags.run === 'string' ? flags.run : 'device-presence';
   const dry = flags['dry-run'] === true;

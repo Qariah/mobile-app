@@ -263,7 +263,11 @@ function canvasChildren(rendererFile: string): string[] {
     /import\s+([\w\s{},]+?)\s+from\s+'(\.{1,2}\/[^']+)'/g,
   );
   for (const [, clause, from] of imports) {
-    const names = clause.match(/[A-Z]\w*/g) ?? [];
+    // Component names only: not a type import (`type PageTextLayout` of
+    // skia/usePageTextGestures, used as `useMemo<PageTextLayout>`), and not
+    // the tail of a hook name.
+    const names =
+      clause.replace(/\btype\s+\w+/g, '').match(/\b[A-Z]\w*/g) ?? [];
     if (!names.some(name => new RegExp(`<${name}[\\s>/]`).test(source))) {
       continue;
     }

@@ -19,7 +19,7 @@
 //   crash-free sessions >= 99.5%
 //   crash-free users    >= 99.0%
 //
-//   set -a && source .env.local && set +a
+//   settings: put ~/.claude/bin/qariah-run -C <this checkout> before each command
 //   node scripts/release-health.mjs --dry-run             # print the table, file nothing
 //   node scripts/release-health.mjs                       # file issues for failing releases
 //   node scripts/release-health.mjs --release=3.1.8+1318  # gate ONE release (promote check)
@@ -95,7 +95,7 @@ const MAX = parseInt(opt('max', '10'), 10) || 10;
 
 if (!TOKEN) {
   console.error(
-    '❌ SENTRY_READ_TOKEN is not set. Source .env.local or set the secret.',
+    '❌ SENTRY_READ_TOKEN is not set. Run it through ~/.claude/bin/qariah-run, or set the secret.',
   );
   process.exit(2);
 }

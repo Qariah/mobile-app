@@ -1,6 +1,6 @@
-import React, {useState, useMemo, useCallback} from 'react';
+import React, {useState, useMemo, useCallback, useRef} from 'react'; // @ai
 import {View, TextInput, Pressable, Text} from 'react-native';
-import {ScrollView} from 'react-native-actions-sheet';
+import {SheetFooter, SheetScrollView} from './sheetGestures';
 import {ScaledSheet, moderateScale, verticalScale} from '@/utils/scale';
 import {useTheme} from '@/hooks/useTheme';
 import {Theme} from '@/utils/themeUtils';
@@ -69,21 +69,37 @@ export const NoteContent: React.FC<NoteContentProps> = ({
     source: 'NoteContent',
     publish: defaultPublish,
   });
+  // @ai-start
+  // The sheet stays tappable while it hides, and each tap on Save added the
+  // note again. The ref stops a second tap before the button re-renders.
+  const savingRef = useRef(false);
+  const [saving, setSaving] = useState(false);
+  // @ai-end
 
   const handleSave = useCallback(async () => {
     if (!noteText.trim() || qariah.saving) return;
 
     // @ai-start
     if (selection.anchors.length === 0) return;
-    await qariah.saveNew(() => addSelectionNote(selection, noteText.trim()));
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      await qariah.saveNew(() => addSelectionNote(selection, noteText.trim()));
+    } catch (error) {
+      // Nothing was saved: let the reader try again.
+      savingRef.current = false;
+      setSaving(false);
+      throw error;
+    }
     // @ai-end
     onDone();
   }, [selection, noteText, onDone, qariah]); // @ai
 
-  const canSave = noteText.trim().length > 0 && !qariah.saving;
+  const canSave = noteText.trim().length > 0 && !saving && !qariah.saving; // @ai
 
   return (
-    <ScrollView
+    <SheetScrollView
       keyboardShouldPersistTaps="handled"
       showsVerticalScrollIndicator={false}>
       <View style={styles.previewCard}>
@@ -113,24 +129,27 @@ export const NoteContent: React.FC<NoteContentProps> = ({
         marginBottom={moderateScale(14)}
       />
 
-      <Pressable
-        style={({pressed}) => [
-          styles.saveButton,
-          !canSave && styles.saveButtonDisabled,
-          pressed && canSave && {opacity: 0.85},
-        ]}
-        onPress={handleSave}
-        disabled={!canSave}>
-        <Feather
-          name={qariah.saveIcon}
-          size={moderateScale(16)}
-          color={theme.colors.text}
-        />
-        <Text style={styles.saveButtonText}>
-          {qariah.saveLabel(false) ?? t('note.save')}
-        </Text>
-      </Pressable>
-    </ScrollView>
+      {/* The sheet never drags from Save, so a tap on it is always a tap. */}
+      <SheetFooter>
+        <Pressable
+          style={({pressed}) => [
+            styles.saveButton,
+            !canSave && styles.saveButtonDisabled,
+            pressed && canSave && {opacity: 0.85},
+          ]}
+          onPress={handleSave}
+          disabled={!canSave}>
+          <Feather
+            name={qariah.saveIcon}
+            size={moderateScale(16)}
+            color={theme.colors.text}
+          />
+          <Text style={styles.saveButtonText}>
+            {qariah.saveLabel(false) ?? t('note.save')}
+          </Text>
+        </Pressable>
+      </SheetFooter>
+    </SheetScrollView>
   );
 };
 // @ai-end

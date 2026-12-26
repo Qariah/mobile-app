@@ -24,7 +24,11 @@
 // QARIAH_DISPATCHER_MODE=live, with QARIAH_SHADOW not set. A live cycle delivers each
 // trusted owner answer (`claude --bg`), retries a failed delivery at 15 and 30 minutes,
 // files an incident after the third failure, writes the dispatch marker after a
-// delivery, runs the public-beta trigger (the old step 1b) and edits the heartbeat
+// delivery, sends the urgent email of each new escalation (scripts/urgent-email.mjs)
+// and the resolved email of each owner item that closed (scripts/resolved-email.mjs),
+// finishes an item whose token is in 1Password now (scripts/vault-watch.mjs), starts the
+// daily ops email at 06:00 in Los Angeles (scripts/ops-email-start.mjs),
+// runs the public-beta trigger (the old step 1b) and edits the heartbeat
 // comment on the Daily card (#510) at most every 10 minutes. With QARIAH_SHADOW=1 a
 // live cycle runs as a shadow cycle and says so. `check-heartbeat` (the workflow
 // dispatcher-heartbeat.yml runs it every 2 hours, not this Mac) files an incident when
@@ -88,7 +92,14 @@ import {
   promotionStep,
   resolveTarget,
   trustedPending,
+  resolvedEmailStep,
+  urgentEmailStep,
+  opsEmailStep,
+  vaultWatchStep,
+  watchdogStep,
+  workerStep,
 } from './lib/dispatcher-live.mjs';
+import {loopPath, readLoop} from './lib/worker-loop.mjs';
 
 /** The look-back of `dispatcher.mjs pending` (its --days default). */
 export const WINDOW_DAYS = 14;
@@ -619,6 +630,7 @@ export function liveDeps({env = process.env, now = Date.now, dir} = {}) {
     stateDir: dir,
     resolve: target => resolveTarget(target, {repoDir: repo}),
     api: ghApi,
+    loopState: () => readLoop(loopPath(repo, env)),
   };
 }
 
@@ -773,10 +785,47 @@ export function cycle({
       });
     }
     if (live) {
+      // The email for a new escalation goes first: a delivery can take minutes. @ai
+      try {
+        urgentEmailStep(deps, {changed: beat.read === 'full'});
+      } catch (e) {
+        log(
+          `urgent-email: ${
+            String(e.message).split('\n')[0]
+          }; the next cycle tries again`,
+        );
+      }
+      // The email for each owner item that closed (owner, 2026-12-20, #1862). @ai
+      try {
+        resolvedEmailStep(deps, {changed: beat.read === 'full'});
+      } catch (e) {
+        log(
+          `resolved-email: ${
+            String(e.message).split('\n')[0]
+          }; the next cycle tries again`,
+        );
+      }
       // The deliveries run also after a 304: a retry falls due with no change on GitHub.
       deliverAll(() => readLedger(p.ledger) || [], deps);
       beat.open = openGroups(readLedger(p.ledger) || []).length;
       promotionStep(deps);
+      // The worker loop, the watchdog (owner, 2026-12-12, D1 A and D3 A) and the 1Password check. A failure in
+      // one of them never stops the heartbeat or the deliveries.
+      for (const [name, step] of [
+        ['worker', workerStep],
+        ['watchdog', watchdogStep],
+        ['vault-watch', vaultWatchStep],
+        ['ops-email-start', opsEmailStep],
+      ])
+        try {
+          step(deps);
+        } catch (e) {
+          log(
+            `${name}: ${
+              String(e.message).split('\n')[0]
+            }; the next cycle tries again`,
+          );
+        }
     }
   } catch (e) {
     beat.status = 'error';

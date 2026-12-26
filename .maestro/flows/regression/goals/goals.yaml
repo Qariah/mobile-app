@@ -1,0 +1,152 @@
+# @ai
+# GOL-01 (work order #1839): the Goals MVP, signed out, on a clean install.
+#  1. The first-run card on the Listen tab hides, and Settings › Goals shows the empty state.
+#  2. A goal from the empty state brings the Today card back with one ring.
+#  3. The Goals screen: two more goals, the limit line at three, the edit sheet, Delete.
+#  4. The sync row opens the signed-out sheet; "Not now" closes it.
+#  5. A read goal: one page on screen for 16 s moves the reader pill to "1 / 10 pages".
+# The signed-in sync is an owner case (it writes to a real Quran Foundation account).
+# Run: maestro --device <id> test .maestro/flows/regression/goals/goals.yaml
+appId: com.qariah.app
+tags:
+  - regression
+  - goals
+---
+- launchApp:
+    clearState: true
+- runFlow: ../../../subflows/skip-onboarding.yaml
+
+# 1. The first-run card hides.
+- scrollUntilVisible:
+    element:
+      id: 'goals-first-run'
+    timeout: 20000
+- assertVisible: 'Set a daily goal.*'
+- takeScreenshot: goals-01-first-run-card
+- tapOn:
+    id: 'goals-first-run-hide'
+- assertNotVisible:
+    id: 'goals-first-run'
+- tapOn: 'Settings'
+# Match the row by its subtitle, as notifications.yaml does: iOS reads the row as one label,
+# "<icon>, Goals, Set daily goals for listening and reading, <icon>".
+- scrollUntilVisible:
+    element: '.*Set daily goals for listening and reading.*'
+    timeout: 20000
+- tapOn: '.*Set daily goals for listening and reading.*'
+- assertVisible: 'Set a daily goal'
+- takeScreenshot: goals-02-empty-screen
+
+# 2. The empty state opens the sheet with "Listen 20 minutes each day".
+- tapOn:
+    id: 'goals-empty-new'
+- extendedWaitUntil:
+    visible: 'Listen 20 minutes each day'
+    timeout: 10000
+- tapOn:
+    id: 'goal-preset-30'
+- assertVisible: 'Listen 30 minutes each day'
+- takeScreenshot: goals-03-new-goal-sheet
+- tapOn:
+    id: 'goal-sheet-save'
+- extendedWaitUntil:
+    visible:
+      id: 'goal-card-listen-minutes'
+    timeout: 10000
+- assertVisible: 'Last 7 days'
+
+# 3. Two more goals, then the limit line.
+- tapOn:
+    id: 'goals-new'
+- extendedWaitUntil:
+    visible: 'Read 10 pages each day'
+    timeout: 10000
+- tapOn:
+    id: 'goal-sheet-save'
+- extendedWaitUntil:
+    visible:
+      id: 'goal-card-read-pages'
+    timeout: 10000
+- tapOn:
+    id: 'goals-new'
+- extendedWaitUntil:
+    visible: 'Listen to 20 ayahs each day'
+    timeout: 10000
+- tapOn:
+    id: 'goal-sheet-save'
+- scrollUntilVisible:
+    element: 'You have 3 goals.*'
+    timeout: 10000
+- takeScreenshot: goals-04-three-goals
+# The edit sheet of the ayah goal: Save goal and Delete goal.
+- tapOn:
+    id: 'goal-card-listen-ayahs'
+- extendedWaitUntil:
+    visible: '.*Delete goal'   # iOS: "<icon>, Delete goal"
+    timeout: 10000
+- assertVisible: 'Save goal'
+- takeScreenshot: goals-05-edit-sheet
+- tapOn:
+    id: 'goal-sheet-delete'
+- extendedWaitUntil:
+    notVisible:
+      id: 'goal-card-listen-ayahs'
+    timeout: 10000
+- scrollUntilVisible:
+    element:
+      id: 'goals-new'
+    timeout: 10000
+
+# 4. The sync row, signed out.
+- scrollUntilVisible:
+    element:
+      id: 'goals-sync-row'
+    timeout: 10000
+- assertVisible: '.*Off · your goals stay on this phone.*'
+- tapOn:
+    id: 'goals-sync-row'
+- extendedWaitUntil:
+    # The title isolates "Quran.com" with Unicode direction marks: match around them.
+    visible: 'Count your reading on.*'
+    timeout: 10000
+- takeScreenshot: goals-06-sync-signed-out
+- tapOn: 'Not now'
+- extendedWaitUntil:
+    notVisible: 'Count your reading on.*'
+    timeout: 10000
+
+# The Today card is back on the Listen tab, with two rings. '.*Listen' is not safe here: it also
+# matches the goal cards ("Listen 30 minutes each day") and the "Quick Listen" card of the Listen
+# tab, which stays mounted after step 1. The tab label is "Listen" (iOS) or "<icon>, Listen".
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - back
+- tapOn: '(.*, )?Listen'
+- assertVisible: 'Browse by'
+- scrollUntilVisible:
+    element:
+      id: 'goals-today-card'
+    timeout: 20000
+- takeScreenshot: goals-07-today-card
+
+# 5. The reader pill counts a page after 15 s.
+- openLink: qariah://mushaf/440
+- tapOn:
+    text: 'Open'
+    optional: true
+- extendedWaitUntil:
+    # Page 440 opens Surah Ya-Sin. The id mushaf-page-440 is not in the iPhone accessibility tree.
+    visible: 'Ya-Sin'
+    timeout: 30000
+- extendedWaitUntil:
+    visible:
+      id: 'goals-reader-pill'
+    timeout: 10000
+- extendedWaitUntil:
+    # The pill is one element: its label is "Read goal: 1 of 10 pages today".
+    visible: '.*(1 of 10 pages|1.*/.*10 pages).*'
+    timeout: 25000
+- takeScreenshot: goals-08-reader-pill
+- stopApp

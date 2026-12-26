@@ -1,0 +1,73 @@
+# #301, #1187 — the reader launch-death loop.
+#
+# Sentry QARIAHV2-1Z (iOS): a launch restores the Mushaf reader, the process dies
+# 0.3 to 2 s after the reader mounts, and the next launch restores the reader again.
+# One user died 6 times in 46 s. services/mushaf/readerLaunchGuard.ts sets a mark at
+# each launch. The mark goes when the app leaves the foreground, or 20 s after the
+# boot ends. A launch that finds the mark does not restore the reader.
+#
+# This flow simulates the death with `stopApp` while the restored reader is up: on
+# iOS it ends the process with no lifecycle event, as a jetsam kill does. A person
+# who force-quits passes through the app switcher first (`pressKey: Home` here).
+#
+# Expected: a launch after a force-quit restores the reader; a launch after a death
+# in the restored reader opens the tabs; the next force-quit and launch restore again.
+appId: com.qariah.app
+tags:
+  - regression
+  - mushaf
+---
+# 1. Open the reader.
+- launchApp:
+    clearState: true
+- runFlow: ../../../subflows/skip-onboarding.yaml
+- tapOn: '.*Mushaf'
+- extendedWaitUntil:
+    visible: '.*Al-Baqarah.*'
+    timeout: 8000
+- tapOn: '.*Al-Baqarah.*'
+- extendedWaitUntil:
+    visible:
+      id: 'mushaf-settings-button'
+    timeout: 10000
+
+# 2. A person force-quits: leave the app, then end it. The next launch restores.
+- pressKey: Home
+- stopApp
+- launchApp:
+    clearState: false
+- extendedWaitUntil:
+    visible:
+      id: 'mushaf-settings-button'
+    timeout: 20000
+
+# 3. The restored launch dies while the reader is up (no lifecycle event).
+- stopApp
+- launchApp:
+    clearState: false
+
+# 4. The guard: the tabs open, not the reader.
+- extendedWaitUntil:
+    visible: 'Mushaf'
+    timeout: 20000
+- assertNotVisible:
+    id: 'mushaf-settings-button'
+
+# 5. The user opens the reader again; a force-quit and a launch restore it again.
+- tapOn: '.*Mushaf'
+- extendedWaitUntil:
+    visible: '.*Al-Baqarah.*'
+    timeout: 8000
+- tapOn: '.*Al-Baqarah.*'
+- extendedWaitUntil:
+    visible:
+      id: 'mushaf-settings-button'
+    timeout: 10000
+- pressKey: Home
+- stopApp
+- launchApp:
+    clearState: false
+- extendedWaitUntil:
+    visible:
+      id: 'mushaf-settings-button'
+    timeout: 20000

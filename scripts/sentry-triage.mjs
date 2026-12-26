@@ -20,7 +20,7 @@
 // diagnostics-watch.yml) can add deeper root-cause analysis on top.
 //
 // Runs both in CI (see the workflow) and locally:
-//   set -a && source .env.local && set +a   # provides SENTRY_READ_TOKEN
+//   settings: put ~/.claude/bin/qariah-run -C <this checkout> before each command   # provides SENTRY_READ_TOKEN
 //   node scripts/sentry-triage.mjs --dry-run        # preview, files nothing
 //   node scripts/sentry-triage.mjs                  # file issues
 //
@@ -149,7 +149,7 @@ const EMIT = opt('emit-candidates', '');
 
 if (!TOKEN) {
   console.error(
-    '❌ SENTRY_READ_TOKEN is not set. Source .env.local or set the secret.',
+    '❌ SENTRY_READ_TOKEN is not set. Run it through ~/.claude/bin/qariah-run, or set the secret.',
   );
   process.exit(2);
 }
@@ -236,7 +236,8 @@ const KNOWLEDGE = [
       'caught a PRIOR wedged launch that never cleared `boot:incomplete` (survives a hard ' +
       'hang). `splash-hide-timeout` = prepare() finished but a splash-hide gate ' +
       '(fonts/player/mushaf) never flipped — check the `extra` for which flag was still ' +
-      'false. Prime suspects: catalog network fetch + bundled Tafseer/translation DB imports ' +
+      'false. No `app_state` tag = a build before #1871: on an iPhone, check `in_foreground` ' +
+      'first, because that build also reports boots in the background. Prime suspects: catalog network fetch + bundled Tafseer/translation DB imports ' +
       '(the #144 lazy-open lever) + Mushaf Skia/SQLite preload; verify `bundleFirstCatalog` + ' +
       '`deferMushafPreload` are in the build, and the device_tier context (is_low_ram). ' +
       'Field truth: ~95% stall at `boot_step=catalog-ready`. NOTE: if Android `release`/`dist` ' +
@@ -352,6 +353,9 @@ const sentry = createSentryClient(SENTRY);
 // number of events that carry the tag. Cached, so the lab gate and the enrich
 // step share one request for the `device` tag. A failed request throws and is
 // not cached; each caller decides what "unknown" means.
+// The counts are for the full life of the issue: Sentry ignores `statsPeriod`
+// on the issue tag endpoint (24h, 14d and no value give the same counts), so
+// the request sends none and the issue body says "all time" (#1608).
 const tagCache = new Map();
 async function fetchTag(issueId, key) {
   const k = `${issueId}:${key}`;
@@ -359,7 +363,7 @@ async function fetchTag(issueId, key) {
     const t = await sentry(
       `/organizations/${ORG}/issues/${issueId}/tags/${encodeURIComponent(
         key,
-      )}/?statsPeriod=${WINDOW}`,
+      )}/`,
     );
     tagCache.set(k, {
       values: (t.topValues || []).map(v => ({
@@ -484,7 +488,7 @@ ${collapsedBlock}
 | **Last seen** | ${i.lastSeen} |
 | **Culprit** | \`${i.culprit || '—'}\` |
 
-### Affected (last ${WINDOW})
+### Affected (all time)
 - **Environment:** ${topTagLine(tags, 'environment')}
 - **Release:** ${topTagLine(tags, 'release')}
 - **OS:** ${topTagLine(tags, 'os')}

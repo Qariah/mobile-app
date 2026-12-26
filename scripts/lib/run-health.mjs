@@ -32,7 +32,9 @@ export const SCHEDULE = {
   triage: '13:07', // cloud routine qariah-daily-triage
   drafts: '13:00', // local task qariah-daily-triage-fix-loop
   autoSprint: '15:00', // local task qariah-daily-auto-sprint
-  auditor: '21:30', // local task qariah-release-auditor (W47 retro: no alert for 11-14, 11-19)
+  // No `auditor`: the Release Auditor task is retired (owner, 2026-12-12, D1 A; the nightly
+  // build runs the audit). Retro 2026-W51: alert #1233 called it missing on 12-12, 12-14,
+  // 12-15, 12-16 and 12-17, and each digest counted it as one more L-020.
 };
 export const END_SLACK_MINUTES = 30;
 
@@ -117,7 +119,7 @@ export function dueDate(task, now, maxWallMinutes) {
  *
  * @param {object} o
  * @param {number} o.now ms
- * @param {{triage:number, drafts:number, autoSprint:number, auditor?:number}} o.maxWallMinutes
+ * @param {{triage:number, drafts:number, autoSprint:number}} o.maxWallMinutes
  *   a task with no number here is not checked
  * @param {?{body:string, createdAt:string}[]} o.mainComments comments on
  *   "Daily card", or null when that issue does not exist

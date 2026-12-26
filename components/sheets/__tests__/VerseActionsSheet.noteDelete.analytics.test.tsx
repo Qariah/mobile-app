@@ -29,6 +29,10 @@ jest.mock('../verse-actions/ShareContent', () => ({ShareContent: () => null}));
 jest.mock('../verse-actions/SimilarVersesContent', () => ({
   SimilarVersesContent: () => null,
 }));
+// @ai Upstream's sheet imports the dialog (and the theme store with it).
+jest.mock('../verse-actions/TranslationsDialog', () => ({
+  TranslationsDialog: () => null,
+}));
 jest.mock('../verse-actions/TranslationContent', () => ({
   TranslationContent: () => null,
 }));
@@ -38,6 +42,16 @@ jest.mock('../verse-actions/TafseerContent', () => ({
 jest.mock('../verse-actions/ThemeContent', () => ({ThemeContent: () => null}));
 jest.mock('../verse-actions/WBWContent', () => ({WBWContent: () => null}));
 jest.mock('../verse-actions/IrabContent', () => ({IrabContent: () => null}));
+// Upstream's word study panel loads react-native-reanimated.
+// The sheet's lists and footers as plain views (verse-actions/__mocks__).
+jest.mock('../verse-actions/sheetGestures');
+// Upstream's root search panel loads the Skia verse rows.
+jest.mock('../verse-actions/RootSearchContent', () => ({
+  RootSearchContent: () => null,
+}));
+jest.mock('../verse-actions/WordStudyContent', () => ({
+  WordStudyContent: () => null,
+}));
 jest.mock('../verse-actions/CommunityReflectionsContent', () => ({
   CommunityReflectionsContent: () => null,
 }));

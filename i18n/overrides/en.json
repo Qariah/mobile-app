@@ -96,6 +96,8 @@
       "askEveryTimeDescription": "Choose a qariah each time you play",
       "browseAll": "Browse All Qariahs",
       "browseAllDescription": "Search through our complete collection of qariahs",
+      "random": "Random Qariah",
+      "randomDescription": "Play each surah with a qariah picked at random",
       "subtitle": "Choose how you want to select qariahs when playing Surahs",
       "useDefault": "Use Default Qariah",
       "useDefaultDescription": "Always use your selected default qariah"
@@ -143,7 +145,12 @@
   },
   "player": {
     "reciterProfile": {
-      "thisReciter": "this qariah"
+      "thisReciter": "this qariah",
+      "downloadAll": {
+        "stoppedOnLeaveHint": "Open the qariah again to carry on."
+      },
+      "notFound": "Qariah not found",
+      "notFoundHint": "This qariah is not available in the app right now."
     },
     "a11y": {
       "openReciter": "Opens the qariah's profile"
@@ -198,6 +205,7 @@
     "selectReciter": {
       "browseAll": "Browse All Qariahs",
       "random": "Random Qariah",
+      "surahUnavailableHint": "Choose another qariah for it.",
       "title": "Select Qariah",
       "useDefault": "Use Default Qariah"
     },
@@ -212,6 +220,10 @@
       "verdict": {
         "nothing": "Qariah didn't hear the ayah."
       }
+    },
+    "wordView": {
+      "hafsNote": "Meanings, i'rab, morphology and rasm are for Hafs.",
+      "hafsNoteReadings": "Meanings, i'rab, morphology and rasm are for Hafs. Readings shows how {{rewayah}} reads it."
     }
   }
 }

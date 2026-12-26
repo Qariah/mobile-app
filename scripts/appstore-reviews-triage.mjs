@@ -14,7 +14,7 @@
 // Auth: the same ASC API key the release pipeline uses (see lib/asc-client.mjs).
 //
 // Run:
-//   set -a && source .env.local && set +a   # ASC key id/issuer (+ local .p8)
+//   settings: put ~/.claude/bin/qariah-run -C <this checkout> before each command   # ASC key id/issuer (+ local .p8)
 //   node scripts/appstore-reviews-triage.mjs --dry-run     # preview, files nothing
 //   node scripts/appstore-reviews-triage.mjs               # file issues
 //

@@ -57,6 +57,14 @@
 #               UX preview (config/qariahLabUxPreview.ts), and
 #               EXPO_PUBLIC_QARIAH_LAB_LANGUAGE=ar fixes the app language (#1479).
 #               Every build without --lab sets both variables empty.
+#   --internal-beta  mark the build as an internal beta (#1839): it sets
+#               EXPO_PUBLIC_QARIAH_INTERNAL_BETA=1, so the features that soak
+#               in the internal beta (config/qariahInternalBeta.ts, Goals) are
+#               on. The nightly build passes it for the Play internal track.
+#               Not with --prod or --upload=alpha|beta: those builds can reach
+#               real users. --upload=internal implies it. Every other build sets
+#               the variable empty. The archived files get an "-internal" suffix,
+#               and android-upload-play.sh sends such an AAB to the internal track only.
 #
 # Output:
 #   APK → android/app/build/outputs/apk/release/app-release.apk
@@ -106,6 +114,7 @@ CLEAN=false
 PROD_OVERRIDE=false
 PRELIVE_OVERRIDE=false
 LAB=false
+INTERNAL_BETA=false
 UPLOAD_TRACK=""
 for arg in "$@"; do
     case $arg in
@@ -124,6 +133,9 @@ for arg in "$@"; do
         --lab)
             LAB=true
             ;;
+        --internal-beta)
+            INTERNAL_BETA=true
+            ;;
         --upload=*)
             # Auto-invoke scripts/android-upload-play.sh after a successful
             # build. Implies --bundle (Play Console only accepts AABs).
@@ -132,7 +144,7 @@ for arg in "$@"; do
             ;;
         *)
             echo -e "${RED}❌ Unknown argument: $arg${NC}"
-            echo "Usage: ./scripts/android-archive.sh [--bundle] [--clean] [--prod|--prelive] [--lab] [--upload=<internal|alpha|beta>]"
+            echo "Usage: ./scripts/android-archive.sh [--bundle] [--clean] [--prod|--prelive] [--lab] [--internal-beta] [--upload=<internal|alpha|beta>]"
             exit 1
             ;;
     esac
@@ -164,6 +176,23 @@ if [ "$PROD_OVERRIDE" = true ] && [ "$PRELIVE_OVERRIDE" = true ]; then
     exit 1
 fi
 
+# @ai Qariah (#1839): an AAB for the internal track is an internal beta. An internal-beta
+# build must not be one that can reach real users: --prod is the public-beta and
+# production shape; alpha and beta are open tracks.
+[ "$UPLOAD_TRACK" = internal ] && INTERNAL_BETA=true
+if [ "$INTERNAL_BETA" = true ]; then
+    if [ "$PROD_OVERRIDE" = true ]; then
+        echo -e "${RED}❌ --internal-beta and --prod are mutually exclusive: a --prod build is a public-beta or production build.${NC}"
+        exit 1
+    fi
+    case "$UPLOAD_TRACK" in
+        alpha|beta)
+            echo -e "${RED}❌ --internal-beta cannot upload to the $UPLOAD_TRACK track. Use --upload=internal, or no upload.${NC}"
+            exit 1
+            ;;
+    esac
+fi
+
 if [ "$LAB" = true ] && [ "$BUNDLE" = true ]; then
     echo -e "${RED}❌ --lab builds a sideload APK only. A store build (--bundle / --upload) keeps telemetry.${NC}"
     exit 1
@@ -186,6 +215,20 @@ else
     QF_REASON="auto-detect: branch '$CURRENT_BRANCH' is not qariah-main → QF prelive"
 fi
 
+# @ai Qariah (#1763): the internal-beta AAB gets its own Play version code. Play keeps one file
+# for each code, and the release audit builds the public-beta AAB of the same commit. The
+# public beta keeps the number of the commit; the internal AAB takes the next one on a head of
+# qariah-main (the rule: scripts/lib/play-version-code.mjs). An AAB is internal when it has QF
+# prelive, or when --internal-beta marks it (#1839). A caller's BUILD_NUMBER wins.
+INTERNAL_CODE=""
+if [ "$BUNDLE" = true ] && [ -z "${BUILD_NUMBER:-}" ] &&
+    { [ "$QF_PROD" = false ] || [ "${INTERNAL_BETA:-false}" = true ]; }; then
+    if ! INTERNAL_CODE="$(node "$SCRIPT_DIR/play-version-code.mjs" internal)"; then
+        echo -e "${RED}❌ Cannot derive the version code of the internal AAB (see above). No build ran.${NC}"
+        exit 1
+    fi
+fi
+
 echo -e "${YELLOW}🤖 Android Release Archive Script${NC}"
 echo "===================================="
 echo -e "  Branch:    ${GREEN}$CURRENT_BRANCH${NC}"
@@ -200,9 +243,13 @@ if ! bash "$SCRIPT_DIR/apply-patches.sh" "$REPO_ROOT"; then
 fi
 
 # Pin Java 21 — Gradle + AGP in this project require Java 21 (NOT 25).
-# Mirrors package.json's "android" script. java_home -v 21 fails loudly
-# if Java 21 is not installed, which is the correct behavior.
-if JAVA_HOME_21="$(/usr/libexec/java_home -v 21 2>/dev/null)"; then
+# Mirrors package.json's "android" script. qariah_java_21 (scripts/lib/sandbox.sh) asks
+# java_home first; inside the Claude Code sandbox java_home finds nothing, so it then takes
+# a JAVA_HOME that is a Java 21, or a JDK 21 in the standard folders (#1643). No Java 21:
+# the build stops, which is the correct behavior.
+# shellcheck source=lib/sandbox.sh
+. "$REPO_ROOT/scripts/lib/sandbox.sh"
+if JAVA_HOME_21="$(qariah_java_21)"; then
     export JAVA_HOME="$JAVA_HOME_21"
     export PATH="$JAVA_HOME/bin:$PATH"
     echo -e "  Java:      ${GREEN}$JAVA_HOME${NC}"
@@ -210,6 +257,8 @@ else
     echo -e "${RED}❌ Java 21 not found. Install it (e.g. 'brew install --cask temurin@21').${NC}"
     exit 1
 fi
+# The proxy of the sandbox for Gradle and Node. No sandbox: no change.
+qariah_sandbox_setup
 
 # Load the settings so signingConfigs.release can read the keystore passwords
 # via System.getenv(...). The one loader exports each name: a value in the
@@ -239,7 +288,9 @@ echo -e "  Keystore:  ${GREEN}$STORE_FILE${NC}"
 
 if [ -z "${QARIAH_UPLOAD_STORE_PASSWORD:-}" ] || [ -z "${QARIAH_UPLOAD_KEY_PASSWORD:-}" ]; then
     echo -e "${RED}❌ QARIAH_UPLOAD_STORE_PASSWORD / _KEY_PASSWORD not found in the environment or .env.local.${NC}"
-    echo -e "${RED}   Restore .env.local from 1Password: node scripts/env-drift.mjs --restore=$REPO_ROOT/.env.local${NC}"
+    _main="$(git -C "$REPO_ROOT" worktree list --porcelain | awk '/^worktree /{print $2; exit}')"
+    echo -e "${RED}   Run it through ~/.claude/bin/qariah-run -C \"$REPO_ROOT\" (the 1Password vault), or restore the main checkout's file:${NC}"
+    echo -e "${RED}   node scripts/env-drift.mjs --restore=${_main:-$REPO_ROOT}/.env.local${NC}"
     exit 1
 fi
 
@@ -293,6 +344,17 @@ else
     export EXPO_PUBLIC_QARIAH_LAB_LANGUAGE=
 fi
 
+# @ai Qariah (#1839): the internal-beta build switch (config/qariahInternalBeta.ts).
+# Set after .env.local is sourced. Without --internal-beta it is empty (not unset:
+# Expo would load it again from .env.local), so a store build never gets it.
+if [ "$INTERNAL_BETA" = true ]; then
+    export EXPO_PUBLIC_QARIAH_INTERNAL_BETA=1
+    echo -e "  Internal beta: ${YELLOW}ON${NC} (--internal-beta) — internal-beta features such as Goals are on"
+else
+    export EXPO_PUBLIC_QARIAH_INTERNAL_BETA=
+    echo -e "  Internal beta: ${GREEN}OFF${NC} — internal-beta features such as Goals are off"
+fi
+
 # Assert version sync (app.config.js source-of-truth vs Info.plist +
 # android/app/build.gradle) BEFORE the expensive build. --fix auto-patches
 # the working tree on drift. Same step ios-archive.sh runs.
@@ -301,6 +363,18 @@ node "$SCRIPT_DIR/verify-version-sync.js" --fix || {
     echo -e "${RED}❌ Version sync patch failed — manual fix needed (see output above).${NC}"
     exit 1
 }
+
+# The internal AAB (#1763): stamp only the Android files with its code. The step above gave the
+# iOS files the number of the commit, which the iOS archive of this tree needs. The export
+# reaches Gradle and app.config.js, so the app shows the same number.
+if [ -n "$INTERNAL_CODE" ]; then
+    export BUILD_NUMBER="$INTERNAL_CODE"
+    echo -e "  Play code: ${GREEN}$INTERNAL_CODE${NC} (the internal AAB; the public beta of this commit keeps its own number)"
+    node "$SCRIPT_DIR/verify-version-sync.js" --platform=android --fix || {
+        echo -e "${RED}❌ Version sync patch failed for the internal version code.${NC}"
+        exit 1
+    }
+fi
 
 # Bundled fallback catalog freshness. The app shows assets/data/catalog.json on
 # a first launch with an empty cache; the ops console writes only the live R2
@@ -390,6 +464,14 @@ if [ "$BUNDLE" = true ]; then
         echo -e "${RED}❌ The AAB has no widget fonts. Deleted $AAB_PATH. Not uploading.${NC}"
         exit 1
     fi
+    # @ai Qariah (#1839): a mark file beside the tree's AAB says that it is an internal
+    # beta. android-upload-play.sh takes this AAB by default, and it refuses to send a
+    # marked AAB to any track but internal. Each build writes or removes the mark.
+    if [ "$INTERNAL_BETA" = true ]; then
+        echo "EXPO_PUBLIC_QARIAH_INTERNAL_BETA=1" > "$AAB_PATH.internal-beta"
+    else
+        rm -f -- "$AAB_PATH.internal-beta"
+    fi
 fi
 
 # Sprint 34 (S34.4, TECH_DEBT #141) — durable archive of every release APK.
@@ -439,6 +521,8 @@ ARCHIVE_SHA=$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo nog
 if mkdir -p "$RELEASES_DIR" 2>/dev/null; then
     ARCHIVE_SUFFIX=""
     [ "$LAB" = true ] && ARCHIVE_SUFFIX="-lab"
+    # @ai Qariah (#1839): an internal-beta build never has the name of a store candidate.
+    [ "$INTERNAL_BETA" = true ] && ARCHIVE_SUFFIX="${ARCHIVE_SUFFIX}-internal"
     ARCHIVED_APK="$RELEASES_DIR/qariah-${ARCHIVE_VN:-unknown}-${ARCHIVE_VC:-0}-${ARCHIVE_SHA}${ARCHIVE_SUFFIX}.apk"
     if cp "$APK_PATH" "$ARCHIVED_APK" 2>/dev/null; then
         echo -e "${GREEN}🗄  Durable archive: $ARCHIVED_APK${NC}"
@@ -458,6 +542,16 @@ if mkdir -p "$RELEASES_DIR" 2>/dev/null; then
     fi
 else
     echo -e "${YELLOW}⚠ Could not create $RELEASES_DIR (non-fatal).${NC}"
+fi
+
+# @ai Qariah (#1751): keep the JS source map beside the APK, and print one WARNING line
+# when Sentry does not have it (SENTRY_ALLOW_FAILURE hides a failed upload). Never fatal.
+if [ "${SENTRY_DISABLE_AUTO_UPLOAD:-}" != "true" ]; then
+    echo -e "\n${YELLOW}🔎 Checking the symbols in Sentry...${NC}"
+    node "$SCRIPT_DIR/sentry-symbols.mjs" after-build --platform=android \
+        --release="com.qariah.app@${ARCHIVE_VN:-unknown}+${ARCHIVE_VC:-0}" --dist="${ARCHIVE_VC:-0}" \
+        --map="$REPO_ROOT/android/app/build/generated/sourcemaps/react/release/index.android.bundle.map" \
+        --keep="$RELEASES_DIR/qariah-${ARCHIVE_VN:-unknown}-${ARCHIVE_VC:-0}-${ARCHIVE_SHA}.android.map.gz" || true
 fi
 
 echo -e "\n${GREEN}🎉 Build done!${NC}"

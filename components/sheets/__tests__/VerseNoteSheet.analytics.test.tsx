@@ -29,6 +29,18 @@ jest.mock('react-native-actions-sheet', () => {
     SheetManager: {hideAll: jest.fn()},
   };
 });
+// Upstream's sheet scroll view and footer use a gesture detector; the
+// harness of VerseNoteSheet.units.test.tsx stubs them the same way.
+jest.mock('@/components/sheets/SheetGestures', () => {
+  const ReactActual = jest.requireActual('react');
+  const {View} = jest.requireActual('react-native');
+  return {
+    SheetScrollView: (props: {children?: React.ReactNode}) =>
+      ReactActual.createElement(View, null, props.children),
+    SheetFooter: (props: {children?: React.ReactNode}) =>
+      ReactActual.createElement(View, {testID: 'sheet-footer'}, props.children),
+  };
+});
 jest.mock('@expo/vector-icons', () => ({Feather: () => null}));
 jest.mock('@/utils/toastUtils', () => ({showToast: jest.fn()}));
 jest.mock('@/hooks/useTheme', () => ({

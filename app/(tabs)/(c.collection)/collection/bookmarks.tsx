@@ -48,6 +48,7 @@ import {
   trackVerseBookmarkToggled,
   versesOfSaved,
 } from '@/services/analytics/verseAnnotationEvents'; // @ai TECH_DEBT #297
+import {useIsStackRoot} from '@/components/tablet/useIsStackRoot'; // @ai
 // @ai-end
 
 interface BookmarkData {
@@ -61,6 +62,10 @@ const BookmarksScreen = () => {
   const listBottomPadding = useLibraryListBottomPadding(); // @ai
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  // The iPad sidebar opens this as the first screen of the Collection stack.
+  // Back then has nothing to pop and used to switch to the Home tab, so the
+  // arrow is left out there, as the system header does on iPadOS 26. @ai
+  const isStackRoot = useIsStackRoot(); // @ai
   const {t} = useTranslation(['collection', 'common']);
   const nativeMenus = useNativeOptionsMenu(); // @ai
 
@@ -80,7 +85,9 @@ const BookmarksScreen = () => {
 
   const loadBookmarks = useCallback(async () => {
     try {
-      setLoading(true);
+      // @ai `loading` starts true and is not raised again: coming back from
+      // the mushaf refreshes the list in place instead of blanking it to
+      // "Loading…" and losing the scroll position.
       const allBookmarks = await verseAnnotationService.getAllBookmarks();
       const enriched = allBookmarks.map(bookmark => {
         const surah = getSurahById(bookmark.surahNumber);
@@ -221,17 +228,23 @@ const BookmarksScreen = () => {
         style={[styles.container, {backgroundColor: theme.colors.background}]}>
         {!USE_GLASS && (
           <View style={[styles.emptyHeader, {paddingTop: insets.top}]}>
-            <Pressable
-              style={styles.emptyHeaderBack}
-              onPress={() => router.back()}
-              hitSlop={8}>
-              <Feather
-                name="arrow-left"
-                size={moderateScale(22)}
-                color={theme.colors.text}
-                style={flipX}
-              />
-            </Pressable>
+            {/* @ai-start */}
+            {isStackRoot ? (
+              <View style={styles.emptyHeaderBack} />
+            ) : (
+              <Pressable
+                style={styles.emptyHeaderBack}
+                onPress={() => router.back()}
+                hitSlop={8}>
+                <Feather
+                  name="arrow-left"
+                  size={moderateScale(22)}
+                  color={theme.colors.text}
+                  style={flipX}
+                />
+              </Pressable>
+            )}
+            {/* @ai-end */}
             <Text style={[styles.emptyHeaderTitle, {color: theme.colors.text}]}>
               {t('common:terms.bookmarks')}
             </Text>
@@ -254,17 +267,23 @@ const BookmarksScreen = () => {
         style={[styles.container, {backgroundColor: theme.colors.background}]}>
         {!USE_GLASS && (
           <View style={[styles.emptyHeader, {paddingTop: insets.top}]}>
-            <Pressable
-              style={styles.emptyHeaderBack}
-              onPress={() => router.back()}
-              hitSlop={8}>
-              <Feather
-                name="arrow-left"
-                size={moderateScale(22)}
-                color={theme.colors.text}
-                style={flipX}
-              />
-            </Pressable>
+            {/* @ai-start */}
+            {isStackRoot ? (
+              <View style={styles.emptyHeaderBack} />
+            ) : (
+              <Pressable
+                style={styles.emptyHeaderBack}
+                onPress={() => router.back()}
+                hitSlop={8}>
+                <Feather
+                  name="arrow-left"
+                  size={moderateScale(22)}
+                  color={theme.colors.text}
+                  style={flipX}
+                />
+              </Pressable>
+            )}
+            {/* @ai-end */}
             <Text style={[styles.emptyHeaderTitle, {color: theme.colors.text}]}>
               {t('common:terms.bookmarks')}
             </Text>
@@ -296,7 +315,8 @@ const BookmarksScreen = () => {
       style={[styles.container, {backgroundColor: theme.colors.background}]}>
       <StatusBar barStyle="default" />
 
-      {!USE_GLASS && (
+      {/* Not at the stack root: nothing to go back to. @ai */}
+      {!USE_GLASS && !isStackRoot && (
         <RNAnimated.View
           style={[
             styles.fixedBackButton,

@@ -4,8 +4,16 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync, spawnSync} from 'node:child_process';
-import {existsSync, mkdtempSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import {homedir, tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {
@@ -15,6 +23,8 @@ import {
   parseEnvText,
   readEnvText,
   requireEnv,
+  resetVaultCache,
+  vaultFill,
 } from '../lib/env.mjs';
 
 const ENV_SH = join(
@@ -303,4 +313,221 @@ test('qariah_vault_load returns 1 with no map, no CLI, or QARIAH_VAULT=0', () =>
     assert.equal(out.status, 0, out.stderr);
     assert.equal(out.stdout.trim(), 'rc=1|unset', JSON.stringify(env));
   }
+});
+
+// --- Step 4: the vault fills what the files lack (secrets phase 4, #1836) -------
+
+// A fake CLI that counts its runs, then runs the fake `op`.
+const opCount = join(dir, 'op-count');
+const countingOp = file(
+  'counting-op',
+  ['#!/bin/bash', `echo run >>"${opCount}"`, `exec "${fakeOp}" "$@"`].join(
+    '\n',
+  ),
+);
+execFileSync('chmod', ['755', countingOp]);
+const runs = () =>
+  existsSync(opCount)
+    ? readFileSync(opCount, 'utf8').split('\n').filter(Boolean).length
+    : 0;
+
+// A git repository with copies of the loaders and no .env.local, so the default
+// file list reads nothing (the real main checkout is never read).
+const REPO = mkdtempSync(join(tmpdir(), 'qariah-env-repo-'));
+execFileSync('git', ['init', '-q', REPO]);
+mkdirSync(join(REPO, 'scripts', 'lib'), {recursive: true});
+for (const f of ['env.mjs', 'env.sh', 'asc-client.mjs', 'redact.mjs']) {
+  copyFileSync(join(dirname(ENV_SH), f), join(REPO, 'scripts', 'lib', f));
+}
+// A child process outside the test runner: no NODE_TEST_CONTEXT.
+const child = (code, env = {}) =>
+  spawnSync(process.execPath, ['--input-type=module', '-e', code], {
+    encoding: 'utf8',
+    env: {
+      PATH: process.env.PATH,
+      HOME: dir,
+      QARIAH_OP: countingOp,
+      QARIAH_ENV_OP: envOp,
+      ...env,
+    },
+  });
+const LIB = join(REPO, 'scripts', 'lib');
+
+test('vaultFill (force): fills the empty map names once a process; a set value wins; ~ is home', () => {
+  rmSync(opCount, {force: true});
+  resetVaultCache();
+  const env = {TWO: 'mine'};
+  const r = vaultFill({
+    env,
+    names: ['ONE', 'TWO', 'PATH_KEY', 'NOT_IN_MAP'],
+    op: countingOp,
+    map: envOp,
+    force: true,
+  });
+  assert.deepEqual(r, {asked: true, ok: true, set: ['ONE', 'PATH_KEY']});
+  assert.equal(env.ONE, 'vault-ONE');
+  assert.equal(env.TWO, 'mine');
+  assert.equal(env.PATH_KEY, join(homedir(), 'k', 'TILDE_KEY'));
+  assert.equal(env.NOT_IN_MAP, undefined);
+  const again = {};
+  assert.deepEqual(
+    vaultFill({
+      env: again,
+      names: ['TWO'],
+      op: countingOp,
+      map: envOp,
+      force: true,
+    }).set,
+    ['TWO'],
+  );
+  assert.equal(runs(), 1, 'one CLI run for the process');
+  resetVaultCache();
+});
+
+test('vaultFill: a failed CLI sets nothing; a test runner, QARIAH_VAULT=0 or no map name: no run', () => {
+  rmSync(opCount, {force: true});
+  resetVaultCache();
+  process.env.FAKE_OP_FAIL = '1';
+  const env = {};
+  try {
+    assert.deepEqual(
+      vaultFill({env, names: ['ONE'], op: countingOp, map: envOp, force: true}),
+      {asked: true, ok: false, set: []},
+    );
+  } finally {
+    delete process.env.FAKE_OP_FAIL;
+  }
+  assert.deepEqual(env, {});
+  resetVaultCache();
+  assert.equal(
+    vaultFill({env, names: ['ONE'], op: countingOp, map: envOp}).asked,
+    false,
+    'test runner',
+  );
+  process.env.QARIAH_VAULT = '0';
+  try {
+    assert.equal(
+      vaultFill({env, names: ['ONE'], op: countingOp, map: envOp, force: true})
+        .asked,
+      false,
+    );
+  } finally {
+    delete process.env.QARIAH_VAULT;
+  }
+  assert.equal(
+    vaultFill({
+      env,
+      names: ['NOT_IN_MAP'],
+      op: countingOp,
+      map: envOp,
+      force: true,
+    }).asked,
+    false,
+  );
+  assert.equal(runs(), 1, 'only the failed run');
+});
+
+test('loadEnv: with the default files and no file, the vault fills; QARIAH_ENV_FILES turns it off', () => {
+  rmSync(opCount, {force: true});
+  const code = `import {loadEnv} from '${join(LIB, 'env.mjs')}';
+    const e = {}; const r = loadEnv({env: e, names: ['ONE', 'NOT_IN_MAP']});
+    console.log(JSON.stringify({one: e.ONE ?? null, vault: r.vault ?? null, set: r.set}));`;
+  const on = child(code);
+  assert.equal(on.status, 0, on.stderr);
+  assert.deepEqual(JSON.parse(on.stdout), {
+    one: 'vault-ONE',
+    vault: 'answered',
+    set: ['ONE'],
+  });
+  const off = child(code, {QARIAH_ENV_FILES: ''});
+  assert.deepEqual(JSON.parse(off.stdout), {one: null, vault: null, set: []});
+  assert.equal(runs(), 1);
+});
+
+test('loadEnv into process.env sets QARIAH_VAULT_ASKED, and a child does not ask again', () => {
+  rmSync(opCount, {force: true});
+  const code = `import {loadEnv} from '${join(LIB, 'env.mjs')}';
+    import {execFileSync} from 'node:child_process';
+    loadEnv({names: ['ONE']});
+    const kid = execFileSync(process.execPath, ['--input-type=module', '-e',
+      "import {loadEnv} from '${join(
+        LIB,
+        'env.mjs',
+      )}'; const e = {}; loadEnv({env: e, names: ['TWO']}); console.log(e.TWO)"], {encoding: 'utf8'});
+    console.log(process.env.QARIAH_VAULT_ASKED + '|' + process.env.TWO + '|' + kid.trim());`;
+  const out = child(code);
+  assert.equal(out.status, 0, out.stderr);
+  assert.equal(out.stdout.trim(), '0|vault-TWO|vault-TWO');
+  assert.equal(runs(), 1);
+});
+
+test('ascKeySettings: the vault fills the key id and issuer that no file gives', () => {
+  const ascMap = file(
+    'asc.op',
+    [
+      'APP_STORE_CONNECT_API_KEY_ID=op://V/item/KID',
+      'APP_STORE_CONNECT_ISSUER_ID=op://V/item/ISS',
+    ].join('\n'),
+  );
+  const code = `import {ascKeySettings} from '${join(LIB, 'asc-client.mjs')}';
+    const s = ascKeySettings({env: {}});
+    console.log(JSON.stringify({keyId: s.keyId, issuer: s.issuer, from: s.from}));`;
+  const out = child(code, {QARIAH_ENV_OP: ascMap});
+  assert.equal(out.status, 0, out.stderr);
+  assert.deepEqual(JSON.parse(out.stdout), {
+    keyId: 'vault-KID',
+    issuer: 'vault-ISS',
+    from: {
+      APP_STORE_CONNECT_API_KEY_ID: 'vault',
+      APP_STORE_CONNECT_ISSUER_ID: 'vault',
+    },
+  });
+});
+
+test('env.sh qariah_load_env: no file → the vault once; a child shell does not ask again', () => {
+  rmSync(opCount, {force: true});
+  const out = sh(
+    `set -euo pipefail; . "${join(
+      LIB,
+      'env.sh',
+    )}"; qariah_load_env; echo "$ONE|$QARIAH_VAULT_ASKED|$QARIAH_ENV_SET"; bash -c '. "${join(
+      LIB,
+      'env.sh',
+    )}"; qariah_load_env TWO; echo "$TWO"'`,
+    {QARIAH_OP: countingOp, QARIAH_ENV_OP: envOp},
+  );
+  assert.equal(out.status, 0, out.stderr);
+  const [first, second] = out.stdout.trim().split('\n');
+  const [one, asked, set] = first.split('|');
+  assert.deepEqual(
+    [one, asked, set.split(' ').sort().join(' '), second],
+    ['vault-ONE', '0', 'ONE PATH_KEY TWO', 'vault-TWO'],
+  );
+  assert.equal(runs(), 1);
+});
+
+test('env.sh: QARIAH_ENV_FILES turns the vault step off; QARIAH_VAULT_ASKED=2 does not run the CLI', () => {
+  rmSync(opCount, {force: true});
+  const off = sh(
+    `. "${join(LIB, 'env.sh')}"; qariah_load_env; echo "[\${ONE:-}]"`,
+    {
+      QARIAH_OP: countingOp,
+      QARIAH_ENV_OP: envOp,
+      QARIAH_ENV_FILES: '',
+    },
+  );
+  assert.equal(off.stdout.trim(), '[]');
+  const failed = sh(
+    `. "${join(
+      LIB,
+      'env.sh',
+    )}"; rc=0; qariah_vault_load || rc=$?; echo "$rc|\${ONE:-}"`,
+    {
+      QARIAH_OP: countingOp,
+      QARIAH_ENV_OP: envOp,
+      QARIAH_VAULT_ASKED: '2',
+    },
+  );
+  assert.equal(failed.stdout.trim(), '2|');
+  assert.equal(runs(), 0);
 });

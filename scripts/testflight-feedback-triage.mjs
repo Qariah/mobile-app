@@ -25,7 +25,7 @@
 // Auth: the same ASC API key the release pipeline uses (see lib/asc-client.mjs).
 //
 // Run:
-//   set -a && source .env.local && set +a
+//   settings: put ~/.claude/bin/qariah-run -C <this checkout> before each command
 //   node scripts/testflight-feedback-triage.mjs --dry-run
 //   node scripts/testflight-feedback-triage.mjs
 //

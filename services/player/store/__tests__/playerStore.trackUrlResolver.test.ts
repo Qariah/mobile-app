@@ -1,13 +1,17 @@
 /**
- * @ai TECH_DEBT #276: a queued track gets its URL rebuilt when it loads.
+ * @ai TECH_DEBT #276: a queued track gets its URL chosen when it loads.
  *
- * The contract: loadTrackAtIndex asks the registered resolver for the URL,
- * writes a new URL into the queue BEFORE it calls loadTrack() (no await in
- * between, so play() never sees a load that is not running yet), and loads
- * the new URL. No resolver, a null answer or a throw keeps the queued URL.
+ * The contract since the 2026-11-25 upstream merge (upstream's form of the
+ * same fix): loadTrackAtIndex asks the registered resolver for the URL and
+ * loads it. The queue keeps the URL it was built with; the store remembers
+ * which URL the track was loaded from (loadedSource), so play() knows the
+ * player holds the track. A resolver that throws keeps the queued URL.
+ * (Qariah's earlier form wrote the new URL into the queue, and a null answer
+ * kept the queued one; upstream's resolver always answers a URL.)
  */
 
 const mockLoadTrack = jest.fn((_url: string) => Promise.resolve());
+const mockIsSourceReady = jest.fn((_url: string) => true);
 jest.mock('@/services/audio/ExpoAudioService', () => ({
   expoAudioService: {
     loadTrack: (url: string) => mockLoadTrack(url),
@@ -17,6 +21,7 @@ jest.mock('@/services/audio/ExpoAudioService', () => ({
     getDuration: jest.fn(() => 120),
     getIsLoaded: jest.fn(() => true),
     holdsSource: jest.fn(() => true),
+    isSourceReady: (url: string) => mockIsSourceReady(url),
     runningLoad: jest.fn(() => null),
     getCurrentTime: jest.fn(() => 0),
     getPosition: jest.fn(() => 0),
@@ -49,6 +54,7 @@ jest.mock('@sentry/react-native', () => ({
 }));
 
 import {usePlayerStore, setTrackUrlResolver} from '../playerStore';
+import {expoAudioService} from '@/services/audio/ExpoAudioService';
 import type {Track} from '@/types/audio';
 
 function makeTrack(id: string, url = `https://old.example.com/${id}.mp3`) {
@@ -70,52 +76,44 @@ describe('playerStore: the URL of a queued track is rebuilt at load (TECH_DEBT #
   beforeEach(() => {
     jest.clearAllMocks();
     usePlayerStore.getState().reset();
-    setTrackUrlResolver(null);
+    mockIsSourceReady.mockImplementation(() => true);
+    setTrackUrlResolver(t => t.url); // the store's default
   });
-  afterAll(() => setTrackUrlResolver(null));
+  afterAll(() => setTrackUrlResolver(t => t.url));
 
-  it('no resolver: the queued URL loads, as before', async () => {
+  it('the default resolver: the queued URL loads, as before', async () => {
     await usePlayerStore.getState().updateQueue([makeTrack('1')], 0);
     expect(mockLoadTrack).toHaveBeenCalledWith('https://old.example.com/1.mp3');
   });
 
-  it('a new URL goes into the queue before loadTrack() runs, and loads', async () => {
+  it('a new URL loads, the queue keeps its URLs, and play() knows the player holds it', async () => {
     setTrackUrlResolver(t => `https://new.example.com/${t.id}.mp3`);
-    const urlsAtLoad: string[][] = [];
-    mockLoadTrack.mockImplementationOnce(() => {
-      urlsAtLoad.push(queueUrls());
-      return Promise.resolve();
-    });
 
     await usePlayerStore
       .getState()
       .updateQueue([makeTrack('1'), makeTrack('2')], 0);
 
+    expect(mockLoadTrack).toHaveBeenCalledTimes(1);
     expect(mockLoadTrack).toHaveBeenCalledWith('https://new.example.com/1.mp3');
-    expect(urlsAtLoad).toEqual([
-      ['https://new.example.com/1.mp3', 'https://old.example.com/2.mp3'],
+    expect(queueUrls()).toEqual([
+      'https://old.example.com/1.mp3',
+      'https://old.example.com/2.mp3',
     ]);
 
-    // Next rebuilds the next track the same way.
+    // The player holds only the resolved URL. play() asks for that one, so
+    // it resumes and does not load the track again.
+    mockIsSourceReady.mockImplementation(
+      url => url === 'https://new.example.com/1.mp3',
+    );
+    await usePlayerStore.getState().play();
+    expect(mockLoadTrack).toHaveBeenCalledTimes(1);
+    expect(expoAudioService.play).toHaveBeenCalled();
+
+    // Next resolves the next track the same way.
     await usePlayerStore.getState().skipToNext();
     expect(mockLoadTrack).toHaveBeenLastCalledWith(
       'https://new.example.com/2.mp3',
     );
-    expect(queueUrls()).toEqual([
-      'https://new.example.com/1.mp3',
-      'https://new.example.com/2.mp3',
-    ]);
-  });
-
-  it('a null answer keeps the queued URL and writes nothing', async () => {
-    setTrackUrlResolver(() => null);
-    await usePlayerStore.getState().updateQueue([makeTrack('1')], 0);
-    const tracks = usePlayerStore.getState().queue.tracks;
-
-    await usePlayerStore.getState().skipToPrevious();
-
-    expect(mockLoadTrack).toHaveBeenCalledWith('https://old.example.com/1.mp3');
-    expect(usePlayerStore.getState().queue.tracks).toBe(tracks);
   });
 
   it('a resolver that throws keeps the queued URL', async () => {

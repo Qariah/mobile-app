@@ -1055,13 +1055,19 @@ test('decisionBody: each candidate with its size and command, and no home folder
 test('a real run below the low-water mark files one item, then waits a week', () => {
   const f = fixture();
   try {
-    // One candidate that the fake home holds: Xcode's module cache (du is 1 GB here).
+    // Two candidates in the fake home (du is 1 GB here): the Xcode archives, an owner item,
+    // and Xcode's module cache, a cache of janitor.selfClean (rule 1f). The owner item
+    // lists only the archives. Free space (20 GB) is above the 10 GB floor of this test,
+    // so rule 1f deletes nothing.
+    put(
+      join(f.home, 'Library', 'Developer', 'Xcode', 'Archives', 'a.xcarchive'),
+    );
     const run = () =>
       janitorRun({
         dryRun: false,
         paths: f.paths,
         policy: JANITOR_DEFAULTS,
-        floors: {build: 28},
+        floors: {build: 10},
         deps: f.deps,
         log: () => undefined,
         now: NOW,
@@ -1073,15 +1079,24 @@ test('a real run below the low-water mark files one item, then waits a week', ()
       f.state.filed[0].title,
       /^Disk: 1 deletes for the owner to choose/,
     );
-    assert.match(f.state.filed[0].body, /ModuleCache\.noindex/);
+    assert.match(f.state.filed[0].body, /Xcode\/Archives/);
+    assert.doesNotMatch(f.state.filed[0].body, /ModuleCache\.noindex/);
+    assert.ok(
+      !r1.report.some(c => /ModuleCache/.test(c.path)),
+      'a cache of janitor.selfClean is not an owner item',
+    );
     const r2 = run();
     assert.equal(r2.ask.filed, false);
     assert.match(r2.ask.why, /at most once in 7 d/);
     assert.equal(f.state.filed.length, 1);
     assert.ok(r1.notes.some(n => /simulator runtime probe failed/.test(n)));
     assert.ok(
-      existsSync(join(f.dd, 'ModuleCache.noindex')),
+      existsSync(join(f.home, 'Library', 'Developer', 'Xcode', 'Archives')),
       'a report item is never deleted',
+    );
+    assert.ok(
+      existsSync(join(f.dd, 'ModuleCache.noindex')),
+      'above the build floor rule 1f deletes no cache',
     );
   } finally {
     rmSync(f.base, {recursive: true, force: true});
@@ -1599,6 +1614,173 @@ test('1d: a dry run deletes nothing; at the target the run does nothing', async 
     assert.match(text, /30 GB free is at the target of 20 GB/);
   } finally {
     rmSync(g.base, {recursive: true, force: true});
+  }
+});
+
+// --- 1f: the self clean (owner, 2026-12-12, "go 6" on #1588) ----------------------------
+// On 12-11 the disk had 22 GB free against the 28 GB build floor, and the owner item #1588
+// listed the Jest cache, Xcode's module cache and the Gradle transforms (9.7 GB). The owner
+// approved: the janitor deletes them by itself below the build floor, with no owner reply.
+
+const runSelf = async (f, extra = {}) => {
+  const mod = await import('../disk-janitor.mjs');
+  const lines = [];
+  const r = mod.janitorRun({
+    noAsk: true,
+    paths: f.paths,
+    policy: {...JANITOR_DEFAULTS, selfClean: mod.SELF_CLEAN_DEFAULT},
+    floors: {build: 28, buildIos: 15},
+    deps: f.deps,
+    log: l => lines.push(l),
+    now: NOW,
+    ...extra,
+  });
+  return {r, text: lines.join('\n')};
+};
+
+test('1f: below the build floor the timer run deletes the caches of janitor.selfClean in order', async () => {
+  const f = deepFixture({startGB: 25});
+  try {
+    const {r, text} = await runSelf(f, {ifBelow: 40});
+    // 25 GB + three 1 GB caches = 28 GB, below the 33 GB goal: all three go, in order.
+    assert.deepEqual(f.calls.removed, [
+      f.p.jest,
+      f.p.moduleCache,
+      f.p.transforms,
+    ]);
+    assert.ok(existsSync(f.p.oldGradle), 'gradle-old is not in the list');
+    assert.equal(r.selfClean.length, 3);
+    assert.match(
+      text,
+      /rule 1f: 25 GB free is below the 28 GB build floor .* until 33 GB free/,
+    );
+    assert.match(
+      text,
+      /deleting the Jest cache, .*jest_dx \(1\.0 GB\) \(rule 1f\) — why:/,
+    );
+    assert.match(text, /rule 1f: 3 item\(s\), 3\.0 GB \(du\) freed; 0 kept/);
+    assert.equal(f.calls.rows.length, 0, 'only --target-gb records a row');
+    assert.ok(
+      !r.report.some(c => /jest_dx|ModuleCache|transforms/.test(c.path)),
+      'no self-clean cache is an owner item',
+    );
+    assert.ok(r.report.some(c => c.path === f.p.oldGradle));
+  } finally {
+    rmSync(f.base, {recursive: true, force: true});
+  }
+});
+
+test('1f: it stops at the goal and follows the order of the policy list', async () => {
+  const f = deepFixture({startGB: 27});
+  try {
+    const {r} = await runSelf(f, {
+      policy: {
+        ...JANITOR_DEFAULTS,
+        targetMarginGB: 1,
+        selfClean: ['gradle-transforms', 'jest', 'module-cache'],
+      },
+    });
+    // The goal is 28 + 1 = 29 GB: the transforms and the Jest cache cover the gap.
+    assert.deepEqual(f.calls.removed, [f.p.transforms, f.p.jest]);
+    assert.ok(existsSync(f.p.moduleCache));
+    assert.ok(
+      !r.report.some(c => /ModuleCache/.test(c.path)),
+      'a kept self-clean cache is still not an owner item',
+    );
+  } finally {
+    rmSync(f.base, {recursive: true, force: true});
+  }
+});
+
+test('1f: at or above the build floor, or in a dry run, no cache goes', async () => {
+  const f = deepFixture({startGB: 30});
+  try {
+    const {r, text} = await runSelf(f, {ifBelow: 40});
+    assert.deepEqual(f.calls.removed, []);
+    assert.deepEqual(r.selfClean, []);
+    assert.match(
+      text,
+      /30 GB free is not below the 28 GB build floor; no self clean/,
+    );
+  } finally {
+    rmSync(f.base, {recursive: true, force: true});
+  }
+  const g = deepFixture({startGB: 20});
+  try {
+    const {r, text} = await runSelf(g, {dryRun: true});
+    assert.deepEqual(g.calls.removed, []);
+    for (const d of Object.values(g.p)) assert.ok(existsSync(d));
+    assert.equal(r.selfClean.length, 3);
+    assert.match(text, /would delete the Jest cache, .* \(rule 1f\)/);
+  } finally {
+    rmSync(g.base, {recursive: true, force: true});
+  }
+});
+
+test('1f: a running Gradle, xcodebuild or Jest keeps its cache', async () => {
+  const f = deepFixture({startGB: 20});
+  try {
+    f.deps.gradleRuns = () => true;
+    f.deps.jestRuns = () => true;
+    const {text} = await runSelf(f);
+    assert.deepEqual(f.calls.removed, [f.p.moduleCache]);
+    assert.match(
+      text,
+      /kept the Jest cache, .* \(rule 1f\): a Jest process runs/,
+    );
+    assert.match(
+      text,
+      /kept the Gradle transforms, .* \(rule 1f\): a Gradle daemon or wrapper runs/,
+    );
+  } finally {
+    rmSync(f.base, {recursive: true, force: true});
+  }
+  const g = deepFixture({startGB: 20});
+  try {
+    g.deps.xcodebuildRuns = () => true;
+    const {text} = await runSelf(g);
+    assert.deepEqual(g.calls.removed, [g.p.jest, g.p.transforms]);
+    assert.match(
+      text,
+      /kept Xcode's shared module cache, .* \(rule 1f\): an xcodebuild runs/,
+    );
+  } finally {
+    rmSync(g.base, {recursive: true, force: true});
+  }
+});
+
+test('1f: a --target-gb run does not run the self clean (--tree returns before it)', async () => {
+  const f = deepFixture({startGB: 10});
+  try {
+    const {r, text} = await runSelf(f, {target: {gb: 11, label: '11 GB'}});
+    // 1d deletes one item (gradle-old) to reach 11 GB; 1f does not run.
+    assert.deepEqual(f.calls.removed, [f.p.oldGradle]);
+    assert.deepEqual(r.selfClean, []);
+    assert.doesNotMatch(text, /rule 1f: \d+ GB free|\(rule 1f\) — why/);
+  } finally {
+    rmSync(f.base, {recursive: true, force: true});
+  }
+});
+
+test('janitorPolicy: janitor.selfClean is a list of known cache kinds', async () => {
+  const {SELF_CLEAN_DEFAULT} = await import('../disk-janitor.mjs');
+  const text = readFileSync(
+    join(REPO, 'docs', 'operations', 'auto-sprint-policy.json'),
+    'utf8',
+  );
+  assert.deepEqual(janitorPolicy(text).janitor.selfClean, [
+    'jest',
+    'module-cache',
+    'gradle-transforms',
+  ]);
+  for (const bad of [['runtime'], 'jest', ['jest', 'jest'], [1]]) {
+    const r = janitorPolicy(
+      JSON.stringify({janitor: {selfClean: bad}, runLimits: {}}),
+    );
+    assert.deepEqual(r.janitor.selfClean, [...SELF_CLEAN_DEFAULT]);
+    assert.ok(
+      r.problems.some(p => /janitor\.selfClean must be a list/.test(p)),
+    );
   }
 });
 

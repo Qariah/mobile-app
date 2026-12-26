@@ -38,11 +38,22 @@ import {
   mountPumpState,
   startReturnFrameReport,
 } from '@/services/mountPump';
-import {qariahAnalytics} from '@/services/analytics/qariahEvents';
+import {
+  qariahAnalytics,
+  type ColdStartBeganProps,
+} from '@/services/analytics/qariahEvents';
 import {setPlaybackHealthEnabled} from '@/services/diagnostics/playbackHealth';
 import {enableDiagnostics, diagNav} from '@/services/diagnostics/diagnostics';
 import {takePreviousProcessStallRecord} from '@/services/diagnostics/mainThreadStallCount';
+import {
+  markPreviousIosExitReported,
+  previousIosExitProps,
+} from '@/services/diagnostics/iosExitRecord';
 import {consumePreviousIncompleteBoot} from '@/services/diagnostics/bootSentinel';
+import {
+  launchStateProps,
+  type LaunchStateProps,
+} from '@/services/diagnostics/launchState';
 import {consumeKilledPlayback} from '@/services/diagnostics/playbackSentinel';
 import {useDeepLinkWatchdog} from '@/services/diagnostics/deepLinkWatchdog';
 import {useDeepLinkColdStartReplay} from '@/services/diagnostics/deepLinkColdStartReplay';
@@ -246,16 +257,21 @@ function QariahPostConnectEffects(): null {
               prev_process_main_thread_stalls: prevStalls.stalls,
             }
           : {};
+      // @ai #301 — iOS: how the previous process ended (no new event).
+      const iosExitProps = previousIosExitProps();
       if (bootSplashExperiment.active) {
         // @ai ANR hotfix v2 (Android): add how the previous process ended.
         // The read waits for up to 2 s. The event fires once, also on error.
         let sent = false;
         const sendColdStartBegan = (
-          props: Parameters<typeof qariahAnalytics.trackColdStartBegan>[0],
+          props: Omit<ColdStartBeganProps, keyof LaunchStateProps>,
         ): void => {
           if (sent) return;
           sent = true;
-          qariahAnalytics.trackColdStartBegan(props);
+          qariahAnalytics.trackColdStartBegan({
+            ...props,
+            ...launchStateProps(),
+          });
         };
         void bootSplashExperiment
           .previousProcess()
@@ -271,19 +287,28 @@ function QariahPostConnectEffects(): null {
             sendColdStartBegan({
               platform: Platform.OS,
               ...stallProps,
+              ...iosExitProps,
               ...props,
               boot_risk: bootSplashExperiment.isEnrolled(),
             });
           })
           .catch(() => {
-            sendColdStartBegan({platform: Platform.OS, ...stallProps});
+            sendColdStartBegan({
+              platform: Platform.OS,
+              ...stallProps,
+              ...iosExitProps,
+            });
           });
       } else {
         qariahAnalytics.trackColdStartBegan({
           platform: Platform.OS,
+          ...launchStateProps(),
           ...stallProps,
+          ...iosExitProps,
         });
       }
+      // The event took the record (or consent dropped both together).
+      markPreviousIosExitReported();
     }
     const prev = consumePreviousIncompleteBoot();
     if (!prev) return;

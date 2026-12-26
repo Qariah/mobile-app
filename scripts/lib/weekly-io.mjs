@@ -13,10 +13,11 @@ import {
   cleanFailure,
   queueCancels,
   readMain,
+  soakIssueFailure,
   triageDays,
 } from './weekly-clean.mjs';
 
-// The approval is valid for 7 days and the clean window is 7 days, so 60 days of comments hold
+// The approval is valid for 7 days and the clean window is 2 days (D2), so 60 days of comments hold
 // every event that counts. A `hold prod` counts while it is inside this window.
 export const READ_DAYS = 60;
 
@@ -83,6 +84,32 @@ export function readAutoRule(tree) {
   }
 }
 
+/**
+ * The soak check of an auto public beta (owner, 2026-12-12, D2): no open `anomaly` or
+ * `incident:*` issue opened since its READY line. The labels come from
+ * `promotion.publicBetaAuto` of origin/qariah-main. → '' when clean, else the reason. Fails
+ * closed.
+ */
+export function autoSoakFailure({tree, ready}) {
+  let block;
+  try {
+    block = (JSON.parse(readMain(tree, POLICY_REL)).promotion || {})
+      .publicBetaAuto;
+  } catch (e) {
+    return `cannot read publicBetaAuto from origin/qariah-main: ${e.message}`;
+  }
+  return soakIssueFailure({
+    readyAt: ready && ready.at,
+    labels: block && block.unstableIssueLabels,
+    prefixes: block && block.unstableIssueLabelPrefixes,
+    issuesSince: since =>
+      ghApi(`repos/${GH_REPO}/issues`, {
+        query: {state: 'open', since},
+        paginate: true,
+      }),
+  });
+}
+
 /** The weekly rule of origin/qariah-main, or null (off, or not readable). */
 export function readWeeklyRule(tree) {
   return weeklyRule(readWeeklyBlock(tree));
@@ -99,6 +126,7 @@ export function weeklyClean({
   owner,
   events,
   block: override = null,
+  phase = 'start',
 }) {
   if (events && events.some(e => e.kind === 'queue-unread'))
     return {
@@ -124,6 +152,7 @@ export function weeklyClean({
       block,
       cleanDays: rule.cleanDays,
       triage: triageDays(comments, {owner, since: w.beta.at}),
+      phase,
       readFile: rel => readMain(tree, rel),
       issuesSince: since =>
         ghApi(`repos/${GH_REPO}/issues`, {

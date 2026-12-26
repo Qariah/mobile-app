@@ -14,7 +14,7 @@
 // run against a bad name fails deep inside the Maestro build with an
 // unhelpful error, so validate cheaply up front instead.
 //
-//   set -a && source .env.local && set +a
+//   settings: put ~/.claude/bin/qariah-run -C <this checkout> before each command
 //   node scripts/browserstack/validate-device-sets.mjs
 //
 // Exit 0 = every entry available. Exit 1 = at least one bad entry (prints

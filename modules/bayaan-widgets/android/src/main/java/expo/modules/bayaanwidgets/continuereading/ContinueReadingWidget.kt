@@ -88,7 +88,9 @@ class ContinueReadingWidget : GlanceAppWidget() {
     val short = WidgetSizes.isShort(size)
     if (size.width >= WidgetSizes.MEDIUM.width) {
       Row(root.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-        PageGlimpse(context, lastRead, surahName, GlanceModifier.width(if (short) 80.dp else 92.dp).fillMaxHeight())
+        // @ai Qariah (#1794): the frame width also sizes the Arabic bitmap inside it.
+        val glimpseWidth = ReadingGlimpse.frameWidthDp(short)
+        PageGlimpse(context, lastRead, surahName, glimpseWidth, GlanceModifier.width(glimpseWidth.dp).fillMaxHeight())
         Spacer(GlanceModifier.width(14.dp))
         Column(GlanceModifier.defaultWeight().fillMaxHeight()) {
           Eyebrow(eyebrow, ReadingColors.LABEL)
@@ -146,20 +148,24 @@ class ContinueReadingWidget : GlanceAppWidget() {
 
   /** A framed glimpse of the page: the surah name and its opening words. */
   @Composable
-  private fun PageGlimpse(context: Context, lastRead: WidgetLastRead?, surahName: String, modifier: GlanceModifier) {
+  private fun PageGlimpse(
+    context: Context, lastRead: WidgetLastRead?, surahName: String, widthDp: Float, modifier: GlanceModifier, // @ai
+  ) {
     val ink = if (isNightMode(context)) 0xFFF4F3EC.toInt() else 0xFF06151C.toInt()
     Column(
-      modifier.background(ReadingColors.RULE).cornerRadius(10.dp).padding(1.dp),
+      modifier.background(ReadingColors.RULE).cornerRadius(10.dp).padding(ReadingGlimpse.BORDER_DP.dp), // @ai
     ) {
       Column(
-        GlanceModifier.fillMaxSize().background(ReadingColors.BACKGROUND).cornerRadius(9.dp).padding(8.dp),
+        GlanceModifier.fillMaxSize().background(ReadingColors.BACKGROUND).cornerRadius(9.dp).padding(ReadingGlimpse.PADDING_DP.dp), // @ai
         horizontalAlignment = Alignment.CenterHorizontally,
       ) {
         Text(surahName, maxLines = 1, style = TextStyle(color = ReadingColors.LABEL, fontSize = 9.sp, fontWeight = FontWeight.Bold))
         Spacer(GlanceModifier.height(4.dp))
         val opening = lastRead?.openingText.orEmpty()
         if (opening.isNotEmpty()) {
-          ArabicText(context, opening, ArabicBitmap.QURAN_FONT, 74f, 64f, 14f, 9f, 4, center = true, color = ink)
+          // @ai Qariah (#1794): a fixed 74 dp bitmap was cropped at both edges in the 62 dp inside of the short frame.
+          ArabicText(context, opening, ArabicBitmap.QURAN_FONT, ReadingGlimpse.textWidthDp(widthDp), 64f, 14f, 9f, 4,
+            center = true, color = ink)
         }
       }
     }

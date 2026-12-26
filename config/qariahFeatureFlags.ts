@@ -8,8 +8,12 @@
  * `config/featureFlags.ts` in the 2026-10-24 divergence batch C1, with the same
  * values. Read them with `isQariahFeatureEnabled`.
  *
- * Status legend: `// v2` — the shipping state; `// permanent` — not coming back.
+ * Status legend: `// v2` — the shipping state; `// permanent` — not coming back;
+ * `// internal beta` — on only in a build that the archive scripts mark as an
+ * internal beta (`config/qariahInternalBeta.ts`).
  */
+import {isInternalBetaBuild} from './qariahInternalBeta';
+
 export const qariahFeatureFlags = {
   // ───────── Sprint 11 — Browse filter override ─────────
 
@@ -214,6 +218,27 @@ export const qariahFeatureFlags = {
    * the remote switch too.
    */
   backgroundMountPump: true, // v2; OFF until the PostHog flag `background_mount_pump` turns it on
+
+  // ───────── Goals MVP (work order #1839) — planning/ux/gamified-goals/ ─────────
+
+  /**
+   * Daily listen and read goals: the counters (services/goals/trackers.ts),
+   * the Today card on the Listen tab, the Goals screen and the Settings row.
+   * Off: no counter runs and no goals UI shows; the stored goals stay.
+   *
+   * On only in an internal-beta build (owner, 2026-12-20: soak Goals in the
+   * internal beta until Omar replies `go goals`). The Auditor marks a
+   * public-beta candidate that shows Goals NOT READY. To ship Goals to the
+   * public beta, set `true` here in a separate PR after `go goals`.
+   */
+  goals: isInternalBetaBuild(), // internal beta — off in the public beta and production
+
+  /**
+   * Sends read activity to Quran Foundation (POST activity-days) for a
+   * signed-in person (services/goals/sync.ts). Needs `goals`. The same
+   * internal-beta switch as `goals`.
+   */
+  goalsSync: isInternalBetaBuild(), // internal beta — off in the public beta and production
 } as const;
 
 export type QariahFeatureFlag = keyof typeof qariahFeatureFlags;

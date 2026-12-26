@@ -254,14 +254,16 @@ describe('globToRegExp and ignoredByPaths', () => {
 });
 
 describe('readPathsIgnore', () => {
-  it('reads the three docs-only gates from the workflow files, not PR contract', () => {
+  it('reads the docs-only gate from the workflow files, not PR contract', () => {
     const m = readPathsIgnore();
-    for (const wf of ['Lint & Typecheck', 'Test', 'Qariah checks'])
-      assert.ok(
-        m[wf]?.includes('planning/**'),
-        `${wf}: ${JSON.stringify(m[wf])}`,
-      );
+    assert.ok(
+      m['Qariah checks']?.includes('planning/**'),
+      JSON.stringify(m['Qariah checks']),
+    );
     assert.equal(m['PR contract'], undefined);
+    // #1843: Test and Lint & Typecheck do not run on a pull request any more.
+    assert.equal(m['Lint & Typecheck'], undefined);
+    assert.equal(m.Test, undefined);
   });
 });
 

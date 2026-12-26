@@ -4,13 +4,25 @@
 // issue, iOS/web, or a native throw) degrades to no-op / {} and NEVER throws into
 // the app. This is a report-only probe — it must be incapable of affecting the app.
 
-import type {HeapStats} from './src/QariahMemory.types';
+import type {
+  HeapStats,
+  IosExitRecord,
+  IosFootprint,
+} from './src/QariahMemory.types';
 
-export type {HeapStats} from './src/QariahMemory.types';
+export type {
+  HeapStats,
+  IosExitRecord,
+  IosFootprint,
+} from './src/QariahMemory.types';
 
 interface NativeShape {
   setEnabled(enabled: boolean): void;
   getHeapStats(): HeapStats;
+  // @ai #301 — iOS only; absent on Android and web.
+  getFootprint?(): IosFootprint;
+  takePreviousExit?(): Partial<IosExitRecord>;
+  clearPreviousExit?(): void;
   addListener(
     event: 'onMemoryPressure',
     cb: (stats: HeapStats) => void,
@@ -65,5 +77,39 @@ export function addMemoryPressureListener(cb: (stats: HeapStats) => void): {
         // There is no listener to remove.
       },
     };
+  }
+}
+
+// @ai #301 / TECH_DEBT #196 — the iOS exit probe (ios/QariahExitProbe.swift).
+// The functions exist on iOS only. Elsewhere they return null and do nothing.
+
+/** phys_footprint and the jetsam headroom now, or null (not iOS, or an error). */
+export function getIosFootprint(): IosFootprint | null {
+  try {
+    const r = native?.getFootprint?.();
+    return r && typeof r.footprint_mb === 'number' ? r : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The last sample of the previous iOS process, or null when there is none. */
+export function takePreviousIosExit(): IosExitRecord | null {
+  try {
+    const r = native?.takePreviousExit?.();
+    return r && r.v === 1 && typeof r.state === 'string'
+      ? (r as IosExitRecord)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Deletes the previous record, after the caller reported it. */
+export function clearPreviousIosExit(): void {
+  try {
+    native?.clearPreviousExit?.();
+  } catch {
+    /* report-only */
   }
 }

@@ -1,6 +1,8 @@
 // @ai Qariah (Lite step 1c): boot timing marks. The side-effect import loads
 // first (inlineRequires keeps it in place), so it times the JS start.
 import './services/diagnostics/bootMarks';
+// @ai Qariah (#1871): reads the AppState at JS start, before the router loads.
+import './services/diagnostics/launchState';
 import 'expo-router/entry';
 import {AppRegistry} from 'react-native';
 import {

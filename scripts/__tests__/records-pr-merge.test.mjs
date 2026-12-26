@@ -453,12 +453,8 @@ test('judgeRecordsPr: a digest-only PR with only the PR contract run is green', 
   const strict = {
     adopt: {
       ...policy.adopt,
-      requiredWorkflows: [
-        'Lint & Typecheck',
-        'Test',
-        'Qariah checks',
-        'PR contract',
-      ],
+      // #1843: the workflows that run on a PR into qariah-main.
+      requiredWorkflows: ['Qariah checks', 'PR contract'],
     },
   };
   const files = [{filename: 'planning/digests/2026-11-27.md', status: 'added'}];

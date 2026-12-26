@@ -209,3 +209,38 @@ keep the old behaviour. Both iOS and Android build the Skia JSI layer from
 Upstream: a candidate for `Shopify/react-native-skia` (not posted). Remove the
 patch at the first Skia version that installs `dispose` on the builder; the
 test `skia-paragraph-builder-dispose.test.ts` then passes without it.
+
+# @tilawa/core-v1 (Tilawa 2.1) follower
+
+`@tilawa+core-v1+2.1.0.patch` adds one line of code to `dist/engine/tracker.js`.
+Like 1.0.0-rc.1, 2.1.0 holds off a lock right after a phrase (the isti'adha, a basmala) ends,
+by `phraseCut`, an offset into the heard phonemes that only acquisition clears. When the first
+lock lands in the same 1 s acquisition cell as the end of such a phrase, the offset stays for
+the rest of the take. Every later lock found by search (after a jump, a misfit, or a basmala
+into a surah other than the next one) then waits until the search window holds enough phonemes
+past the offset, or never happens. `startLocal` now clears it with the rest of the acquisition
+state. The first lock is unchanged; after it, a lock waits only while a phrase or a repeat is
+in progress. `services/recitation/v1/__tests__/enginePatch.test.ts` replays such a take.
+
+Upstream 2.1.0 still has the same bug. On a later release, check whether it is fixed there
+before regenerating the patch. Make it as above, in a scratch git repo laid out as
+`node_modules/@tilawa/core-v1`.
+
+# react-native-actions-sheet drag threshold
+
+`react-native-actions-sheet+10.1.2.patch` raises the sheet's drag gesture
+from 5 pt to 10 pt of movement (`activeOffsetY` and `failOffsetX`). At 5 pt a
+small wobble during a tap on a button or a list row started a sheet drag, and
+the drag cancelled the tap. 10 pt is close to the distance a native scroll
+view waits for. Scrolling inside a sheet is linked to the drag through
+`components/sheets/SheetGestures.tsx`; this patch only changes when the drag
+starts. When upgrading the library, re-check that both offsets are still
+±5 upstream and regenerate the patch.
+
+# expo-modules-jsi in the Claude Code sandbox (Qariah)
+
+`expo-modules-jsi+58.0.21.patch` changes only `apple/scripts/build-xcframework.sh`. When the build
+runs inside an outer macOS sandbox, SwiftPM cannot start its own sandbox for `Package.swift`
+(`sandbox_apply: Operation not permitted`), so the patch then adds
+`-IDEPackageSupportDisableManifestSandbox=YES` to that `xcodebuild` call. With no outer sandbox the
+call is the same as before. When you upgrade Expo, make the patch again against the new version.

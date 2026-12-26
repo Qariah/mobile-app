@@ -16,6 +16,7 @@ import type {
   BootRiskReason,
   ColdStartBootProps,
 } from '@/services/bootSplash/bootSplashExperiment';
+import type {LaunchStateProps} from '@/services/diagnostics/launchState';
 import type {HighlightColor} from '@/types/verse-annotations';
 import {analyticsService} from './AnalyticsService';
 
@@ -173,8 +174,11 @@ export interface BootNotCompletedProps {
  *  fire 20x/session), so a `splash_hidden / app_opened` ratio massively
  *  over-reports hangs. `cold_start_began` fires exactly once per process at the
  *  first interactive render, so `splash_hidden | screen_content_rendered` over
- *  `cold_start_began` is the true cold-start completion rate. */
-export interface ColdStartBeganProps {
+ *  `cold_start_began` is the true cold-start completion rate.
+ *  A boot in the background sends it too (the iOS catalog task). Since #1871
+ *  the LaunchStateProps tell it apart: a person saw the start when
+ *  `launch_state` or `app_state` is not 'background'. */
+export interface ColdStartBeganProps extends LaunchStateProps {
   platform: string;
   /** @ai #217 — present only when the previous process that ran the native
    *  main-thread watchdog (Android, diagnostics cohort) left a readable record.
@@ -200,6 +204,21 @@ export interface ColdStartBeganProps {
   prev_process_known?: ColdStartBootProps['prev_process_known'];
   /** The device is enrolled as a boot risk at this start. */
   boot_risk?: boolean;
+  // @ai #301 — iOS only: the last sample of the previous iOS process
+  // (services/diagnostics/iosExitRecord.ts). RATE (platform = ios) = events
+  // with prev_ios_exit_class = X ÷ events with prev_ios_exit_class set,
+  // grouped by prev_ios_build.
+  prev_ios_exit_class?: string;
+  prev_ios_build?: string;
+  prev_ios_state?: string;
+  prev_ios_uptime_ms?: number;
+  prev_ios_footprint_mb?: number;
+  prev_ios_headroom_mb?: number;
+  prev_ios_peak_footprint_mb?: number;
+  prev_ios_min_headroom_mb?: number;
+  prev_ios_main_stall_ms?: number;
+  prev_ios_max_main_stall_ms?: number;
+  prev_ios_memory_warnings?: number;
 }
 
 /** @ai The `nonblocking_splash_v2` flag resolved in this process (Android only).
@@ -264,14 +283,18 @@ export interface ScreenContentRenderedProps {
 
 /** Splash actually hidden — success, carries time-to-interactive for charting a
  *  real TTI distribution per build / device tier. */
-export interface SplashHiddenProps {
+export interface SplashHiddenProps extends LaunchStateProps {
+  /** From JS start to the hide, the time in the background included. */
   tti_ms: number;
   platform: string;
 }
 
-/** Splash never hidden / app not interactive within the TTI budget. REPORT-ONLY:
- *  the watchdog does NOT force-reveal the app — it only fires this fault. */
-export interface SplashStalledProps {
+/** The splash was still up after the TTI budget (12 s) in front of a person.
+ *  The watchdog sends this fault, then it force-reveals the app (#53). */
+export interface SplashStalledProps extends LaunchStateProps {
+  /** The time that the app was in front with the splash up (#1871). Before
+   *  #1871 (events with no `app_state`): the time since JS start, the time in
+   *  the background included. */
   elapsed_ms: number;
   platform: string;
   /** The boot-splash mode of THIS process (Android only; see

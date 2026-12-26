@@ -122,14 +122,16 @@ it('starts at the page when no surah was asked for', () => {
   expect(mockHasSurah).toHaveBeenCalledWith('r1', 17);
 });
 
-it('keeps a range that the reader chose', () => {
+// Upstream (merged 2026-12-11): Play means the page on screen. A range left
+// in the store is cleared first, so the asked surah start still wins.
+it('drops a range left in the store and starts at the asked surah', () => {
   setAskedSurahStart({page: 293, verseKey: '18:1'});
   pressPlay({
     rewayatId: 'r1',
     reciterName: 'R',
     rangeStart: {surah: 17, ayah: 105},
   });
-  expect(startPlayback).toHaveBeenCalledWith(293, undefined);
+  expect(startPlayback).toHaveBeenCalledWith(293, '18:1');
 });
 
 it('opens the options when the reciter has no timings for the surah', () => {

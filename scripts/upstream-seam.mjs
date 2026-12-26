@@ -14,7 +14,7 @@
 //   node scripts/upstream-seam.mjs propose [--file=<path>] [--out=<path>] [--days=90]
 //
 // `record` reads a conflicted merge in the current worktree (after
-// `git merge --no-commit upstream/develop` failed): each conflict file, its
+// `git merge --no-commit upstream/main` failed): each conflict file, its
 // status, the lines each side changed since the merge base, the conflict hunks,
 // and the DIVERGENCE_LEDGER.md rows that name it. `--facts=<tsv>` reads the same
 // six columns from a file instead (file, status, ours, theirs, hunks, ledgerRows).
@@ -110,7 +110,7 @@ function liveFacts(ledger) {
   });
   if (!mergeHead)
     throw new Error(
-      'no merge in progress: run `git merge --no-commit upstream/develop` first, or pass --facts=<tsv>',
+      'no merge in progress: run `git merge --no-commit upstream/main` first, or pass --facts=<tsv>',
     );
   const base = git(['merge-base', 'HEAD', mergeHead]);
   const files = git(['diff', '--name-only', '--diff-filter=U'])
@@ -181,7 +181,7 @@ function record(o) {
       : liveFacts(ledger);
   if (o.clean && !o.upstream) throw new Error('--clean needs --upstream=<sha>');
   const upstream =
-    o.upstream || live.upstream || git(['rev-parse', 'upstream/develop']);
+    o.upstream || live.upstream || git(['rev-parse', 'upstream/main']);
   const base = live.base || git(['merge-base', MAIN, upstream]);
   const mainHead = git(['rev-parse', MAIN]);
   const commitsOut = git(

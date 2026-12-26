@@ -39,6 +39,10 @@ tags:
     timeout: 10000
 
 # 2. Kill the process. Session state is persisted; DK service state is not.
+#    A person force-quits from the app switcher, so the app leaves the foreground
+#    first. Without that step, a kill in the first 20 s counts as a launch death,
+#    and the next launch opens the tabs (#301, services/mushaf/readerLaunchGuard.ts).
+- pressKey: Home
 - stopApp
 
 # 3. Cold start WITHOUT clearState — restore must push back into the reader.

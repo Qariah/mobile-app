@@ -33,7 +33,7 @@
 // them as human/device investigations, not draft-a-code-fix candidates.
 //
 // Runs in CI (see .github/workflows/diagnostics-watch.yml) and locally:
-//   set -a && source .env.local && set +a   # POSTHOG_PERSONAL_API_TOKEN + _PROJECT_ID
+//   settings: put ~/.claude/bin/qariah-run -C <this checkout> before each command   # POSTHOG_PERSONAL_API_TOKEN + _PROJECT_ID
 //   node scripts/posthog-triage.mjs --dry-run     # preview, files nothing
 //   node scripts/posthog-triage.mjs               # file issues
 //
@@ -132,7 +132,7 @@ const WINDOW_PARSED = (() => {
 
 if (!TOKEN || !PROJECT) {
   console.error(
-    '❌ POSTHOG_PERSONAL_API_TOKEN and POSTHOG_PROJECT_ID must be set. Source .env.local or set the secrets.',
+    '❌ POSTHOG_PERSONAL_API_TOKEN and POSTHOG_PROJECT_ID must be set. Run it through ~/.claude/bin/qariah-run, or set the secrets.',
   );
   process.exit(2);
 }
@@ -501,7 +501,9 @@ async function main() {
         'prepare() may have finished but a gate (fonts/player/mushaf) never ' +
         'flipped, OR a true hang. Cross-check Sentry `splash-hide-timeout` extra ' +
         'for which gate flag (app_is_ready / fonts_loaded / player_ready / ' +
-        'mushaf_restore_handled) was still false.',
+        'mushaf_restore_handled) was still false. An iPhone build that sends no ' +
+        '`app_state` (before #1871) also counts boots in the background, which ' +
+        'nobody sees: check `in_foreground` in Sentry first.',
     },
   ];
 

@@ -14,6 +14,8 @@ const mockState = {
   playback: {state: 'paused', position: 0},
   queue: {tracks: [{id: 't1'}, {id: 't2'}], currentIndex: 0},
   loading: {trackLoading: false},
+  // Controls reads the repeat mode (upstream: Next stays on with Repeat All).
+  settings: {repeatMode: 'none'},
 };
 
 const mockActions = {
@@ -30,6 +32,12 @@ jest.mock('@/services/player/store/playerStore', () => {
   usePlayerStore.getState = () => mockState;
   return {usePlayerStore};
 });
+
+// Controls.tsx imports seekBy (upstream), which imports the audio service:
+// the native expo-audio module is not available under Jest.
+jest.mock('@/services/audio/ExpoAudioService', () => ({
+  expoAudioService: {getCurrentTime: () => 0, getDuration: () => 0},
+}));
 
 jest.mock('@/hooks/usePlayerActions', () => ({
   usePlayerActions: () => mockActions,

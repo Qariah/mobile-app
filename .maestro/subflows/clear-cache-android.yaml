@@ -8,6 +8,11 @@
 #     dialog, so a text tap on "Clear" hits the card button again. Tap the dialog button by id.
 #   - The "Success / Cache has been cleared. / OK" dialog stays open until a tap on "OK".
 #
+# Audio plays, so the floating mini player covers the bottom of each screen. Maestro reads a
+# row behind it as visible, and the tap on that row opens the full player. On 2026-12-20 the
+# new Goals row moved "Storage" behind the mini player and QP-08 failed 4 of 4 times (#1839).
+# So each scroll centers its row (`centerElement`) before the tap.
+#
 # iOS runs the same steps in its case script (`scripts/iphone-device-test.sh QP-08`).
 appId: com.qariah.app
 ---
@@ -15,15 +20,17 @@ appId: com.qariah.app
 - scrollUntilVisible:
     element: 'Storage'
     direction: DOWN
+    centerElement: true
 - tapOn: 'Storage'
 # The "Remove downloads" card has a "Remove" button; only the "Clear cache" card has "Clear".
 - scrollUntilVisible:
     element: 'Clear'
     direction: DOWN
+    centerElement: true
 - assertVisible: 'Clear cache'
 - tapOn: 'Clear'
 - extendedWaitUntil:
-    visible: '.*This will clear your cache.*'
+    visible: '.*This clears temporary files.*'
     timeout: 5000
 - tapOn:
     id: 'android:id/button1'

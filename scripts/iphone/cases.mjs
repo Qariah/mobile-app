@@ -68,6 +68,7 @@ async function openControlCenter(wda) {
     await wda.tapPoint(
       vertical ? x + width / 2 : x + (width * (slot - 0.5)) / count,
       vertical ? y + (height * (slot - 0.5)) / count : y + height / 2,
+      {node: pager}, // known from the tree above: the link guard reads no second tree
     );
     await sleep(1000);
   }
@@ -115,12 +116,22 @@ async function nowPlaying(wda) {
   };
 }
 
-/** Scrolls the screen down, then up, until the selector is on screen. */
-async function scrollTo(wda, selector, {maxSwipes = 6} = {}) {
+/**
+ * Scrolls the screen down, then up, until a tap can reach the selector. A row behind the
+ * floating mini player is in the tree, but a tap on it opens the full player, so the scroll
+ * goes on. On 2026-12-20 the new Goals row moved "Storage" there on the Pixel 3, and QP-08
+ * failed (#1839). @ai
+ */
+export async function scrollTo(
+  wda,
+  selector,
+  {maxSwipes = 6, settleMs = 800} = {},
+) {
   for (const dir of ['DOWN', 'UP']) {
     for (let i = 0; i <= maxSwipes; i += 1) {
-      if ((await wda.find(selector)).node) return;
-      const {screen} = await wda.snapshot({alerts: false});
+      const {node, nodes, screen} = await wda.find(selector);
+      const bar = node && findOne(nodes, {id: 'mini-player-bar'}, screen);
+      if (node && !(bar && center(node.rect).y >= bar.rect.y)) return;
       const x = screen.width / 2;
       const [y0, y1] = dir === 'DOWN' ? [0.7, 0.35] : [0.35, 0.7];
       await wda.swipe(
@@ -128,7 +139,7 @@ async function scrollTo(wda, selector, {maxSwipes = 6} = {}) {
         {x, y: screen.height * y1},
         0.3,
       );
-      await sleep(800);
+      await sleep(settleMs);
     }
   }
   throw new CaseFail(`not found after scrolling: ${selector}`);
@@ -574,8 +585,8 @@ export const CASES = {
     await scrollTo(wda, 'Storage, View and manage storage.*');
     await wda.tap('Storage, View and manage storage.*', {timeoutMs: 10000});
     await sleep(1500);
-    await scrollTo(wda, 'Clear cache');
     // The row has the title "Clear cache" and a button "Clear"; the dialog has "Clear" too.
+    await scrollTo(wda, 'Clear');
     await wda.tap('Clear', {timeoutMs: 10000});
     await sleep(1000);
     await ctx.shot('clear-dialog');

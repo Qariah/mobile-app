@@ -9,9 +9,16 @@ import {downloadSurah} from '@/services/downloadService';
 
 jest.mock('expo-file-system/legacy', () => ({
   documentDirectory: 'file:///docs/',
-  getInfoAsync: jest.fn(async () => ({exists: false})),
+  // Upstream's transfer: it writes `<file>.part`, checks the status and the
+  // size on disk, then renames the part to the real name.
+  getInfoAsync: jest.fn(async () => ({exists: true, size: 10})),
+  deleteAsync: jest.fn(async () => undefined),
+  moveAsync: jest.fn(async () => undefined),
   createDownloadResumable: jest.fn(() => ({
-    downloadAsync: async () => ({headers: {'Content-Length': '10'}}),
+    downloadAsync: async () => ({
+      status: 200,
+      headers: {'Content-Length': '10'},
+    }),
   })),
 }));
 
@@ -122,10 +129,14 @@ describe('downloadSurah', () => {
     const result = await downloadSurah(2, 'r-1', 'rw-1');
     expect(FileSystem.createDownloadResumable).toHaveBeenLastCalledWith(
       `${SERVER}/002-1-16.mp3`,
-      'file:///docs/002_r-1_rw-1.mp3',
+      'file:///docs/002_r-1_rw-1.mp3.part',
       {},
       expect.any(Function), // @ai the download always reports its bytes (failureTelemetry)
     );
+    expect(FileSystem.moveAsync).toHaveBeenLastCalledWith({
+      from: 'file:///docs/002_r-1_rw-1.mp3.part',
+      to: 'file:///docs/002_r-1_rw-1.mp3',
+    });
     expect(result.filePath).toBe('002_r-1_rw-1.mp3');
   });
 
@@ -133,10 +144,14 @@ describe('downloadSurah', () => {
     const result = await downloadSurah(18, 'r-1', 'rw-1');
     expect(FileSystem.createDownloadResumable).toHaveBeenLastCalledWith(
       `${SERVER}/018.mp3`,
-      'file:///docs/018_r-1_rw-1.mp3',
+      'file:///docs/018_r-1_rw-1.mp3.part',
       {},
       expect.any(Function), // @ai the download always reports its bytes (failureTelemetry)
     );
+    expect(FileSystem.moveAsync).toHaveBeenLastCalledWith({
+      from: 'file:///docs/018_r-1_rw-1.mp3.part',
+      to: 'file:///docs/018_r-1_rw-1.mp3',
+    });
     expect(result.filePath).toBe('018_r-1_rw-1.mp3');
   });
 });

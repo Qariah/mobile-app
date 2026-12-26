@@ -7,12 +7,8 @@ import React, {
   useImperativeHandle,
   forwardRef,
 } from 'react';
-import {View, useWindowDimensions} from 'react-native'; // @ai
-import {
-  FlashList,
-  type FlashListRef,
-  type ListRenderItemInfo,
-} from '@shopify/flash-list';
+import {View} from 'react-native';
+import {FlashList, type FlashListRef} from '@shopify/flash-list';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {moderateScale, verticalScale} from '@/utils/scale';
 import {useTheme} from '@/hooks/useTheme';
@@ -30,6 +26,7 @@ import {
   enhancedVersesBySurah,
   type EnhancedVerse,
 } from '@/utils/enhancedVerseData';
+import {useEnhancedVersesVersion} from '@/utils/enhancedVersesVersion'; // @ai
 import {VerseItem} from '@/components/player/v2/PlayerContent/QuranView/VerseItem';
 import {
   useMushafPlayerStore,
@@ -40,9 +37,10 @@ import SurahDivider from '@/components/player/v2/PlayerContent/QuranView/SurahDi
 import BasmalaHeader from '@/components/player/v2/PlayerContent/QuranView/BasmalaHeader';
 import {getTranslationName} from '@/utils/translationLookup';
 import {getAllahNameHighlightColorHex} from '@/constants/mushafAllahHighlight';
-import {readingListSidePadding} from '../readerListKey'; // @ai Sprint 52 Task 8
-import {screenTreeIsRTL, sideInsetsFor} from '../readerSideInsets'; // @ai Qariah (TECH_DEBT #386)
-import {listStartIndex} from './listStartIndex'; // @ai TECH_DEBT #411
+import {
+  VERTICAL_READER_VIEWABILITY, // @ai
+  readingColumnPadding, // @ai
+} from '../constants';
 // @ai-start
 import {useRewayahVerseUnits} from '@/hooks/useRewayahVerseUnits';
 import {useFirstContent} from '@/hooks/useFirstContent';
@@ -54,6 +52,10 @@ import {usePlaybackBand} from '../skia/playbackBand';
 import {buildUnitListModel, type UnitListModel} from './mushafVerseUnitRows';
 import {VerseUnitsPending} from './VerseUnitsPending';
 import {useRecitedVerseKey} from '@/store/recitationTrackingStore';
+import {useMushafVerseSelectionStore} from '@/store/mushafVerseSelectionStore';
+import {selectedRowKeys} from './selectedRowKeys';
+import {screenTreeIsRTL, sideInsetsFor} from '../readerSideInsets'; // @ai Qariah (TECH_DEBT #386)
+import {listStartIndex} from './listStartIndex'; // @ai TECH_DEBT #411
 
 const NO_KEYS: readonly string[] = Object.freeze([]);
 
@@ -79,9 +81,20 @@ type ContinuousListItem =
 
 // Build the flat list once at module scope
 let cachedItems: ContinuousListItem[] | null = null;
+// @ai-start
+// The verse arrays `cachedItems` was built from. Applying another
+// translation (rebuildEnhancedVerses) replaces every surah's array, and the
+// list is then built again; kept forever, it showed the old translation's
+// text under the new one's name for the rest of the session.
+let cachedContent: EnhancedVerse[] | undefined;
+// @ai-end
 
 function buildContinuousListItems(): ContinuousListItem[] {
-  if (cachedItems) return cachedItems;
+  // @ai-start
+  if (cachedItems && cachedContent === enhancedVersesBySurah[1]) {
+    return cachedItems;
+  }
+  // @ai-end
 
   const items: ContinuousListItem[] = [];
   for (const surah of surahData) {
@@ -100,6 +113,7 @@ function buildContinuousListItems(): ContinuousListItem[] {
   }
 
   cachedItems = items;
+  cachedContent = enhancedVersesBySurah[1]; // @ai
   return items;
 }
 
@@ -173,11 +187,10 @@ interface ContinuousListViewProps {
   onCurrentPageChange?: (page: number) => void;
   // @ai-start
   /**
-   * The list's measured width on iPad, where the text also sits in a centred
-   * reading column. Phones leave it out and keep the launch-time screen
-   * width.
+   * The list's live width. Where it is wider than the reading column (iPad,
+   * a phone in landscape) the text sits in a centred column.
    */
-  width?: number;
+  width: number;
   /** Whether a tap on the status bar scrolls back to the start. Default on. */
   scrollsToTop?: boolean;
   /**
@@ -243,12 +256,16 @@ const ContinuousListView = forwardRef<
     const unitsRewayah = mushafRewayah === 'hafs' ? null : mushafRewayah;
     const {units: verseUnits, status: verseUnitsStatus} =
       useRewayahVerseUnits(unitsRewayah);
+    // Counts rebuilds of the verse data: the rows are built again when
+    // another translation has been applied.
+    const versesVersion = useEnhancedVersesVersion();
     const unitList = useMemo<UnitListModel | null>(
       () =>
         unitsRewayah && verseUnits?.rewayah === unitsRewayah
           ? buildUnitListModel(verseUnits)
           : null,
-      [unitsRewayah, verseUnits],
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      [unitsRewayah, verseUnits, versesVersion],
     );
     // The follow-along band as rows of the rewayah: the band the mushaf
     // pages paint (verse-units contract 4.2), e.g. a Warsh reciter on Warsh
@@ -263,6 +280,25 @@ const ContinuousListView = forwardRef<
             )
           : NO_KEYS,
       [unitList, playbackBand],
+    );
+    // The verse a jump took the reader to (a search result, a bookmark, a
+    // link) is selected in the mushaf's selection store; the rows only read
+    // the verse list's own store, so the list scrolled to it with nothing
+    // lit. Its rows are lit as on the mushaf pages.
+    const selectedVerseKeys = useMushafVerseSelectionStore(
+      s => s.selectedVerseKeys,
+    );
+    const selectedRewayah = useMushafVerseSelectionStore(
+      s => s.selectedRewayah,
+    );
+    const selectedKeys = useMemo(
+      () =>
+        selectedRowKeys(
+          unitList ? shownVerseUnitsOf(unitList.units) : null,
+          selectedRewayah,
+          selectedVerseKeys,
+        ),
+      [unitList, selectedRewayah, selectedVerseKeys],
     );
     // For the stable viewability callback below.
     const unitListRef = useRef(unitList);
@@ -378,26 +414,20 @@ const ContinuousListView = forwardRef<
     const fontMgr = isDK ? subscribedFontMgr : null;
     const indexedTajweedData = useTajweedStore(s => s.indexedTajweedData);
 
-    const items = useMemo(() => buildContinuousListItems(), []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const items = useMemo(() => buildContinuousListItems(), [versesVersion]); // @ai
 
-    // @ai TECH_DEBT #278: the live window width, so the rows follow a rotation.
-    const {width: windowWidth} = useWindowDimensions();
-    const sidePadding =
-      width === undefined ? moderateScale(8) : readingListSidePadding(width); // @ai — the list key's column too
-    // @ai-start TECH_DEBT #386: on a phone the list keeps out of the side
-    // navigation bar and the cutouts, as the other three modes do (#377).
-    // A tablet passes its measured pane in `width` and keeps its column.
-    const sideInsets =
-      width === undefined
-        ? {left: insets.left, right: insets.right}
-        : {left: 0, right: 0};
+    // From the live width, never the width the app launched with: in phone
+    // landscape the surah dividers and basmala stayed portrait-sized.
+    // @ai-start Qariah (TECH_DEBT #386): the list keeps out of the side
+    // navigation bar and the cutouts (a phone in landscape), as the other
+    // three modes do (#377); a tablet pane has no side insets.
+    const sideInsets = {left: insets.left, right: insets.right};
     const sideInsetStyle = sideInsetsFor(sideInsets, screenTreeIsRTL());
-    const contentWidth =
-      (width ?? windowWidth) -
-      sidePadding * 2 -
-      sideInsets.left -
-      sideInsets.right;
+    const innerWidth = width - sideInsets.left - sideInsets.right;
     // @ai-end
+    const sidePadding = readingColumnPadding(innerWidth, moderateScale(8)); // @ai #386
+    const contentWidth = innerWidth - sidePadding * 2; // @ai #386
 
     // Load annotations for visible surahs
     const loadAnnotationsForSurah = useVerseAnnotationsStore(
@@ -487,7 +517,7 @@ const ContinuousListView = forwardRef<
     );
 
     const renderItem = useCallback(
-      ({item}: ListRenderItemInfo<ContinuousListItem>) => {
+      ({item}: {item: ContinuousListItem}) => {
         if (item.type === 'surah_header') {
           return (
             <View>
@@ -550,6 +580,9 @@ const ContinuousListView = forwardRef<
             wbwShowTransliteration={wbwShowTransliteration}
             // @ai — the row is this rewayah verse (label, text, actions)
             unitRow={isVerseUnitRow(item.verse) ? item.verse : undefined}
+            // @ai — the verse a jump took the reader to; unset otherwise, so
+            // the row's props stay exactly as before (readingViews.hafsGolden)
+            selected={selectedKeys.includes(item.verse.verse_key) || undefined}
           />
         );
       },
@@ -572,6 +605,7 @@ const ContinuousListView = forwardRef<
         playbackVerseKeys, // @ai
         basmalaSurah, // @ai
         bandKeys, // @ai
+        selectedKeys, // @ai
         isPlaying,
         translationName,
         selectedTranslationId,
@@ -622,9 +656,7 @@ const ContinuousListView = forwardRef<
         }}
         data={unitList ? unitList.items : items} // @ai
         renderItem={renderItem}
-        extraData={`${(unitList ? bandKeys : playbackVerseKeys).join(
-          ',',
-        )}-${arabicTextWeight}-${showAllahNameHighlight}-${allahNameHighlightColor}`} // @ai
+        extraData={`${(unitList ? bandKeys : playbackVerseKeys).join(',')}-${selectedKeys.join(',')}-${arabicTextWeight}-${showAllahNameHighlight}-${allahNameHighlightColor}-${versesVersion}`} // @ai
         getItemType={getItemType}
         keyExtractor={keyExtractor}
         initialScrollIndex={initialScrollIndex}
@@ -636,7 +668,7 @@ const ContinuousListView = forwardRef<
         showsVerticalScrollIndicator={false}
         scrollsToTop={scrollsToTop}
         onViewableItemsChanged={onViewableItemsChanged}
-        viewabilityConfig={{itemVisiblePercentThreshold: 50}}
+        viewabilityConfig={VERTICAL_READER_VIEWABILITY}
         onLoad={handleListLoad} // @ai
       />
     );

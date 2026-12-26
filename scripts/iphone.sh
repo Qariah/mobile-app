@@ -7,4 +7,7 @@
 #   scripts/with-device-lock.sh --serial=<udid> --label="<what>" -- bash
 set -euo pipefail
 ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
+# shellcheck source=lib/sandbox.sh
+. "$ROOT/scripts/lib/sandbox.sh"
+qariah_iphone_needs_no_sandbox || exit 2
 exec node "$ROOT/scripts/iphone/cli.mjs" "$@"

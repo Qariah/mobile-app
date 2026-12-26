@@ -24,7 +24,8 @@ import {Buffer} from 'node:buffer';
 import crypto from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {homedir} from 'node:os';
-import {envLocalFiles, readEnvText} from './env.mjs';
+import {envLocalFiles, readEnvText, vaultFill} from './env.mjs';
+import {redactSecrets} from './redact.mjs';
 
 /** The names of the App Store Connect key settings. */
 export const ASC_KEY_VARS = Object.freeze({
@@ -50,9 +51,10 @@ export {envLocalFiles, readEnvText};
  */
 export function ascKeySettings({
   env = process.env,
-  files = envLocalFiles(),
+  files: givenFiles,
   read = p => readFileSync(p, 'utf8'),
 } = {}) {
+  const files = givenFiles ?? envLocalFiles();
   const names = Object.values(ASC_KEY_VARS);
   const found = {};
   const from = {};
@@ -78,6 +80,20 @@ export function ascKeySettings({
       }
     }
   }
+  // Secrets phase 4: with the default files, the vault fills a missing key id or
+  // issuer (scripts/lib/env.mjs vaultFill; one request, once a process).
+  const {keyId, issuer} = ASC_KEY_VARS;
+  if (
+    givenFiles === undefined &&
+    process.env.QARIAH_ENV_FILES === undefined &&
+    !(found[keyId] && found[issuer])
+  ) {
+    const got = {...found};
+    for (const n of vaultFill({env: got, names}).set) {
+      found[n] = got[n];
+      from[n] = 'vault';
+    }
+  }
   return {
     keyId: found[ASC_KEY_VARS.keyId],
     issuer: found[ASC_KEY_VARS.issuer],
@@ -94,7 +110,7 @@ export function ascJwtFromSettings(settings = ascKeySettings()) {
     throw new Error(
       `No App Store Connect key. Looked in: the environment, ${
         settings.files.join(', ') || '.env.local'
-      }. ` +
+      }, the 1Password vault. ` +
         `Set ${ASC_KEY_VARS.keyId} and ${ASC_KEY_VARS.issuer} in one of them.`,
     );
   }
@@ -157,6 +173,9 @@ export function ascJwt({
 
 // An error from ascGet has `status` (the HTTP status) and `path` (the path with no
 // query). A network error (no answer) has no status and `network: true`.
+// Each error text goes through redactSecrets (scripts/lib/redact.mjs): the JWT,
+// an Authorization value and any JWT-shaped string become [REDACTED] (thread
+// retro 2026-12-13, lesson 20: an ascGet error printed an ASC JWT). @ai
 export async function ascGet(path, jwt, {fetchImpl = fetch} = {}) {
   const where = path.split('?')[0];
   let r;
@@ -166,7 +185,9 @@ export async function ascGet(path, jwt, {fetchImpl = fetch} = {}) {
     });
   } catch (e) {
     const err = new Error(
-      `ASC network error on ${where}: ${String(e?.message || e).slice(0, 300)}`,
+      `ASC network error on ${where}: ${redactSecrets(String(e?.message || e), {
+        values: [jwt],
+      }).slice(0, 300)}`,
     );
     err.network = true;
     err.path = where;
@@ -177,7 +198,9 @@ export async function ascGet(path, jwt, {fetchImpl = fetch} = {}) {
     const msg =
       body.errors?.[0]?.detail || body.errors?.[0]?.title || `HTTP ${r.status}`;
     const err = new Error(
-      `ASC ${r.status} on ${where}: ${String(msg).slice(0, 300)}`,
+      `ASC ${r.status} on ${where}: ${redactSecrets(String(msg), {
+        values: [jwt],
+      }).slice(0, 300)}`,
     );
     err.status = r.status;
     err.path = where;
@@ -246,7 +269,9 @@ export async function ascPost(path, data, jwt) {
     const msg =
       body.errors?.[0]?.detail || body.errors?.[0]?.title || `HTTP ${r.status}`;
     throw new Error(
-      `ASC ${r.status} on POST ${path}: ${String(msg).slice(0, 300)}`,
+      redactSecrets(`ASC ${r.status} on POST ${path}: ${String(msg)}`, {
+        values: [jwt],
+      }).slice(0, 400),
     );
   }
   return body;

@@ -299,6 +299,52 @@ test('storeBuilds: internal from the beta app and the internal track, public fro
   assert.deepEqual(storeBuilds(undefined).internal, []);
 });
 
+test('storeBuilds: the internal Play code of a build is the row of that build (#1763)', () => {
+  const store = (ios, android) => ({
+    ios: {
+      beta: ios.map(build => ({
+        build,
+        version: '3.2.5',
+        internal: 'IN_BETA_TESTING',
+      })),
+    },
+    android: {internal: [{versionCodes: android, status: 'completed'}]},
+  });
+  const rows = (s, lines) =>
+    storeBuilds(s, {lines}).internal.map(x => [
+      x.build,
+      x.ios,
+      x.android,
+      x.by,
+    ]);
+  const run = [{task: 'autoSprint', status: 'DONE', build: '6331'}];
+  assert.deepEqual(rows(store(['6331'], ['6332']), run), [
+    ['6331', 'in internal testing', 'live', 'auto-sprint'],
+  ]);
+  // The iOS upload is not there yet: the run line names the build.
+  assert.deepEqual(rows(store([], ['6332']), run), [
+    ['6331', null, 'live', 'auto-sprint'],
+  ]);
+  // The same number on both stores, and a code with no pair, do not move.
+  assert.deepEqual(rows(store(['6340', '6339'], ['6340'])), [
+    ['6340', 'in internal testing', 'live', 'hand'],
+    ['6339', 'in internal testing', null, 'hand'],
+  ]);
+  assert.deepEqual(rows(store(['6331'], ['6400'])), [
+    ['6400', null, 'live', 'hand'],
+    ['6331', 'in internal testing', null, 'hand'],
+  ]);
+  // The public beta keeps the number of the commit.
+  const pub = storeBuilds({
+    ios: {app: [{build: '6331', external: 'IN_BETA_TESTING'}]},
+    android: {beta: [{versionCodes: ['6332'], status: 'completed'}]},
+  }).public;
+  assert.deepEqual(
+    pub.map(x => x.build),
+    ['6332', '6331'],
+  );
+});
+
 test('rolloutPlatforms: the newest iOS build of the file, the live card lines', () => {
   const rollout = {
     active: true,

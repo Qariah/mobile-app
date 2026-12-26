@@ -232,19 +232,24 @@ import ReadingPageView from '../ReadingPageView';
 import {useMushafPlayerStore} from '@/store/mushafPlayerStore';
 import {useMushafSettingsStore} from '@/store/mushafSettingsStore';
 import {moderateScale} from '@/utils/scale'; // @ai (Pass D: the component's scale)
+import {
+  READING_COLUMN_MAX_WIDTH,
+  readingColumnPadding,
+} from '@/components/mushaf/constants'; // @ai
 
 declare const global: {IS_REACT_ACT_ENVIRONMENT?: boolean};
 global.IS_REACT_ACT_ENVIRONMENT = true;
 
 let renderer: TestRenderer.ReactTestRenderer | null = null;
 
-const views: Record<string, () => React.JSX.Element> = {
-  ContinuousListView: () => (
+const views: Record<string, (width?: number) => React.JSX.Element> = {
+  ContinuousListView: (width = 390) => (
     <ContinuousListView
       textColor="#111111"
       labelColor="#666666"
       borderColor="#cccccc"
       initialPage={2}
+      width={width} // @ai
     />
   ),
   ReadingPageView: () => (
@@ -259,6 +264,7 @@ const views: Record<string, () => React.JSX.Element> = {
       cardColor="#ffffff"
       bgColor="#ffffff"
       isBookLayout={false}
+      pageSize={{width: 390, height: 844}} // @ai
     />
   ),
 };
@@ -364,7 +370,9 @@ describe.each(Object.keys(views))('%s', name => {
 // @ai-start
 // TECH_DEBT #278: the list rows took their width from the window width read
 // when the constants module loaded. The vertical List mode turns with the
-// reader, so the rows must follow the live window width.
+// reader, so the rows must follow the live window width. Since the 2026-11
+// upstream sync the list takes that live width as its `width` prop
+// (main.tsx passes readingPageSize.width, from useWindowDimensions).
 describe('ContinuousListView row width', () => {
   const initial = Dimensions.get('window');
   const setWindow = (width: number, height: number) => {
@@ -381,11 +389,19 @@ describe('ContinuousListView row width', () => {
   it('follows the window when it turns', () => {
     setWindow(402, 874);
     act(() => {
-      renderer = TestRenderer.create(views.ContinuousListView());
+      renderer = TestRenderer.create(views.ContinuousListView(402));
     });
     expect(headerWidth()).toBeCloseTo(402 - moderateScale(16), 5);
     setWindow(874, 402);
-    expect(headerWidth()).toBeCloseTo(874 - moderateScale(16), 5);
+    act(() => {
+      renderer?.update(views.ContinuousListView(874));
+    });
+    // Upstream's reading column: no wider than READING_COLUMN_MAX_WIDTH.
+    expect(headerWidth()).toBeCloseTo(
+      874 - 2 * readingColumnPadding(874, moderateScale(8)),
+      5,
+    );
+    expect(headerWidth()).toBe(READING_COLUMN_MAX_WIDTH);
   });
 });
 // @ai-end

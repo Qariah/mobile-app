@@ -2,12 +2,14 @@
 import i18n from '@/i18n';
 import {uiFontFiles} from '@/i18n/fonts';
 import {bootstrapDirection} from '@/i18n/language';
+import {restartIfDirectionMismatched} from '@/i18n/restart';
 import {appDirection, appLayoutDirection, isRTL} from '@/utils/rtl';
 // @ai-end
 import React, {
   useEffect,
   useState,
   useRef,
+  useCallback,
   useMemo,
   useReducer, // @ai
 } from 'react';
@@ -53,6 +55,7 @@ import {
 } from 'react-native-reanimated';
 import {bootApp} from '@/services/appBoot';
 import {NetworkStatusMonitor} from '@/components/NetworkStatusMonitor';
+import {PlaybackFailureNotice} from '@/components/PlaybackFailureNotice'; // @ai
 import {useNetworkMonitor} from '@/hooks/useNetworkMonitor';
 import {PostHogProvider, usePostHog} from 'posthog-react-native';
 import {startWidgetSync} from '@/services/widgets/syncWidgets';
@@ -66,6 +69,7 @@ import {useUploadsStore} from '@/store/uploadsStore';
 import {SheetManager} from 'react-native-actions-sheet';
 import {showToast} from '@/utils/toastUtils';
 import {mushafSessionStore} from '@/services/mushaf/MushafSessionStore';
+import {sweepOrphanedDownloads} from '@/services/downloadService'; // @ai
 // @ai-start
 import {
   HomeHeldContext,
@@ -98,6 +102,10 @@ import {isOnboarded} from '@/services/onboarding/onboardingState';
 import {usePhoneOrientation} from '@/hooks/usePhoneOrientation'; // @ai
 import {ConfirmationDialogHost} from '@/components/native/ConfirmationDialogHost'; // @ai
 import {readVersionInfo} from '@/utils/appVersion'; // @ai
+import {
+  readerRestoreAllowed,
+  useLaunchSurvivalMark,
+} from '@/services/mushaf/readerLaunchGuard'; // @ai Qariah (#301)
 
 // Configure Reanimated logger
 configureReanimatedLogger({
@@ -122,12 +130,15 @@ SplashScreen.preventAutoHideAsync().catch(() => {
 // This prevents the white flash between splash screen and first frame
 // QARIAHV2-C: the call rejects when the OS killed the Activity; that is benign.
 // @ai-start
-void SystemUI.setBackgroundColorAsync(
+// On Android the call rejects with "The current activity is no longer
+// available" when the OS destroyed the Activity. The color does not matter
+// then, so drop the rejection instead of an unhandled promise error.
+SystemUI.setBackgroundColorAsync(
   Appearance.getColorScheme() === 'dark'
     ? ROOT_COLORS.dark.background
     : ROOT_COLORS.light.background,
 ).catch(() => {
-  /* Activity may be gone (OEM-killed); benign cleanup, swallow it. */
+  /* the Activity is gone; nothing to color */
 });
 // @ai-end
 
@@ -196,12 +207,43 @@ function AnalyticsConnector(): null {
   return null;
 }
 
+// How long a launch that has asked Android to relaunch it waits for the kill
+// before it boots after all. ProcessPhoenix kills the old process from a
+// process of its own, usually within a second or two.
+const RELAUNCH_WAIT_MS = 5000;
+
 // @ai-start
 function RootLayout() {
   bootMark('root-render'); // @ai Qariah (Lite step 1c): lab timing mark.
+  // Set while Android relaunches this process (below). Nothing boots in it
+  // meanwhile (audio session, catalogue, databases, session restore), and the
+  // splash stays up. If the kill has not come in time, the launch goes on.
+  const relaunchingRef = useRef(false);
   // Start reloads after the root has mounted, when native reload listeners are
   // ready, rather than as a side effect of importing translation resources.
-  useEffect(bootstrapDirection, []);
+  useEffect(() => {
+    bootstrapDirection();
+    // @ai-start
+    // Android: a launch whose native direction disagrees with its language
+    // runs half mirrored, so restart once into the right one. This runs
+    // before anything below has mounted. Not while audio is going: the car
+    // or a widget may have started this process and be playing already.
+    const {state} = usePlayerStore.getState().playback;
+    const audioGoing =
+      state === 'playing' || state === 'buffering' || state === 'loading';
+    if (audioGoing || !restartIfDirectionMismatched()) return;
+    relaunchingRef.current = true;
+    const timer = setTimeout(() => {
+      relaunchingRef.current = false;
+      // Runs the boot effect below again, this time to the end.
+      setBootAttempt(attempt => attempt + 1);
+    }, RELAUNCH_WAIT_MS);
+    return () => {
+      clearTimeout(timer);
+      relaunchingRef.current = false;
+    };
+    // @ai-end
+  }, []);
   const [appIsReady, setAppIsReady] = useState(false);
   const [isPlayerReady, setIsPlayerReady] = useState(false);
   // @ai-start
@@ -212,8 +254,14 @@ function RootLayout() {
     readerRestoreReducer,
     null,
     (): ReaderRestorePhase =>
-      mushafSessionStore.getLastScreenWasMushaf() ? 'pushing' : 'none',
+      // Qariah (#301): no restore after a launch that did not survive.
+      readerRestoreAllowed(mushafSessionStore.getLastScreenWasMushaf(), () =>
+        mushafSessionStore.setLastScreenWasMushaf(false),
+      )
+        ? 'pushing'
+        : 'none',
   );
+  useLaunchSurvivalMark(appIsReady && isPlayerReady); // Qariah (#301)
   useEffect(() => {
     const timer = PHASE_TIMERS[restorePhase];
     if (!timer) return;
@@ -293,13 +341,34 @@ function RootLayout() {
   // @ai Qariah: no tajweed load at boot. It held the JS thread for 3.4 s on a
   // Samsung A10s, for a setting that is off by default (and React Native 0.86
   // runs runAfterInteractions at once). hooks/useTajweedOnDemand.ts loads it
-  // after the splash when the reader has tajweed on.
+  // after the splash when the reader has tajweed on. The Mushaf load starts
+  // in services/qariahBoot.ts (qariahAfterAudioReady).
+  // @ai-start
+  // iOS: free the files of downloads that a killed launch left behind (see
+  // downloadService). A download that starts sooner waits for this sweep.
+  useEffect(() => {
+    SplashScreen.whenSplashHidden().then(() => sweepOrphanedDownloads());
+  }, []);
+  // @ai-end
+
+  // @ai-start
+  // "Try again" on the setup error screen. bootApp() starts over after a
+  // failure, so running the effect below once more is a full retry.
+  const [bootAttempt, setBootAttempt] = useState(0);
+  const retryBoot = useCallback(() => {
+    setSetupError(null);
+    usePlayerStore.getState().setError('system', null);
+    setBootAttempt(attempt => attempt + 1);
+  }, []);
+  // @ai-end
 
   // Initialize app with expo-audio
   useEffect(() => {
     if (initializationRef.current) {
       return;
     }
+    // This process is being relaunched (see the direction check above).
+    if (relaunchingRef.current) return;
 
     async function prepare() {
       // @ai Qariah (Pass B): bootApp() runs the Qariah boot steps through services/qariahBoot.ts.
@@ -339,14 +408,16 @@ function RootLayout() {
     }
 
     prepare();
-  }, []);
+  }, [bootAttempt]); // @ai
 
   // Set native root view background + configure Android navigation bar to match theme
   useEffect(() => {
-    // QARIAHV2-C: benign rejection when the OS killed the Activity (see the module-scope call).
-    void SystemUI.setBackgroundColorAsync(theme.colors.background).catch(() => {
-      /* Activity may be gone (OEM-killed); benign cleanup, swallow it. */
+    // @ai-start
+    // The Activity can be gone (see the module-scope call above).
+    SystemUI.setBackgroundColorAsync(theme.colors.background).catch(() => {
+      /* the Activity is gone; nothing to color */
     });
+    // @ai-end
 
     // Edge-to-edge: the app draws behind the navigation bar, so only the
     // button style follows the theme.
@@ -372,8 +443,19 @@ function RootLayout() {
   }, [theme.colors.background, isDarkMode]);
 
   // Handle share intent (uploads from other apps)
+  // @ai-start
+  // One import per share. This effect re-runs on every render while a share
+  // is pending (resetShareIntent is a new function each render, and iOS
+  // re-sends the share when the app becomes active), and each run started
+  // another import of the same file: two uploads and two toasts.
+  const shareImportRunningRef = useRef(false);
+  // @ai-end
   useEffect(() => {
     if (!hasShareIntent || !appIsReady || !isPlayerReady) return;
+    // @ai-start
+    if (shareImportRunningRef.current) return;
+    shareImportRunningRef.current = true;
+    // @ai-end
 
     const handleShareIntent = async () => {
       try {
@@ -415,12 +497,17 @@ function RootLayout() {
           resetShareIntent();
           await hideSplash();
           showToast(i18n.t('app.filesImported', {count: audioFiles.length}));
-          router.push('/collection/uploads');
+          // With the anchor, a Collection tab not opened yet (phone tabs are
+          // lazy) gets its home under Uploads. Without it Uploads was the
+          // first screen of that stack and showed no back arrow.
+          router.push('/collection/uploads', {withAnchor: true});
         }
       } catch (error) {
         console.error('[ShareIntent] Import failed:', error);
         resetShareIntent();
         await hideSplash();
+      } finally {
+        shareImportRunningRef.current = false; // @ai
       }
     };
 
@@ -452,10 +539,8 @@ function RootLayout() {
         return;
       }
       dispatchRestore('linkOpened'); // no reader over the onboarding
-      // #1393: only the reader clears its restore flag, and no reader mounts
-      // here, so clear it: else the launch after the onboarding opens the
-      // reader. (iOS keeps the MMKV App Group data over a reinstall.)
-      mushafSessionStore.setLastScreenWasMushaf(false);
+      // #1393: iOS keeps the MMKV App Group data over a reinstall.
+      mushafSessionStore.skipReaderRestore();
       router.replace('/onboarding');
       runAfterInteractions(() => {
         if (!cancelled) setOnboarding('redirected');
@@ -484,6 +569,7 @@ function RootLayout() {
       // @ai-start
       if (hasColdStartDeepLink) {
         dispatchRestore('linkOpened');
+        mushafSessionStore.skipReaderRestore(); // #1393
         return;
       }
       // @ai-end
@@ -556,6 +642,7 @@ function RootLayout() {
     return (
       <AppErrorScreen
         message={i18n.t('app.initError', {message: setupError.message})}
+        onRetry={retryBoot}
       />
     );
     // @ai-end
@@ -596,6 +683,7 @@ function RootLayout() {
                     {/* Keep UserStateProvider inside GestureHandlerRootView: V1RestoreModal uses gorhom. */}
                     <UserStateProvider>
                       <NetworkStatusMonitor />
+                      <PlaybackFailureNotice />
                       <ConfirmationDialogHost /* @ai: iPad confirmations */ />
                       <SheetProvider>
                         {/* @ai-start */}
@@ -635,9 +723,17 @@ function RootLayout() {
                                   headerTitle: '',
                                   headerTitleAlign: 'center',
                                   headerBackButtonDisplayMode: 'minimal',
-                                  animation: isRTL
-                                    ? 'slide_from_left'
-                                    : 'slide_from_right',
+                                  // @ai-start
+                                  // iOS mirrors the push by itself in a
+                                  // right-to-left app, so asking for
+                                  // slide_from_left there mirrored it twice:
+                                  // the Mushaf came in from the right, as in
+                                  // English. Android has no mirrored variant.
+                                  animation:
+                                    isRTL && Platform.OS === 'android'
+                                      ? 'slide_from_left'
+                                      : 'slide_from_right',
+                                  // @ai-end
                                   fullScreenGestureEnabled: false,
                                 }}
                               />

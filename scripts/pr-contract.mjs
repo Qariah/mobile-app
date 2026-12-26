@@ -30,33 +30,33 @@
 //      the check (verify.cases.blockOn). NOT RUN — <reason> counts as listed.
 //      Under Lane: session (L3, owner 2026-12-10), each listed agent P0 case must PASS on at
 //      least ONE platform of rule 7. Each other platform needs a row NOT RUN (or PARTIAL)
-//      with a reason: the head build of the next train runs it. A P0 case with no PASS on
-//      any platform passes only under Lane: train (PR #1177).
+//      with a reason: the nightly build runs it. A P0 case with no PASS on any platform
+//      passes only under Lane: train, and since D1 A (2026-12-12) only an upstream sync
+//      takes Lane: train (PR #1177).
 //      PARTIAL — <reason> counts as listed, as NOT RUN does, and it is not a PASS (#1387).
 //      A PR that changes only scripts/ and docs/ maps to no case. Its Device cases line
 //      may be free text (for example "none: a script change"): a line that does not parse
 //      is a note, not an error (owner, 2026-12-08, D6 A; 15 of ~90 PR heads were red on it).
-//   5. Lane: train when the PR changes a train path (L3, owner 2026-12-10;
-//      scripts/lib/lane-rule.mjs): ios/, android/, native code under modules/, plugins/,
-//      the dependencies of package.json, a lock file (package-lock.json, yarn.lock,
-//      Podfile.lock), or it is an upstream sync (adopt.upstreamSync.branchPattern or label).
-//      A seam path and every other path no longer force the train lane: such a PR is low
-//      risk, takes Lane: session, and merges when every check on its head commit passes.
-//      Before L3 the seam paths (adopt.upstreamSync.seamPaths) forced it too.
-//      The exemption (owner, 2026-12-08, D6 A): a PR whose app change runs only behind an
-//      EXPO_PUBLIC_QARIAH_LAB_* switch (`Lane exemption: lab-only`), or that only fixes the
-//      audit tools (`Lane exemption: audit-fix`), may take Lane: session when (a) its only
-//      train paths are lab files (LAB_FILE: config/qariahLab*, and their tests), never a
-//      native path, a dependency, QF sign-in or an upstream sync, and (b) its own device case
-//      has a PASS on the Device cases line. Why: the lab switch PR #1299 waited 7 days in
-//      Lane: train, and the audit fix #1483 failed the contract on config/.
-//      Since L3 (2026-12-10) a lab file and config/ are no train paths, so these PRs need no
-//      exemption. The line still parses; it never covers a train path that is left.
+//   5. Lane: train only for an upstream sync (adopt.upstreamSync.branchPattern or label).
+//      Owner, 2026-12-12, D1 A (proposal https://claude.ai/artifact/LnEWkVHLS3J3LzUu5UkaCs):
+//      a PR merges when CI passes. No PR waits for the train. A PR that changes ios/,
+//      android/, native code under modules/, plugins/, the dependencies of package.json or a
+//      lock file (scripts/lib/lane-rule.mjs) takes Lane: session too: the check writes a
+//      note, and the nightly build of the head tests it. Lane: train on a PR that is not an
+//      upstream sync is an error: nothing adopts it any more. An upstream sync keeps its own
+//      build, so it still needs Lane: train.
+//      History: L3 (owner, 2026-12-10) made the native paths, the dependencies and the lock
+//      files the only train paths. Before L3 the seam paths (adopt.upstreamSync.seamPaths)
+//      forced the train lane too.
+//      The exemption (owner, 2026-12-08, D6 A): `Lane exemption: lab-only | audit-fix`. The
+//      line still parses. Since D1 A it can cover nothing: the only train path that is left
+//      is an upstream sync, and the exemption never covers an upstream sync.
 //
 //   node scripts/pr-contract.mjs --pr=<n> [--advisory] [--json]
 //   node scripts/pr-contract.mjs cases --base=<ref> --head=<ref> [--json]
-//       read-only, for the train (W4): the cases that the changes base..head map to,
-//       {"areas":[…], "cases":[{"id","area","pri","platforms":["android","ios"]}], "owner":[…], "train":[…]}.
+//       read-only, for the nightly build (W4): the cases that the changes base..head map to,
+//       {"areas":[…], "cases":[{"id","area","pri","platforms":["android","ios"]}], "owner":[…],
+//        "native":[…], "train":[…]}  ("train" = "native", kept for old callers).
 //       Platforms follow rule 7 of "Choose the cases for a change": a P0 case runs on both;
 //       a P1 or P2 case runs on the platform that its Who names, else on Android.
 //   node scripts/pr-contract.mjs --body-file=<f> --files=<a,b | @list.txt> --branch=<b>   (offline;
@@ -305,24 +305,30 @@ function depsChanged(pkgBase, pkgHead) {
   );
 }
 
-/** The reasons that make this PR a train PR (empty when none). */
-export function trainReasons({
-  files,
-  branch,
-  labels = [],
-  policy,
-  pkgBase,
-  pkgHead,
-}) {
+/**
+ * The native and dependency changes of this PR (empty when none): ios/, android/, native
+ * module code, config plugins, the dependencies of package.json, lock files (L3). Since D1 A
+ * (owner, 2026-12-12) they need no train lane: the check notes them, and the nightly build
+ * tests them.
+ */
+export function nativeReasons({files, policy, pkgBase, pkgHead}) {
   const out = [];
-  const sync = policy?.adopt?.upstreamSync || {};
-  // L3 (owner, 2026-12-10): native code, config plugins, dependencies and lock files only.
   for (const p of files) {
     const why = trainPathReason(p, policy);
     if (why) out.push(why);
   }
   if (files.includes('package.json') && depsChanged(pkgBase, pkgHead))
     out.push('package.json (dependencies)');
+  return out;
+}
+
+/**
+ * The reasons that make this PR a train PR (empty when none). Since D1 A (owner, 2026-12-12)
+ * only an upstream sync is a train PR: it keeps its own build.
+ */
+export function trainReasons({branch, labels = [], policy}) {
+  const out = [];
+  const sync = policy?.adopt?.upstreamSync || {};
   if (sync.branchPattern && new RegExp(sync.branchPattern).test(branch || ''))
     out.push(`branch ${branch} (upstream sync)`);
   if (sync.label && labels.includes(sync.label))
@@ -355,8 +361,8 @@ export function exemptionProblems({exemption, train, good}) {
     );
     return out;
   }
-  // Since L3 (2026-12-10) a lab file is no train path, so a lab PR needs no exemption. Each
-  // train path that is left (native code, a dependency, an upstream sync) is outside it.
+  // Since L3 (2026-12-10) a lab file is no train path, so a lab PR needs no exemption. Since
+  // D1 A (2026-12-12) the only train path that is left is an upstream sync, outside it.
   if (train.length)
     out.push(
       `Lane exemption ${exemption} covers lab files only, not ${train
@@ -387,11 +393,12 @@ export function evaluate(pr) {
   const v = parseVerificationBlock(pr.body);
   const required = requiredCases(files, pr.plan);
   const train = trainReasons(pr);
+  const native = nativeReasons(pr);
   if (!v) {
     errors.push(
       'The PR body has no `### Verification` block. Copy it from .github/pull_request_template.md.',
     );
-    return {ok: false, errors, warnings, notes, required, train};
+    return {ok: false, errors, warnings, notes, required, train, native};
   }
   const missing = [
     'work order',
@@ -522,7 +529,8 @@ export function evaluate(pr) {
 
   // L3 (owner, 2026-12-10): under Lane: session a P0 case needs a PASS on ONE platform that
   // rule 7 gives it. Each other platform needs a row NOT RUN (or PARTIAL) with a reason: the
-  // head build of the next train runs it. A P0 case with no PASS at all needs Lane: train.
+  // nightly build runs it. A P0 case with no PASS at all fails, except under Lane: train,
+  // and since D1 A (2026-12-12) only an upstream sync takes Lane: train.
   // Before L3 it needed a PASS on both platforms (PR #1177 merged under Lane: session with
   // every iPhone P0 case NOT RUN).
   if ((v.lane || '').trim() !== 'train') {
@@ -554,7 +562,18 @@ export function evaluate(pr) {
             ' and ',
           )}; ${missing.join(
             ' and ',
-          )} is NOT RUN with a reason: the next train's head build runs it (L3).`,
+          )} is NOT RUN with a reason: the nightly build runs it (L3, D1 A).`,
+        );
+        continue;
+      }
+      // D1 A (owner, 2026-12-12): a PR merges on green CI, and the nightly build is the
+      // first device run. A P0 case that is NOT RUN or PARTIAL with a reason on every
+      // platform is a note, not an error. A case that is not listed stays an error.
+      if (!passed.size && missing.every(excused)) {
+        notes.push(
+          `Device cases: ${id} (P0) is NOT RUN with a reason on ${missing.join(
+            ' and ',
+          )}: the nightly build runs it before the internal beta (D1 A, 2026-12-12).`,
         );
         continue;
       }
@@ -568,7 +587,7 @@ export function evaluate(pr) {
           (notRun.length ? ` (${notRun.join(', ')})` : ' (not listed there)') +
           (passed.size
             ? '. List the other platform as `NOT RUN — <reason>` (L3), or run it there.'
-            : '. A P0 case needs a PASS on one platform under `Lane: session` (L3). Set `Lane: train`, so that the train runs it before the internal beta, or run it on one platform.'),
+            : '. List each platform as `<case> <device> NOT RUN — <reason>` (the nightly build runs it, D1 A), or run it.'),
       );
     }
   }
@@ -611,18 +630,30 @@ export function evaluate(pr) {
     !(exemption && lane === 'session')
   )
     errors.push(
-      `Lane must be train: the PR changes a train path (${train
-        .slice(0, 5)
-        .join('; ')}${
-        train.length > 5 ? '; …' : ''
-      }). The train adopts it; the session does not merge it (D2 A, L3).`,
+      `Lane must be train: the PR is an upstream sync (${train.join(
+        '; ',
+      )}). An upstream sync keeps its own build (D1 A).`,
     );
   if (!train.length && lane === 'train')
+    errors.push(
+      'Lane train is for an upstream sync only (owner, 2026-12-12, D1 A). Set `Lane: session`: the session merges the PR when every check on its head commit passes, and the nightly build tests it.',
+    );
+  if (native.length && lane !== 'train')
     notes.push(
-      'Lane train, but no train path changed. The train adopts it anyway.',
+      `Native or dependency change (${native.slice(0, 5).join('; ')}${
+        native.length > 5 ? '; …' : ''
+      }): it merges on green CI, and the nightly build tests it on both platforms (D1 A).`,
     );
 
-  return {ok: errors.length === 0, errors, warnings, notes, required, train};
+  return {
+    ok: errors.length === 0,
+    errors,
+    warnings,
+    notes,
+    required,
+    train,
+    native,
+  };
 }
 
 /** The Markdown report. */
@@ -646,7 +677,12 @@ export function report(r, {advisory = false} = {}) {
     `Owner cases of the changed areas: ${
       r.required.owner.length ? r.required.owner.join(', ') : 'none'
     }`,
-    `Train paths: ${r.train && r.train.length ? r.train.join('; ') : 'none'}`,
+    `Native or dependency changes: ${
+      r.native && r.native.length ? r.native.join('; ') : 'none'
+    }`,
+    `Upstream sync (Lane: train): ${
+      r.train && r.train.length ? r.train.join('; ') : 'no'
+    }`,
   );
   if (r.required.hits.length)
     out.push(
@@ -687,7 +723,7 @@ export function casePlatforms(c) {
   return ['android'];
 }
 
-/** The `cases` command: the cases of a git range, for the train. */
+/** The `cases` command: the cases of a git range, for the nightly build. */
 export function casesForRange(files, plan, policy) {
   const r = requiredCases(files, plan);
   const areas = [...new Set(r.hits.flatMap(h => h.areas))].sort();
@@ -698,7 +734,9 @@ export function casesForRange(files, plan, policy) {
       return {id, area: c.area, pri: c.pri, platforms: casePlatforms(c)};
     }),
     owner: r.owner,
-    train: trainReasons({files, branch: '', policy}),
+    native: nativeReasons({files, policy}),
+    // Kept for old callers: before D1 A (2026-12-12) these were the train paths.
+    train: nativeReasons({files, policy}),
     files: files.length,
   };
 }

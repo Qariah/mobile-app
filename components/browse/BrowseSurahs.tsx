@@ -326,9 +326,7 @@ export default function BrowseSurahs({
           });
           break;
         default:
-          SheetManager.show('select-reciter', {
-            payload: {surahId, source: 'home'},
-          });
+          SheetManager.show('select-reciter', {payload: {surahId}});
       }
       // @ai-end
     },

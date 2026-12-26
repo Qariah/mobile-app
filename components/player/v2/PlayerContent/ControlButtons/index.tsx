@@ -25,7 +25,7 @@ import {Ionicons} from '@expo/vector-icons';
 import {useAmbientStore} from '@/store/ambientStore';
 import Color from 'color';
 // @ai-start
-import {localizeDigits} from '@/i18n/format';
+import {decimalSeparator, localizeDigits} from '@/i18n/format';
 import {useTranslation} from 'react-i18next'; // Qariah: the control labels
 import {usePlayerA11y} from '@/hooks/usePlayerA11y'; // @ai
 import {nativeMenusAvailable} from '@/components/native/nativeMenus';
@@ -144,7 +144,12 @@ export const ControlButtons: React.FC<ControlButtonsProps> = ({
           {...a11y.speed(playbackRate)}
           accessibilityRole="button" // @ai
           accessibilityLabel={t('sheets:playbackSpeed.title')} // @ai
-          accessibilityValue={{text: localizeDigits(`${playbackRate}x`)}} // @ai
+          // @ai the visible text
+          accessibilityValue={{
+            text: localizeDigits(
+              `${String(playbackRate).replace('.', decimalSeparator())}x`,
+            ),
+          }}
           testID="player-speed" // @ai
           style={[
             styles.button,
@@ -157,7 +162,10 @@ export const ControlButtons: React.FC<ControlButtonsProps> = ({
                 color: playbackRate !== 1 ? activeIconColor : defaultIconColor,
               },
             ]}>
-            {localizeDigits(`${playbackRate}x`)}
+            {/* Arabic shows ١٫٢٥, not ١.٢٥: the dot needs localizing too. */}
+            {localizeDigits(
+              `${String(playbackRate).replace('.', decimalSeparator())}x`,
+            )}
           </Text>
         </Pressable>
       </PlaybackSpeedMenu>

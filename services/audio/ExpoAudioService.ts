@@ -6,6 +6,7 @@
  * Queue management is handled by playerStore.
  */
 
+import {Platform} from 'react-native';
 import {
   setAudioModeAsync,
   AudioPlayer,
@@ -60,6 +61,12 @@ interface LoadFailure {
 }
 // @ai-end
 
+// @ai-start
+// How long after a held source became ready a play by the player itself is
+// still taken for its own resume and paused again (see holdUrl).
+const HOLD_SETTLE_MS = 1000;
+// @ai-end
+
 class ExpoAudioService {
   private static instance: ExpoAudioService;
   private player: AudioPlayer | null = null;
@@ -95,6 +102,29 @@ class ExpoAudioService {
   private loadErrorText: string | null = null;
   private playbackState: PlaybackState = 'idle';
   private lastError: Error | null = null;
+  // @ai-start
+  // The rate the user chose. The native player starts every app launch at
+  // 1x, and the player store restores the chosen rate before or after the
+  // player is injected, so the rate is kept here and pushed to the player
+  // whenever one is available.
+  private desiredRate = 1;
+  // The current source could not be loaded or played (the player reported an
+  // error for it). play() on such a source is silent, so callers reload.
+  private sourceFailed = false;
+  private statusSubscription: {remove: () => void} | null = null;
+  // Whether the player was last asked to play (true) or to pause, in the
+  // app or outside it (see followPlayIntent). Android's status cannot say it
+  // while the player buffers.
+  private playRequested = false;
+  // The source that pause() was asked for before it had loaded. On iOS a
+  // source that replaces a playing one starts by itself when it becomes
+  // ready, whatever was asked in between, so a pause during a slow load was
+  // forgotten: the surah started seconds later, over a paused player. The
+  // pause is repeated when this source reports ready or playing.
+  private holdUrl: string | null = null;
+  // When the held source first reported ready (ms), or null before that.
+  private holdReadyAt: number | null = null;
+  // @ai-end
 
   private constructor() {
     // Private constructor for singleton
@@ -153,6 +183,8 @@ class ExpoAudioService {
   setPlayer(player: AudioPlayer): void {
     this.player = player;
     this.watchPlayed(player); // @ai TECH_DEBT #347
+    this.applyDesiredRate(); // @ai
+    this.watchForErrors(player); // @ai
     const waiters = this.playerWaiters;
     this.playerWaiters = [];
     waiters.forEach(resolve => resolve());
@@ -291,6 +323,14 @@ class ExpoAudioService {
         firstSource, // @ai QP-07
       );
 
+      // @ai-start
+      // A pause held for another source does not carry over to this one.
+      // Qariah: currentUrl is set when the load ends (holdsSource, TECH_DEBT #271).
+      if (this.holdUrl !== url) this.clearHold();
+      this.sourceFailed = false;
+      this.lastError = null;
+      // @ai-end
+
       // Replace current audio with new source
       await this.player.replace(source);
 
@@ -332,6 +372,9 @@ class ExpoAudioService {
       if (result === 'timeout') {
         this.reportFailure(url, 'load_timeout', null, loadStartedAt);
       }
+      // @ai An error status of the previous source (the 500 ms rule) does not fail this one.
+      this.sourceFailed = false;
+      this.applyDesiredRate(); // @ai
 
       this.currentUrl = url;
       // @ai Keep 'playing' if a play() landed during the load. Use the getter: TS narrowing misses that write.
@@ -534,6 +577,114 @@ class ExpoAudioService {
     });
   }
 
+  // @ai-start
+  /**
+   * Whether play() can make sound for `url`: the player holds that source
+   * and has not reported it as failed. False after a launch whose restore
+   * could not load (offline), after a failed load, after a stream that broke
+   * mid-way, and when another source took the player.
+   */
+  isSourceReady(url: string): boolean {
+    return (
+      this.player !== null &&
+      // Qariah: currentUrl is set when the load ends; loadingUrl while it runs.
+      (this.currentUrl === url || this.loadingUrl === url) &&
+      !this.sourceFailed
+    );
+  }
+
+  /**
+   * Remember when the player reports an error for the current source.
+   * expo-audio sends it as an `error` string on a status update, on both
+   * platforms, and then goes back to plain updates. The same listener keeps
+   * a held pause (keepHeld) and follows plays and pauses from outside the app
+   * (followPlayIntent).
+   */
+  private watchForErrors(player: AudioPlayer): void {
+    this.statusSubscription?.remove();
+    this.statusSubscription = null;
+    if (typeof player.addListener !== 'function') return;
+    this.statusSubscription = player.addListener(
+      'playbackStatusUpdate',
+      status => {
+        this.followPlayIntent(status);
+        this.keepHeld(status);
+        const error = (status as {error?: unknown}).error;
+        if (typeof error !== 'string' || error.length === 0) return;
+        this.sourceFailed = true;
+        this.lastError = new Error(error);
+      },
+    );
+  }
+
+  /**
+   * Follows a play or a pause that did not go through play() or pause():
+   * the lock screen, the notification, headphones, a call taking the audio.
+   * A pause from there left wantsToPlay() true, so on Android a seek of the
+   * paused player then showed it as buffering, with a Pause button.
+   *
+   * Only a status that is not buffering says it: while Android's player
+   * buffers, `playing` is the play or pause from before the buffering began
+   * (a pause asked for during a stall still reads as playing). The end of a
+   * track is not a pause either: what follows it is the app's to ask for.
+   */
+  private followPlayIntent(status: {
+    isLoaded?: boolean;
+    playing?: boolean;
+    isBuffering?: boolean;
+    didJustFinish?: boolean;
+  }): void {
+    if (status.isBuffering) return;
+    if (status.playing) {
+      this.playRequested = true;
+    } else if (status.isLoaded && !status.didJustFinish) {
+      this.playRequested = false;
+    }
+  }
+
+  private clearHold(): void {
+    this.holdUrl = null;
+    this.holdReadyAt = null;
+  }
+
+  /**
+   * Repeats a pause that was asked for before the source had loaded (see
+   * holdUrl). The player's own resume comes with the source becoming ready,
+   * in no fixed order with the status that reports it, so a play is paused
+   * again for a short while after that. Then the hold ends: from there a
+   * play is somebody's request (the lock screen, headphones).
+   */
+  private keepHeld(status: {isLoaded?: boolean; playing?: boolean}): void {
+    if (this.holdUrl === null) return;
+    // Qariah: during a load the source is loadingUrl (currentUrl is set when it ends).
+    if (this.holdUrl !== (this.loadingUrl ?? this.currentUrl)) {
+      this.clearHold();
+      return;
+    }
+    const now = Date.now();
+    if (status.isLoaded && this.holdReadyAt === null) this.holdReadyAt = now;
+    if (this.holdReadyAt !== null && now - this.holdReadyAt > HOLD_SETTLE_MS) {
+      this.clearHold();
+      return;
+    }
+    if (status.playing) {
+      try {
+        this.player?.pause();
+      } catch {
+        // The player may be gone; nothing to hold then.
+      }
+    }
+  }
+
+  /**
+   * True when the player was last asked to play, false after a pause, in
+   * the app or outside it (see followPlayIntent).
+   */
+  wantsToPlay(): boolean {
+    return this.playRequested;
+  }
+  // @ai-end
+
   // ========== PLAYBACK CONTROLS ==========
 
   /**
@@ -567,6 +718,9 @@ class ExpoAudioService {
     notePlaybackPlayRequested(() => this.playbackState);
 
     try {
+      this.applyDesiredRate(); // @ai
+      this.playRequested = true; // @ai
+      this.clearHold(); // @ai
       await this.player.play();
       this.playedPlayers.add(this.player); // @ai TECH_DEBT #347
       this.playbackState = 'playing';
@@ -601,6 +755,24 @@ class ExpoAudioService {
     notePlaybackPaused();
 
     try {
+      // @ai-start
+      this.playRequested = false;
+      // Not loaded yet: the pause has to be repeated once it is (holdUrl).
+      // iOS only: Android's player keeps a pause through a load. There
+      // isLoaded is also false in a stall and at the end of a track, and a
+      // hold set then paused again a later play from the lock screen or
+      // headphones.
+      // Qariah: during a load the source is loadingUrl (currentUrl is set when it ends).
+      const heldSource = this.loadingUrl ?? this.currentUrl;
+      if (
+        Platform.OS === 'ios' &&
+        heldSource !== null &&
+        !this.player.isLoaded
+      ) {
+        this.holdUrl = heldSource;
+        this.holdReadyAt = null;
+      }
+      // @ai-end
       await this.player.pause();
       this.playbackState = 'paused';
       this.notifyListeners();
@@ -670,18 +842,44 @@ class ExpoAudioService {
    * Also enables pitch correction so audio doesn't sound distorted
    */
   setRate(rate: number): void {
+    // @ai-start
+    // Clamp to valid range (expo-audio supports 0.1 to 2.0). A rate that is
+    // not a number (a damaged persisted value) falls back to 1x.
+    const clampedRate = Number.isFinite(rate)
+      ? Math.max(0.5, Math.min(2.0, rate))
+      : 1;
+    // Remember it even with no player yet: setPlayer() applies it.
+    this.desiredRate = clampedRate;
+    // @ai-end
+
     if (!this.player) {
       if (__DEV__)
         console.warn('[ExpoAudioService] Cannot set rate: no player');
       return;
     }
 
-    // Clamp to valid range (expo-audio supports 0.1 to 2.0)
-    const clampedRate = Math.max(0.5, Math.min(2.0, rate));
     // Use setPlaybackRate method with 'high' pitch correction quality
     this.player.setPlaybackRate(clampedRate, 'high');
     if (__DEV__) console.log('[ExpoAudioService] Rate set to:', clampedRate);
   }
+
+  // @ai-start
+  /**
+   * Push the chosen rate to the native player when the two differ. The
+   * native rate is 1x on a fresh player (every app launch), so without this
+   * the UI shows the restored rate while the audio plays at 1x.
+   */
+  private applyDesiredRate(): void {
+    if (!this.player) return;
+    try {
+      if (Math.abs(this.player.playbackRate - this.desiredRate) < 0.001) return;
+      this.player.setPlaybackRate(this.desiredRate, 'high');
+    } catch (error) {
+      // A rate that cannot be applied must not stop a load or a play.
+      if (__DEV__) console.warn('[ExpoAudioService] Rate sync failed:', error);
+    }
+  }
+  // @ai-end
 
   /**
    * Set volume (0.0 to 1.0)
@@ -816,9 +1014,15 @@ class ExpoAudioService {
     this.loadGeneration++;
     this.currentUrl = null;
     this.loadingUrl = null; // @ai
+    this.sourceFailed = false; // @ai
+    this.playRequested = false; // @ai
+    this.clearHold(); // @ai
     this.playbackState = 'idle';
     this.lastError = null;
     this.stateListeners.clear();
+    // @ai The store goes back to 1x on cleanup; the kept player must follow.
+    this.desiredRate = 1;
+    this.applyDesiredRate(); // @ai
     if (__DEV__) console.log('[ExpoAudioService] Cleaned up');
   }
 
@@ -829,6 +1033,8 @@ class ExpoAudioService {
     this.cleanup();
     this.isInitialized = false;
     // @ai Test isolation only: drop the player and release any waiting load.
+    this.statusSubscription?.remove(); // @ai
+    this.statusSubscription = null; // @ai
     this.player = null;
     this.pendingWaits = 0; // @ai TECH_DEBT #347
     const waiters = this.playerWaiters;

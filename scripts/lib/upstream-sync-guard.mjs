@@ -134,7 +134,7 @@ export function renderDecision(d) {
 export function staleCloseComment({reason, result, newNumber, newUrl, upHead, date, runUrl}) {
   if (!CLOSE_RESULTS.includes(result)) throw new Error(`no close after the result "${result}"`);
   const n = newNumber ? `#${newNumber}` : '';
-  const at = upHead ? ` (\`upstream/develop\` @ \`${upHead}\`)` : '';
+  const at = upHead ? ` (\`upstream/main\` @ \`${upHead}\`)` : '';
   const link = newUrl ? ` ${newUrl}` : '';
   let what;
   if (result === 'clean') {
@@ -144,7 +144,7 @@ export function staleCloseComment({reason, result, newNumber, newUrl, upHead, da
     if (!n) throw new Error('a conflict result needs the number of the new issue');
     what = `The weekly sync of ${date || 'today'}${at} conflicts with qariah-main and filed issue ${n}${link}. The Upstream Steward resolves it in a fresh sync PR.`;
   } else {
-    what = `The weekly sync of ${date || 'today'}${at} found nothing to absorb: qariah-main already holds upstream/develop.`;
+    what = `The weekly sync of ${date || 'today'}${at} found nothing to absorb: qariah-main already holds upstream/main.`;
   }
   return [
     `Closed by the weekly upstream sync: this sync PR is stale (${reason}).`,

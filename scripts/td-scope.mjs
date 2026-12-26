@@ -12,10 +12,13 @@
 //       One line for each open row with no open scoped issue (--all: every row):
 //       `#<id> class=<1|2|3|resolved> reason=<…> plan=<yes|no> scoped=<#n|none> [protected: …]`.
 //       --issues-file reads the issues from a JSON file (a test, or no network).
-//   node scripts/td-scope.mjs file --td=<id> --title=<text> --bundle=<name> --body-file=<path> [--dry-run]
+//   node scripts/td-scope.mjs file --td=<id> --title=<text> --bundle=<name> --body-file=<path> [--pickup] [--dry-run]
 //       Validates the `### Scope` block (scripts/lib/scope-block.mjs), checks that its Source
 //       names the row and that no open scoped issue names it, keeps to 10 issues in 7 days,
 //       and files the issue with the labels `scoped`, `bundle:<name>` and the next `order:<n>`.
+//       --pickup: a row of the daily tech-debt pickup (`node scripts/work-priority.mjs
+//       techdebt`). It adds the label `techDebtPickup.label`, and the cap is
+//       `techDebtPickup.perDay` a day in place of 10 in 7 days.
 //
 // Every write goes through scripts/lib/triage-common.mjs, so shadow mode refuses it.
 // Exit 0 = done, 1 = refused, 2 = usage error.
@@ -31,7 +34,15 @@ import {
   upsertLabel,
 } from './lib/triage-common.mjs';
 import {checkScope} from './lib/scope-block.mjs';
-import {MARKER, fileProblems, nextOrder, report} from './lib/td-scope.mjs';
+import {
+  MARKER,
+  PICKUP_MARKER,
+  fileProblems,
+  nextOrder,
+  report,
+  tdPickupRules,
+} from './lib/td-scope.mjs';
+import {readPolicy} from './lib/auto-sprint-policy.mjs';
 import {ROOT} from './lib/owner-actions-facts.mjs';
 
 const argv = process.argv.slice(2);
@@ -48,7 +59,7 @@ const [cmd] = argv.filter(a => !a.startsWith('--'));
 function usage(msg) {
   if (msg) console.error(`❌ ${msg}`);
   console.error(
-    'usage: td-scope.mjs list [--all] [--json] [--issues-file=<json>] | file --td=<id> --title=<text> --bundle=<name> --body-file=<path> [--dry-run]',
+    'usage: td-scope.mjs list [--all] [--json] [--issues-file=<json>] | file --td=<id> --title=<text> --bundle=<name> --body-file=<path> [--pickup] [--dry-run]',
   );
   process.exit(2);
 }
@@ -94,7 +105,22 @@ function cmdFile() {
   if (!/^[a-z0-9-]+$/.test(bundle)) usage(`bad bundle name: ${bundle}`);
   const text = readFileSync(bodyFile, 'utf8');
   const issues = scopedIssues();
-  const problems = fileProblems({td, check: checkScope(text), issues});
+  const pickup = !!flags.pickup;
+  const policy = pickup ? readPolicy() : {};
+  const pickLabel = tdPickupRules(policy).label;
+  const picked = !pickup
+    ? []
+    : typeof flags['issues-file'] === 'string'
+    ? issues
+    : listIssues({labels: pickLabel, state: 'all'});
+  const problems = fileProblems({
+    td,
+    check: checkScope(text),
+    issues,
+    pickup,
+    picked,
+    policy,
+  });
   if (problems.length) {
     for (const p of problems) console.log(`REFUSED: ${p}`);
     process.exit(1);
@@ -110,12 +136,21 @@ function cmdFile() {
         });
   const order = nextOrder([...issues, {labels: repoLabels}]);
   const labels = ['scoped', `bundle:${bundle}`, `order:${order}`];
-  const body = `${text.trim()}\n\n${MARKER}\n`;
+  if (pickup) labels.push(pickLabel);
+  const body = `${text.trim()}\n\n${MARKER}\n${
+    pickup ? `${PICKUP_MARKER}\n` : ''
+  }`;
   if (flags['dry-run']) {
     console.log(`DRY RUN: would file "${title}" with ${labels.join(', ')}`);
     return;
   }
   upsertLabel(`order:${order}`, 'dcd9cc', 'Pickup order of the scoped worker');
+  if (pickup)
+    upsertLabel(
+      pickLabel,
+      'c5def5',
+      'A TECH_DEBT row of the daily tech-debt pickup',
+    );
   const made = createIssue({title, body, labels});
   console.log(
     `✓ #${made.number} ${made.url} (TECH_DEBT #${td}, ${labels.join(', ')})`,

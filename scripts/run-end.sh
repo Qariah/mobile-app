@@ -20,6 +20,8 @@
 #      (qariah-ios-archive.sh), and the evidence is in ~/qariah-releases/evidence/. A store
 #      build, the R8 mapping or the native debug symbols with no copy there move to
 #      ~/qariah-releases/saved-builds/ first.
+#   2c. worker: records the end in <state dir>/worker-loop.state (scripts/worker-loop.mjs
+#      ended), so the live Dispatcher starts the next worker run when work remains.
 #   3. Posts one line as a comment on the pinned GitHub issue "Daily card" (label `ops`),
 #      and creates and pins that issue if it is missing:
 #        run-health task=<t> date=<YYYY-MM-DD> status=<s> build=<n|none> toolCalls=<n> minutes=<n> freeGB=<n> purgedGB=<n> tasks=<state> [stop=<reason>]
@@ -123,6 +125,45 @@ fi
 case "$build" in
   '' | *[!0-9]*) [ "$build" = none ] || build=none ;;
 esac
+
+# --- 0. the handshake that the hook missed ------------------------------------------------
+# The hook ends the run only when it reads run-end.sh as the command. A wrapper in front
+# (`timeout 100 bash scripts/run-end.sh worker FAILED`) hides it, and the live state file
+# stays: on 2026-12-13 a worker run ended so, and 4 h later the watchdog flagged
+# overrun:worker (work order #1640). Without a fresh .last.json for this task, close the
+# one live state file of this task here. With two or more, close none and say so.
+if [ "${RUN_END_DRY_RUN:-}" != "1" ] && [ -z "$session" ]; then
+  STATE_DIR="$state_dir" TASK="$task" node -e '
+    const fs = require("fs"), path = require("path");
+    const dir = process.env.STATE_DIR, task = process.env.TASK;
+    let names = [];
+    try { names = fs.readdirSync(dir); } catch { process.exit(0); }
+    const read = (f) => { try { return JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")); } catch { return null; } };
+    const fresh = names.some((f) => {
+      if (!f.endsWith(".last.json")) return false;
+      const j = read(f);
+      return j && j.task === task && Date.now() - j.endedAt <= 15 * 60000;
+    });
+    if (fresh) process.exit(0);
+    const live = names.filter((f) => f.endsWith(".json") && !f.endsWith(".last.json"))
+      .map((f) => ({ f, j: read(f) })).filter((x) => x.j && x.j.task === task && x.j.startedAt);
+    if (live.length === 0) process.exit(0);
+    if (live.length > 1) {
+      console.log(`run-end: WARN ${live.length} live run-state files for ${task}; closed none (${live.map((x) => x.f).join(", ")})`);
+      process.exit(0);
+    }
+    const { f, j } = live[0];
+    const sid = j.sessionId || f.replace(/\.json$/, "");
+    const now = Date.now();
+    fs.writeFileSync(path.join(dir, sid + ".last.json"), JSON.stringify({
+      task, sessionId: sid, startedAt: j.startedAt, endedAt: now,
+      toolCalls: j.calls, subagentCalls: j.subCalls,
+      minutes: Math.floor((now - j.startedAt) / 60000), endedBy: "run-end fallback",
+    }, null, 2));
+    fs.unlinkSync(path.join(dir, f));
+    console.log(`run-end: the run-limits hook did not end this run (a wrapper before run-end.sh?); closed ${f}`);
+  ' 2>&1 || echo "run-end: WARN could not check the live run-state files"
+fi
 
 # --- 1. counts -----------------------------------------------------------------------
 read -r tool_calls minutes run_date started_ms < <(
@@ -234,7 +275,10 @@ case "$task" in
   autoSprint | auditor | promoter)
     if [ -f "$root/.claude/.autonomous-run" ]; then
       owner="$(cat "$root/.claude/.autonomous-run" 2>/dev/null || true)"
-      if [ -z "$owner" ] && [ "$task" = autoSprint ] || [ "$owner" = "$task" ]; then
+      # D1 A (owner, 2026-12-12): the nightly build (autoSprint) runs the audit with the
+      # marker "auditor", so its run-end removes that marker too.
+      if [ -z "$owner" ] && [ "$task" = autoSprint ] || [ "$owner" = "$task" ] ||
+        { [ "$task" = autoSprint ] && [ "$owner" = auditor ]; }; then
         rm -f "$root/.claude/.autonomous-run" && echo "run-end: removed .claude/.autonomous-run"
       else
         echo "run-end: left .claude/.autonomous-run in place (it is held by ${owner:-the auto-sprint})"
@@ -242,6 +286,15 @@ case "$task" in
     fi
     ;;
 esac
+
+# --- 2c. the worker loop (owner, 2026-12-12, D1 A) -------------------------------------
+# A worker run records its end in <state dir>/worker-loop.state. The live Dispatcher reads
+# it in its next cycle (every 2 minutes) and starts the next worker run when eligible work
+# remains (scripts/worker-loop.mjs due). A dry run records nothing. A failure is a line.
+if [ "$task" = worker ] && [ "${RUN_END_DRY_RUN:-}" != 1 ] && [ -f "$here/worker-loop.mjs" ]; then
+  node "$here/worker-loop.mjs" ended --status="$status" 2>&1 | sed 's/^/run-end: /' ||
+    echo "run-end: WARN the worker loop did not record the end"
+fi
 
 # --- 4. the run is over ----------------------------------------------------------------
 # The limits ended with this command (the hook wrote <sid>.last.json). From here the

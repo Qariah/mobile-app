@@ -23,7 +23,7 @@
 //
 // Runs in CI (see .github/workflows/diagnostics-watch.yml, after the six
 // collectors) and locally:
-//   set -a && source .env.local && set +a
+//   settings: put ~/.claude/bin/qariah-run -C <this checkout> before each command
 //   node scripts/incident-correlate.mjs --dry-run   # print the plan, change nothing
 //   node scripts/incident-correlate.mjs             # apply
 //

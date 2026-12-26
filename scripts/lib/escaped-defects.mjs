@@ -15,6 +15,10 @@
 //   - each issue: its creation date, its labels (`fixed-in:<build>`), and the
 //     builds that its title and body name.
 //
+// An issue with a label of NOT_A_DEFECT, a records title (RECORDS_TITLE:
+// `records:` or `Watch public beta`), or the label `work-order` and no label
+// `bug` (isOwnWorkOrder), is not a defect.
+//
 // An issue counts when a build that it names is a trusted build, and the issue
 // was created after that build became trusted (a report during the audit is
 // not an escape: the audit caught it). The lowest matching build is "the
@@ -36,6 +40,28 @@ export const NOT_A_DEFECT = [
   'question',
   'documentation',
 ];
+
+/**
+ * A title that starts like this is a records item, not a defect (thread retro
+ * 2026-12-13, lesson 23): `records: watch public beta 5534` (#1598) and
+ * `Watch public beta 3.2.5 (5477) in active-rollout.json` (#1527) name a READY
+ * build, and the run of 2026-12-13 counted them as escaped defects. @ai
+ */
+export const RECORDS_TITLE = /^\s*(?:records:|watch public beta\b)/i;
+
+/** True when an issue title marks a records item (RECORDS_TITLE). */
+export function isRecordsItem(title) {
+  return RECORDS_TITLE.test(String(title || ''));
+}
+
+/**
+ * True for a work order that is not a bug: the record of a session's own work (Graph v2
+ * Gate 1; retro 2026-W50, #1527 and #1598). A real defect that an agent adopted has the label
+ * `work-order` too, but it keeps its `bug` label, so it still counts (#1550). @ai
+ */
+export function isOwnWorkOrder(labels) {
+  return labels.includes('work-order') && !labels.includes('bug');
+}
 
 const BUILD_PATTERNS = [
   /@\d+\.\d+\.\d+\+(\d{3,5})\b/g, // com.qariah.app@3.2.3+3763
@@ -122,7 +148,11 @@ export function escapedDefects({issues, trusted, since = '', until = ''}) {
       continue;
     }
     const labels = labelNames(i);
-    if (labels.some(l => NOT_A_DEFECT.includes(l))) {
+    if (
+      labels.some(l => NOT_A_DEFECT.includes(l)) ||
+      isOwnWorkOrder(labels) ||
+      isRecordsItem(i.title)
+    ) {
       skipped.notDefect++;
       continue;
     }
@@ -168,7 +198,15 @@ export function formatReport({escaped, skipped}, {since}) {
   ];
   for (const e of escaped)
     lines.push(
-      `  #${e.number}  build ${e.build} (${e.kind}${e.trustedAt ? ` ${e.trustedAt.slice(0, 10)}` : ''})  reported ${e.createdAt.slice(0, 10)}  ${e.fixedIn ? `fixed-in:${e.fixedIn}` : e.state === 'closed' ? 'closed' : 'open'}  ${e.title}`,
+      `  #${e.number}  build ${e.build} (${e.kind}${
+        e.trustedAt ? ` ${e.trustedAt.slice(0, 10)}` : ''
+      })  reported ${e.createdAt.slice(0, 10)}  ${
+        e.fixedIn
+          ? `fixed-in:${e.fixedIn}`
+          : e.state === 'closed'
+          ? 'closed'
+          : 'open'
+      }  ${e.title}`,
     );
   lines.push(
     `skipped: ${skipped.noBuild} issues name no trusted build, ${skipped.notDefect} are not defects, ${skipped.pulls} are pull requests, ${skipped.outOfWindow} are outside the window`,

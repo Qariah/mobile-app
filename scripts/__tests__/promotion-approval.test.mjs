@@ -1,5 +1,6 @@
 // @ai
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {
   AUTO_FLOOR,
@@ -297,34 +298,57 @@ test('isApprovalText finds the forms that post must refuse', () => {
   }
 });
 
-// --- auto public beta (owner, 2026-12-08, D5 A) ---------------------------------------
-const AUTO = autoRule({enabled: true, holdHours: 4});
+// --- auto public beta (owner, 2026-12-08, D5 A; 24-hour soak, owner 2026-12-12, D2) ----
+const AUTO = autoRule({enabled: true, soakHours: 24});
 const autoState = (list, now) =>
   evaluate(events(list), {action: 'public-beta', build: 3790, now, auto: AUTO});
 const READY_AT = Date.parse('2026-11-09T01:00:00Z');
 const H = 36e5;
 
-test('auto: the rule has a floor of 4 hours and is off unless enabled', () => {
+test('auto: the soak has a floor of 24 hours and is off unless enabled', () => {
+  assert.equal(AUTO_FLOOR.soakHours, 24);
   assert.equal(autoRule(null), null);
-  assert.equal(autoRule({enabled: false, holdHours: 4}), null);
-  assert.deepEqual(autoRule({enabled: true, holdHours: 1}), {holdHours: 4});
+  assert.equal(autoRule({enabled: false, soakHours: 24}), null);
+  assert.deepEqual(autoRule({enabled: true, soakHours: 4}), {soakHours: 24});
+  assert.deepEqual(
+    autoRule({enabled: true, holdHours: 4}),
+    {soakHours: 24},
+    'the old key counts, raised to the floor',
+  );
   assert.deepEqual(autoRule({enabled: true}), {
-    holdHours: AUTO_FLOOR.holdHours,
+    soakHours: AUTO_FLOOR.soakHours,
   });
-  assert.deepEqual(autoRule({enabled: true, holdHours: 6}), {holdHours: 6});
+  assert.deepEqual(autoRule({enabled: true, soakHours: 36}), {soakHours: 36});
+  const p = JSON.parse(
+    readFileSync(
+      new URL('../../docs/operations/auto-sprint-policy.json', import.meta.url),
+      'utf8',
+    ),
+  );
+  assert.deepEqual(autoRule(p.promotion.publicBetaAuto), {soakHours: 24});
+  assert.equal(p.promotion.publicBetaEveryDays, 1, 'a READY each day');
+  assert.ok(p.promotion.publicBetaAuto.unstableIssueLabels.includes('anomaly'));
+  assert.ok(
+    p.promotion.publicBetaAuto.unstableIssueLabelPrefixes.includes('incident:'),
+  );
 });
 
-test('auto: a READY waits 4 hours, then it is approved with no reply', () => {
-  const w = autoState([READY], READY_AT + 3 * H);
+test('auto: a READY soaks 24 hours, then it is approved with no reply', () => {
+  const w = autoState([READY], READY_AT + 23 * H);
   assert.equal(w.state, 'waiting');
   assert.equal(w.mode, 'auto');
-  const a = autoState([READY], READY_AT + 4 * H + 1);
+  assert.equal(
+    autoState([READY], READY_AT + 5 * H).state,
+    'waiting',
+    'the old 4-hour hold no longer approves',
+  );
+  const a = autoState([READY], READY_AT + 24 * H + 1);
   assert.equal(a.state, 'approved');
   assert.equal(a.mode, 'auto');
   assert.equal(a.approval.id, a.ready.id);
   const next = nextApproved(events([READY]), {
     action: 'public-beta',
-    now: READY_AT + 5 * H,
+    now: READY_AT + 25 * H,
     auto: AUTO,
   });
   assert.equal(next.build, '3790');
@@ -348,21 +372,21 @@ test('auto: an owner hold in the window, or later, stops it', () => {
     'cancel 3790',
   ]) {
     const hold = c('2026-11-09T02:00:00Z', text);
-    const r = autoState([READY, hold], READY_AT + 5 * H);
+    const r = autoState([READY, hold], READY_AT + 25 * H);
     assert.equal(r.state, 'cancelled', text);
   }
   // A hold for another build, or for production, does not stop it.
   for (const text of ['hold public-beta 3791', 'hold prod']) {
     const other = c('2026-11-09T02:00:00Z', text);
     assert.equal(
-      autoState([READY, other], READY_AT + 5 * H).state,
+      autoState([READY, other], READY_AT + 25 * H).state,
       'approved',
       text,
     );
   }
   // A hold that came before the READY line does not count.
   const early = c('2026-11-08T02:00:00Z', 'hold public-beta');
-  assert.equal(autoState([early, READY], READY_AT + 5 * H).state, 'approved');
+  assert.equal(autoState([early, READY], READY_AT + 25 * H).state, 'approved');
 });
 
 test('auto: an owner go still approves at once; NOT READY voids; production has no auto', () => {
@@ -406,6 +430,7 @@ test('auto: verifyFile needs the auto mode on both sides', () => {
     startedId: started.id,
   };
   const now = READY_AT + 6 * H;
+  // The STARTED line came before the soak ended (a test fixture): the run is in progress.
   assert.equal(verifyFile(file, ev, {now, auto: AUTO}).ok, true);
   assert.equal(verifyFile(file, ev, {now}).ok, false);
   assert.equal(
@@ -418,4 +443,89 @@ test('auto: verifyFile needs the auto mode on both sides', () => {
     verifyFile(file, events([READY, started, hold]), {now, auto: AUTO}).ok,
     false,
   );
+});
+
+test('auto (D2): a NOT READY in the soak voids it; a newer READY supersedes only after its own soak', () => {
+  const no = c(
+    '2026-11-09T20:00:00Z',
+    'release-audit: NOT READY public-beta 3790',
+  );
+  assert.equal(autoState([READY, no], READY_AT + 25 * H).state, 'voided');
+  // A newer build 20 hours later: the older one is still published after its own 24 hours.
+  const newer = c(
+    '2026-11-09T21:00:00Z',
+    `release-audit: READY public-beta 3795 commit=${SHA}`,
+  );
+  const older = autoState([READY, newer], READY_AT + 24 * H + 1);
+  assert.equal(older.state, 'approved', 'the newer build is still soaking');
+  // When both soaks are over, the newer one wins and the older one is superseded.
+  const both = READY_AT + 45 * H;
+  assert.equal(autoState([READY, newer], both).state, 'superseded');
+  const next = nextApproved(events([READY, newer]), {
+    action: 'public-beta',
+    now: both,
+    auto: AUTO,
+  });
+  assert.equal(next.build, '3795');
+  // A newer build that is held or voided does not supersede the older one.
+  const holdNewer = c('2026-11-09T22:00:00Z', 'hold public-beta 3795');
+  assert.equal(autoState([READY, newer, holdNewer], both).state, 'approved');
+  const voidNewer = c(
+    '2026-11-09T22:00:00Z',
+    'release-audit: NOT READY public-beta 3795',
+  );
+  assert.equal(autoState([READY, newer, voidNewer], both).state, 'approved');
+  // An owner go for the older build still publishes it at once.
+  assert.equal(
+    evaluate(events([READY, newer, GO]), {
+      action: 'public-beta',
+      build: 3790,
+      now: both,
+      auto: AUTO,
+    }).state,
+    'approved',
+  );
+});
+
+test('auto (D2): an open anomaly or incident since the READY line marks the soak unstable', async () => {
+  const {soakIssueFailure} = await import('../lib/weekly-clean.mjs');
+  const readyAt = '2026-11-09T01:00:00Z';
+  const run = (issues, o = {}) =>
+    soakIssueFailure({
+      readyAt,
+      labels: o.labels === undefined ? ['anomaly'] : o.labels,
+      prefixes: o.prefixes === undefined ? ['incident:'] : o.prefixes,
+      issuesSince: () => {
+        if (o.throws) throw new Error('offline');
+        return issues;
+      },
+    });
+  const issue = (n, labels, extra = {}) => ({
+    number: n,
+    labels: labels.map(name => ({name})),
+    created_at: '2026-11-09T05:00:00Z',
+    state: 'open',
+    ...extra,
+  });
+  assert.equal(run([]), '');
+  assert.match(run([issue(7, ['anomaly'])]), /#7/);
+  assert.match(run([issue(8, ['incident:sev2'])]), /#8/);
+  assert.equal(run([issue(9, ['bug'])]), '', 'another label does not count');
+  assert.equal(
+    run([issue(9, ['anomaly'], {state: 'closed'})]),
+    '',
+    'a closed issue does not count',
+  );
+  assert.equal(
+    run([issue(9, ['anomaly'], {created_at: '2026-11-08T05:00:00Z'})]),
+    '',
+    'an issue opened before the READY line does not count',
+  );
+  assert.equal(
+    run([issue(9, ['anomaly'], {pull_request: {}})]),
+    '',
+    'a pull request does not count',
+  );
+  assert.match(run([], {labels: [], prefixes: []}), /no unstableIssueLabels/);
+  assert.match(run([], {throws: true}), /cannot read the issues/);
 });

@@ -7,6 +7,7 @@ import {
   extractFilename,
 } from '@/services/downloadService';
 import {analyticsService} from '@/services/analytics/AnalyticsService';
+import {RECITERS} from '@/data/reciterData';
 
 // Throttle utility to prevent excessive state updates during downloads
 const throttleMap = new Map<
@@ -74,6 +75,22 @@ export interface DownloadedSurah {
   status: 'downloading' | 'completed' | 'error';
 }
 
+/**
+ * The rewayat whose completed download plays a recitation, in the order
+ * findDownloadForPlayback (utils/audioUtils) looks them up. A download
+ * recorded without a rewayah ('') fetched the reciter's first rewayah in
+ * catalogue order, so it also plays for that rewayah, and for no other.
+ * With no rewayah, only such a download plays.
+ */
+export function downloadRewayatForPlayback(
+  reciterId: string,
+  rewayatId?: string,
+): string[] {
+  if (!rewayatId) return [''];
+  const reciter = RECITERS.find(r => r.id === reciterId);
+  return rewayatId === reciter?.rewayat[0]?.id ? [rewayatId, ''] : [rewayatId];
+}
+
 interface Playlist {
   id: string;
   name: string;
@@ -110,6 +127,17 @@ interface DownloadStoreState {
     reciterId: string,
     surahId: string,
     rewayatId: string,
+  ) => boolean;
+  /**
+   * Whether playing this recitation uses a downloaded file. Unlike
+   * isDownloadedWithRewayat, the reciter's first rewayah also counts a
+   * download recorded without a rewayah, which older versions saved for
+   * Loved surahs that had none and which playback uses for that rewayah.
+   */
+  isDownloadedForPlayback: (
+    reciterId: string,
+    surahId: string,
+    rewayatId?: string,
   ) => boolean;
   isDownloading: (reciterId: string, surahId: string) => boolean;
   isDownloadingWithRewayat: (
@@ -379,6 +407,20 @@ export const useDownloadStore = create<DownloadStoreState>()(
         );
       },
 
+      isDownloadedForPlayback: (
+        reciterId: string,
+        surahId: string,
+        rewayatId?: string,
+      ) => {
+        const {isDownloaded, isDownloadedWithRewayat} = get();
+        return downloadRewayatForPlayback(reciterId, rewayatId).some(
+          downloadRewayatId =>
+            downloadRewayatId
+              ? isDownloadedWithRewayat(reciterId, surahId, downloadRewayatId)
+              : isDownloaded(reciterId, surahId),
+        );
+      },
+
       // Only checks for downloads without a specific rewayatId
       isDownloading: (reciterId: string, surahId: string) => {
         const {downloading} = get();
@@ -494,6 +536,8 @@ export const useDownloadStore = create<DownloadStoreState>()(
         playlistId: string,
         progress: PlaylistDownloadProgress | null,
       ) => {
+        // @ai A cleared playlist drops its deferred write, so a late one cannot re-add it.
+        if (progress === null) cancelDeferredPlaylistProgress(playlistId);
         set(state => {
           if (progress === null) {
             const newPlaylistDownloads = {...state.playlistDownloads};
@@ -555,3 +599,47 @@ export const useDownloadStore = create<DownloadStoreState>()(
     },
   ),
 );
+
+// @ai-start
+// One deferred write for each playlist, which carries the latest progress.
+// The playlist sheet sent a setTimeout(0) write for each progress tick. Android
+// holds the timers while the app is in the background, so a long download
+// queued hundreds of them. On return each one ran as a separate task and
+// caused a synchronous re-render, faster than React could do its default-lane
+// work, and React stopped with "Maximum update depth exceeded" (Sentry
+// QARIAHV2-65). Now a tick only changes the value of the pending write.
+const deferredPlaylistProgress = new Map<
+  string,
+  {
+    progress: PlaylistDownloadProgress;
+    timer: ReturnType<typeof setTimeout>;
+  }
+>();
+
+function cancelDeferredPlaylistProgress(playlistId: string) {
+  const pending = deferredPlaylistProgress.get(playlistId);
+  if (!pending) return;
+  clearTimeout(pending.timer);
+  deferredPlaylistProgress.delete(playlistId);
+}
+
+export function deferPlaylistDownloadProgress(
+  playlistId: string,
+  progress: PlaylistDownloadProgress,
+) {
+  const pending = deferredPlaylistProgress.get(playlistId);
+  if (pending) {
+    pending.progress = progress;
+    return;
+  }
+  const timer = setTimeout(() => {
+    const entry = deferredPlaylistProgress.get(playlistId);
+    if (!entry) return;
+    deferredPlaylistProgress.delete(playlistId);
+    useDownloadStore
+      .getState()
+      .setPlaylistDownloadProgress(playlistId, entry.progress);
+  }, 0);
+  deferredPlaylistProgress.set(playlistId, {progress, timer});
+}
+// @ai-end

@@ -4,8 +4,13 @@ import {
   type SkTypeface,
 } from '@shopify/react-native-skia';
 import {Image} from 'react-native';
-import * as Sentry from '@sentry/react-native'; // @ai
-import {digitalKhattDataService} from './DigitalKhattDataService';
+import * as Sentry from '@sentry/react-native'; // @ai Qariah: the hydration-timeout report
+// @ai-start
+import {
+  digitalKhattDataService,
+  isRewayahSwitchSuperseded,
+} from './DigitalKhattDataService';
+// @ai-end
 import {openLineFitCache} from './lineFitCache'; // @ai
 import {quranTextService} from './QuranTextService';
 import {rewayahDiffService} from './RewayahDiffService';
@@ -38,6 +43,12 @@ const REQUIRED_FAMILIES: readonly FontFamily[] = [
   'DigitalKhattIndoPak',
   'QuranCommon',
 ];
+// @ai-end
+
+// @ai-start
+// How long the preload waits for the saved mushaf settings before it goes on
+// with the defaults. The player store's wait (restoreSession) uses the same.
+const SETTINGS_HYDRATION_TIMEOUT_MS = 3000;
 // @ai-end
 
 function assetUri(asset: number): string {
@@ -87,6 +98,12 @@ class MushafPreloadService {
   // Registered once (a retried init must not stack listeners).
   private _rewayahSubscription: (() => void) | null = null;
   private _diffRewayah: RewayahId | null = null;
+  // @ai-start
+  // True from the moment the preload stopped waiting for the saved settings
+  // until they arrive. A retried init then neither waits again nor adds a
+  // second listener for the late arrival.
+  private _settingsOverdue = false;
+  // @ai-end
   // `useSyncExternalStore` subscribers so mushaf components can read
   // fontMgr synchronously without needing a useFonts fallback that races
   // at first-mount.
@@ -166,7 +183,7 @@ class MushafPreloadService {
       // Wait for Zustand persist hydration so DK service reads the user's
       // saved rewayah rather than the default (otherwise a reloaded app with
       // Shu'bah persisted would briefly init against Hafs and never catch up).
-      await waitForSettingsHydration();
+      await this._waitForSettings(); // @ai
 
       // Defensive normalization at the earliest hydration-complete point.
       // If a stale pre-canonical slug ("qaloon", "shouba", etc.) slipped
@@ -228,6 +245,83 @@ class MushafPreloadService {
     }
   }
 
+  // @ai-start
+  /**
+   * Resolves once the saved mushaf settings are in the store, or after
+   * SETTINGS_HYDRATION_TIMEOUT_MS without them.
+   *
+   * zustand never reports the end of a hydration whose storage read failed (a
+   * locked device, a full disk). Waiting for that alone left this preload
+   * pending for good, and the reader on its loading view with it. After the
+   * timeout the preload goes on with the default rewayah; when the settings
+   * do arrive (a slow read, or the retry on the next foreground),
+   * _showSavedRewayah() loads the saved one in its place.
+   */
+  private _waitForSettings(): Promise<void> {
+    const persist = useMushafSettingsStore.persist;
+    if (persist.hasHydrated() || this._settingsOverdue) {
+      return Promise.resolve();
+    }
+    return new Promise<void>(resolve => {
+      const timer = setTimeout(() => {
+        this._settingsOverdue = true;
+        console.warn(
+          `[MushafPreload] Settings not hydrated after ${SETTINGS_HYDRATION_TIMEOUT_MS}ms; continuing with defaults`,
+        );
+        reportHydrationTimeout(); // @ai Qariah (QARIAHV2-20)
+        resolve();
+      }, SETTINGS_HYDRATION_TIMEOUT_MS);
+      const unsub = persist.onFinishHydration(() => {
+        unsub();
+        clearTimeout(timer);
+        if (this._settingsOverdue) {
+          this._settingsOverdue = false;
+          this._showSavedRewayah();
+        } else {
+          resolve();
+        }
+      });
+    });
+  }
+
+  /**
+   * The saved settings arrived after the preload stopped waiting and loaded
+   * the default rewayah. The store, which every label reads, now names the
+   * saved rewayah, so load its text as well; otherwise the mushaf would show
+   * Hafs under another rewayah's name until the next launch.
+   */
+  private _showSavedRewayah(): void {
+    const settings = useMushafSettingsStore.getState();
+    const saved = migratePersistedId(settings.rewayah as unknown as string);
+    if (saved !== settings.rewayah) settings.setRewayah(saved);
+    // Nothing loaded and nothing loading: the next load starts from the
+    // store by itself.
+    if (
+      !digitalKhattDataService.initialized &&
+      digitalKhattDataService.pendingRewayah === null
+    ) {
+      return;
+    }
+    // Also right while the first load is still running: the newer request
+    // wins, so the default text is never committed over the saved choice.
+    digitalKhattDataService.switchRewayah(saved).catch(error => {
+      if (isRewayahSwitchSuperseded(error)) return;
+      console.warn('[MushafPreload] Could not load the saved rewayah:', error);
+      // Still starting up: the data service's own startup fallback decides
+      // what is shown and records it.
+      if (!digitalKhattDataService.initialized) return;
+      // Make the store name the text on screen again. Hafs standing in for
+      // the saved rewayah is the startup fallback: it keeps the saved one
+      // persisted for the next launch and tells the reader.
+      const now = useMushafSettingsStore.getState();
+      const served = digitalKhattDataService.rewayah;
+      if (now.rewayah === served) return;
+      if (served === 'hafs') now.startRewayahFallback(now.rewayah);
+      else now.setRewayah(served);
+    });
+  }
+  // @ai-end
+
   private _loadDiffsFor(rewayah: RewayahId): void {
     if (this._diffRewayah === rewayah) return;
     rewayahDiffService.loadForRewayah(rewayah);
@@ -270,44 +364,11 @@ class MushafPreloadService {
 export const mushafPreloadService = new MushafPreloadService();
 
 // @ai-start
-// A failed settings read (QARIAHV2-20) never hydrates: after this long, render with the in-memory values.
-// No write follows: the hydration-guarded storage refuses every write after a failed read.
-export const SETTINGS_HYDRATION_TIMEOUT_MS = 5000;
+// Qariah (QARIAHV2-20): a settings read that never hydrates is reported to
+// Sentry once a process (scripts/sentry-triage.mjs watches this name).
 let reportedHydrationTimeout = false;
 
-function waitForSettingsHydration(): Promise<void> {
-  const persist = useMushafSettingsStore.persist;
-  if (persist.hasHydrated()) return Promise.resolve();
-  return new Promise<void>(resolve => {
-    const timer = setTimeout(() => {
-      unsub();
-      reportHydrationTimeout();
-      // A slow read can still finish: then follow the saved rewayah.
-      const unsubLate = persist.onFinishHydration(state => {
-        unsubLate();
-        if (digitalKhattDataService.rewayah === state.rewayah) return;
-        digitalKhattDataService.switchRewayah(state.rewayah).catch(error => {
-          if (__DEV__) {
-            console.warn('[MushafPreload] Late rewayah resync failed:', error);
-          }
-        });
-      });
-      resolve();
-    }, SETTINGS_HYDRATION_TIMEOUT_MS);
-    const unsub = persist.onFinishHydration(() => {
-      unsub();
-      clearTimeout(timer);
-      resolve();
-    });
-  });
-}
-
 function reportHydrationTimeout(): void {
-  if (__DEV__) {
-    console.warn(
-      '[MushafPreload] Settings did not hydrate; rendering with defaults',
-    );
-  }
   if (reportedHydrationTimeout) return;
   reportedHydrationTimeout = true;
   Sentry.captureMessage('mushaf-settings-hydration-timeout', {

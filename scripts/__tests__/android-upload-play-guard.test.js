@@ -195,3 +195,79 @@ describe('android-archive.sh --upload guard', () => {
     expect(out).toContain('--upload=production is not supported');
   });
 });
+
+// @ai Qariah (#1839): an internal-beta build goes to the internal track only.
+describe('the internal-beta guard', () => {
+  const fs = require('fs');
+  const os = require('os');
+  let dir;
+  beforeAll(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qariah-internal-beta-'));
+  });
+  afterAll(() => {
+    fs.rmSync(dir, {recursive: true, force: true});
+  });
+  const aab = (name, mark) => {
+    const f = path.join(dir, name);
+    fs.writeFileSync(f, 'not a real aab');
+    if (mark)
+      fs.writeFileSync(
+        `${f}.internal-beta`,
+        'EXPO_PUBLIC_QARIAH_INTERNAL_BETA=1\n',
+      );
+    return f;
+  };
+
+  it('android-archive.sh refuses --internal-beta with --prod', () => {
+    const {status, out} = run(ARCHIVE, ['--internal-beta', '--prod']);
+    expect(status).toBe(1);
+    expect(out).toContain('--internal-beta and --prod are mutually exclusive');
+  });
+
+  it.each(['alpha', 'beta'])(
+    'android-archive.sh refuses --internal-beta with --upload=%s',
+    track => {
+      const {status, out} = run(ARCHIVE, [
+        '--internal-beta',
+        `--upload=${track}`,
+      ]);
+      expect(status).toBe(1);
+      expect(out).toContain(
+        `--internal-beta cannot upload to the ${track} track`,
+      );
+    },
+  );
+
+  it.each(['beta', 'alpha'])(
+    'refuses an archived -internal AAB on the %s track',
+    track => {
+      const f = aab('qariah-3.2.6-6400-abc1234-internal.aab', false);
+      const {status, out} = run(SCRIPT, [`--track=${track}`, f]);
+      expect(status).toBe(1);
+      expect(out).toContain('is an internal-beta build');
+    },
+  );
+
+  it('refuses a marked AAB on the production track', () => {
+    const f = aab('app-release.aab', true);
+    const {status, out} = run(SCRIPT, [
+      '--track=production',
+      '--status=draft',
+      f,
+    ]);
+    expect(status).toBe(1);
+    expect(out).toContain('is an internal-beta build');
+  });
+
+  it('lets a marked AAB pass this guard on the internal track', () => {
+    const f = aab('marked-internal-ok.aab', true);
+    const {out} = run(SCRIPT, ['--track=internal', f]);
+    expect(out).not.toContain('is an internal-beta build');
+  });
+
+  it('lets an unmarked AAB pass this guard on the beta track', () => {
+    const f = aab('qariah-3.2.6-6400-abc1234.aab', false);
+    const {out} = run(SCRIPT, ['--track=beta', f]);
+    expect(out).not.toContain('is an internal-beta build');
+  });
+});

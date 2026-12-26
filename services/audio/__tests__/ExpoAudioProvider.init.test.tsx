@@ -8,7 +8,12 @@ import React from 'react';
 import {View} from 'react-native';
 import {render, act} from '@testing-library/react-native';
 
-const mockPlayer = {playing: false, playbackRate: 1};
+const mockPlayer = {
+  playing: false,
+  playbackRate: 1,
+  // Upstream: the provider listens to the player for the end of a track.
+  addListener: () => ({remove: () => undefined}),
+};
 const mockService = {
   initialize: jest.fn(),
   setPlayer: jest.fn(),

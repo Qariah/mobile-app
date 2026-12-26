@@ -108,12 +108,13 @@ test('the repository windows follow the tasks through PST and PDT', () => {
     // [UTC time, task, verdict, the local time it stands for]
     ['2026-11-26T23:10:00Z', 'autoSprint', 'priority', 'PST Thu 15:10, the train fires'],
     ['2027-03-15T22:10:00Z', 'autoSprint', 'priority', 'PDT Mon 15:10, the train fires'],
-    ['2026-11-27T05:33:00Z', 'auditor', 'priority', 'PST Thu 21:33, the Auditor fires'],
-    ['2027-03-16T04:33:00Z', 'auditor', 'priority', 'PDT Mon 21:33, the Auditor fires'],
+    // D1 A (owner, 2026-12-12): the nightly build does the audit, so its window runs to 23:30.
+    ['2026-11-27T05:33:00Z', 'worker', 'wait', 'PST Thu 21:33, the audit of the nightly build'],
+    ['2027-03-16T04:33:00Z', 'worker', 'wait', 'PDT Mon 21:33, the audit of the nightly build'],
     ['2026-11-27T00:00:00Z', 'worker', 'wait', 'PST Thu 16:00, in the train window'],
     ['2027-03-15T23:00:00Z', 'worker', 'wait', 'PDT Mon 16:00, in the train window'],
-    ['2026-11-29T12:00:00Z', 'worker', 'run', 'PST Sun 04:00, after the Auditor window'],
-    ['2027-03-14T11:00:00Z', 'worker', 'run', 'PDT Sun 04:00, after the Auditor window'],
+    ['2026-11-29T12:00:00Z', 'worker', 'run', 'PST Sun 04:00, after the nightly window'],
+    ['2027-03-14T11:00:00Z', 'worker', 'run', 'PDT Sun 04:00, after the nightly window'],
     ['2026-11-27T19:30:00Z', 'worker', 'run', 'PST Fri 11:30, a worker firing'],
     ['2027-03-15T18:30:00Z', 'worker', 'run', 'PDT Mon 11:30, a worker firing'],
   ];

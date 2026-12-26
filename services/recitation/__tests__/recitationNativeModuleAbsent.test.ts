@@ -25,6 +25,14 @@ const SOURCE = /\.(ts|tsx|js|jsx)$/;
 const EAGER_IMPORT =
   /^\s*(import|export)\s+(?!type\b)[^;]*?from\s+['"]onnxruntime-react-native['"]/m;
 const BARE_IMPORT = /^\s*import\s+['"]onnxruntime-react-native['"]/m;
+// Files that import it at the top, but that no file imports at load time:
+// each is only require()d inside a function, once the engine starts (Qariah
+// never starts it). The last test below checks that this stays so.
+// (upstream sync 2026-12-11: the Tilawa 2.1 engine)
+const LAZY_ONLY: Record<string, RegExp> = {
+  'services/recitation/v1/engine.ts':
+    /^\s*(import|export)\s+(?!type\b)[^;]*?from\s+['"][^'"]*v1\/engine['"]/m,
+};
 
 function sourceFiles(dir: string, out: string[] = []): string[] {
   for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
@@ -56,8 +64,22 @@ describe('onnxruntime-react-native without its native module', () => {
         const text = fs.readFileSync(file, 'utf8');
         return EAGER_IMPORT.test(text) || BARE_IMPORT.test(text);
       })
-      .map(file => path.relative(ROOT, file));
+      .map(file => path.relative(ROOT, file))
+      .filter(file => !(file in LAZY_ONLY));
     expect(eager).toEqual([]);
+  });
+
+  it('loads each lazy-only file with require() inside a function only', () => {
+    const files = sourceFiles(ROOT).map(file => ({
+      rel: path.relative(ROOT, file),
+      text: fs.readFileSync(file, 'utf8'),
+    }));
+    for (const [lazy, staticImport] of Object.entries(LAZY_ONLY)) {
+      const importers = files
+        .filter(f => f.rel !== lazy && staticImport.test(f.text))
+        .map(f => f.rel);
+      expect({lazy, importers}).toEqual({lazy, importers: []});
+    }
   });
 
   it('lets the recitation engine module load', () => {

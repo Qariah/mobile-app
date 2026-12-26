@@ -7,7 +7,10 @@
 # ~/claude/.scratch/iphone-device-test/<time>/ (or --out).
 #
 # Usage:
-#   scripts/iphone-device-test.sh [--app <Qariah.app>] [--out <dir>] <flow.yaml | dir | CASE-ID>...
+#   scripts/iphone-device-test.sh [--app <Qariah.app>] [--out <dir>] [--minutes <n>] <flow.yaml | dir | CASE-ID>...
+#
+# --minutes is the time limit of ONE flow (default 15, runLimits.commandMinutes.default). A flow
+# past it fails at its next command, and the run goes on (thread retro 2026-12-13, lesson 12).
 #
 # Examples:
 #   scripts/iphone-device-test.sh --app "$OUT/dd/Build/Products/Release-iphoneos/Qariah.app" .maestro/flows/smoke/
@@ -21,6 +24,9 @@
 set -euo pipefail
 
 ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
+# shellcheck source=lib/sandbox.sh
+. "$ROOT/scripts/lib/sandbox.sh"
+qariah_iphone_needs_no_sandbox || exit 2
 UDID="${QARIAH_IPHONE_UDID:-$(node --input-type=module -e "
   import { resolveUdid } from '$ROOT/scripts/iphone/lib/device.mjs';
   process.stdout.write(resolveUdid());

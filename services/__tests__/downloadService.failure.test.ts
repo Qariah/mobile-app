@@ -22,8 +22,11 @@ let lastProgressCb: ProgressCb | undefined;
 
 jest.mock('expo-file-system/legacy', () => ({
   documentDirectory: 'file:///docs/',
-  getInfoAsync: jest.fn(async () => ({exists: false})),
+  // Upstream's transfer writes to `<file>.part`, reads its size from the file,
+  // and renames it once the whole file has arrived.
+  getInfoAsync: jest.fn(async () => ({exists: true, size: 10})),
   deleteAsync: jest.fn(async () => undefined),
+  moveAsync: jest.fn(async () => undefined),
   createDownloadResumable: jest.fn(
     (_url: string, _path: string, _opts: unknown, cb: ProgressCb) => {
       lastProgressCb = cb;
@@ -38,6 +41,10 @@ jest.mock('@/services/dataService', () => ({
 }));
 jest.mock('@/services/analytics/failureTelemetry', () => ({
   DOWNLOAD_STALL_MS: 30000,
+  // The real parser: the stage http_status comes from the error text.
+  httpStatusFromText: jest.requireActual(
+    '@/services/analytics/failureTelemetry',
+  ).httpStatusFromText,
   reportDownloadFailed: jest.fn(),
   reportDownloadStalled: jest.fn(),
 }));
@@ -57,7 +64,7 @@ beforeEach(() => {
 });
 
 describe('downloadSurah failures', () => {
-  it('an HTTP 403 deletes the saved body, rejects, and sends download_failed with the status and bytes', async () => {
+  it('an HTTP 403 deletes the saved partial body, rejects, and sends download_failed with the status and bytes', async () => {
     mockDownloadAsync = jest.fn(async () => {
       lastProgressCb?.({totalBytesWritten: 512, totalBytesExpectedToWrite: 0});
       return {status: 403, headers: {'Content-Length': '512'}};
@@ -67,10 +74,13 @@ describe('downloadSurah failures', () => {
       'HTTP 403',
     );
 
+    // Upstream's form: the error page was written to `.part`, which is
+    // deleted; nothing is ever renamed to the real name.
     expect(FileSystem.deleteAsync).toHaveBeenCalledWith(
-      'file:///docs/018_362a60f0-7699-4c3e-9a1b-0d2f6c1e8a55_rw-1.mp3',
+      'file:///docs/018_362a60f0-7699-4c3e-9a1b-0d2f6c1e8a55_rw-1.mp3.part',
       {idempotent: true},
     );
+    expect(FileSystem.moveAsync).not.toHaveBeenCalled();
     expect(reportDownloadFailed).toHaveBeenCalledTimes(1);
     expect(reportDownloadFailed).toHaveBeenCalledWith(
       expect.objectContaining({

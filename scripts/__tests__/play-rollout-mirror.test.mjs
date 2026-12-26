@@ -18,6 +18,7 @@ import {
   iosTarget,
   lifecycleOf,
   planAndroid,
+  promoteSource,
   promoteTrack,
   resolveDay1,
   supersededBy,
@@ -293,6 +294,107 @@ describe('promoteTrack', () => {
         /strictly between 0 and 1/,
       );
     }
+  });
+});
+
+describe('promoteTrack from the bundle library (#1837)', () => {
+  // 2026-12-20: public beta 6297 replaced 5534 on the beta track, and the
+  // weekly production build of 2026-12-22 is 5534.
+  const beta = {
+    track: 'beta',
+    releases: [{name: '6297', versionCodes: ['6297'], status: 'completed'}],
+  };
+  const production = {track: 'production', releases: [old]};
+  const library = [4924, 5534, 6291, 6297];
+  it('takes an older public beta that a newer one replaced', () => {
+    const body = promoteTrack({
+      production,
+      source: beta,
+      versionCode: 5534,
+      fraction: 0.01,
+      notes: 'store text',
+      library,
+    });
+    assert.deepEqual(body, {
+      track: 'production',
+      releases: [
+        {
+          name: '5534',
+          versionCodes: ['5534'],
+          status: 'inProgress',
+          userFraction: 0.01,
+          releaseNotes: [{language: 'en-US', text: 'store text'}],
+        },
+        old,
+      ],
+    });
+    assert.deepEqual(
+      promoteSource({source: beta, versionCode: 5534, library, notes: 'x'}),
+      {from: 'library', replacedBy: 6297},
+    );
+  });
+  it('still takes the track release first', () => {
+    const src = promoteSource({
+      source: beta,
+      versionCode: 6297,
+      library,
+      notes: 'x',
+    });
+    assert.equal(src.from, 'track');
+  });
+  it('refuses a version code that is not in the bundle library', () => {
+    assert.throws(
+      () =>
+        promoteTrack({
+          production,
+          source: beta,
+          versionCode: 5535,
+          fraction: 0.01,
+          notes: 'store text',
+          library,
+        }),
+      /not on the beta track, and the bundle library of the app does not hold it/,
+    );
+  });
+  it('refuses when no newer version code replaced it on the track', () => {
+    assert.throws(
+      () =>
+        promoteTrack({
+          production,
+          source: beta,
+          versionCode: 7000,
+          fraction: 0.01,
+          notes: 'store text',
+          library: [...library, 7000],
+        }),
+      /no newer version code replaced it there/,
+    );
+  });
+  it('refuses a library release with no notes', () => {
+    assert.throws(
+      () =>
+        promoteTrack({
+          production,
+          source: beta,
+          versionCode: 5534,
+          fraction: 0.01,
+          library,
+        }),
+      /needs --notes-file/,
+    );
+  });
+  it('keeps the old refusal when no library is given', () => {
+    assert.throws(
+      () =>
+        promoteTrack({
+          production,
+          source: beta,
+          versionCode: 5534,
+          fraction: 0.01,
+          notes: 'store text',
+        }),
+      /^Error: version code 5534 is not on the beta track$/,
+    );
   });
 });
 

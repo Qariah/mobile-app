@@ -53,6 +53,12 @@ jest.mock('@/services/player/store/progressStore', () => ({
   }),
 }));
 
+// Controls.tsx imports seekBy (upstream), which imports the audio service:
+// the native expo-audio module is not available under Jest.
+jest.mock('@/services/audio/ExpoAudioService', () => ({
+  expoAudioService: {getCurrentTime: () => 0, getDuration: () => 0},
+}));
+
 jest.mock('@/hooks/usePlayerActions', () => ({
   usePlayerActions: () => mockActions,
 }));
@@ -250,11 +256,11 @@ describe('full player controls: labels for screen readers (Sprint 50 Task 20)', 
   });
 
   it.each([
-    ['player-skip-back', 'Skip back 15 seconds'],
+    ['player-skip-back', 'Back 15 seconds'],
     ['player-previous', 'Previous'],
     ['player-play-pause', 'Play'],
     ['player-next', 'Next'],
-    ['player-skip-forward', 'Skip forward 15 seconds'],
+    ['player-skip-forward', 'Forward 15 seconds'],
   ])('labels the playback button %s "%s"', (testID, label) => {
     const {getByTestId} = render(<Controls />);
     const button = getByTestId(testID);

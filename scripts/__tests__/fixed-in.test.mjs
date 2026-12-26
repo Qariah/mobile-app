@@ -11,11 +11,14 @@ import {describe, it} from 'node:test';
 import assert from 'node:assert/strict';
 import {
   behindFlagsOf,
+  fixInBuild,
+  fixSources,
   fixedInOf,
   incidentMembers,
   isFlagFullyOn,
   parseRefs,
   planFixedIn,
+  resolveBuildCommit,
   stampComment,
   stampMarker,
 } from '../lib/fixed-in.mjs';
@@ -325,5 +328,177 @@ describe('stampComment', () => {
     const c = stampComment({build: 2013, prs: [], flag: null});
     assert.doesNotMatch(c, /flag/);
     assert.match(c, /closes by itself when the build reaches production\./);
+  });
+});
+
+// The ancestor check (thread retro 2026-12-13, lesson 17). @ai
+describe('fixSources — where the fix commit of an issue comes from', () => {
+  it('an issue that a PR names gets that PR', () => {
+    const m = fixSources({
+      prRefs: new Map([
+        [451, [187]],
+        [452, [187, 12]],
+      ]),
+      prs: [451, 452],
+    });
+    assert.deepEqual(m.get(187), ['pr:451', 'pr:452']);
+    assert.deepEqual(m.get(12), ['pr:452']);
+  });
+  it('an issue of --issues gets each --fix', () => {
+    const m = fixSources({issues: [920], fixes: ['5200b3ccf']});
+    assert.deepEqual(m.get(920), ['fix:5200b3ccf']);
+  });
+  it('an issue of --issues with no --fix gets every --pr', () => {
+    const m = fixSources({
+      prRefs: new Map([[451, []]]),
+      issues: [187],
+      prs: [451],
+    });
+    assert.deepEqual(m.get(187), ['pr:451']);
+  });
+  it('an issue of --issues with no --fix and no --pr has no source', () => {
+    // The #920 case: `--build=4924 --issues=920` and nothing else.
+    const m = fixSources({issues: [920]});
+    assert.deepEqual([...m.keys()], [920]);
+    assert.deepEqual(m.get(920), []);
+  });
+});
+
+describe('resolveBuildCommit — the commit that the build came from', () => {
+  const base = {
+    build: 4924,
+    resolve: r =>
+      r.startsWith('442bcbc') ? '442bcbc05'.padEnd(40, '0') : null,
+    derivedBuild: () => 4924,
+    candidates: () => ['c'.repeat(40)],
+  };
+  it('takes --sha when it derives the build number', () => {
+    const r = resolveBuildCommit({...base, sha: '442bcbc05'});
+    assert.equal(r.commit, '442bcbc05'.padEnd(40, '0'));
+    assert.match(r.why, /--sha 442bcbc0/);
+  });
+  it('refuses --sha that derives another build', () => {
+    const r = resolveBuildCommit({
+      ...base,
+      sha: '442bcbc05',
+      derivedBuild: () => 5459,
+    });
+    assert.equal(r.commit, null);
+    assert.match(r.why, /derives build 5459, not 4924/);
+  });
+  it('refuses --sha that is not in the clone', () => {
+    const r = resolveBuildCommit({...base, sha: 'deadbeef'});
+    assert.equal(r.commit, null);
+    assert.match(r.why, /not in this clone/);
+  });
+  it('takes the one published commit that derives the build', () => {
+    const r = resolveBuildCommit(base);
+    assert.equal(r.commit, 'c'.repeat(40));
+  });
+  it('is unknown with no candidate, two candidates, or no index', () => {
+    assert.match(
+      resolveBuildCommit({...base, candidates: () => []}).why,
+      /no published commit derives build 4924/,
+    );
+    const two = resolveBuildCommit({
+      ...base,
+      candidates: () => ['a'.repeat(40), 'b'.repeat(40)],
+    });
+    assert.equal(two.commit, null);
+    assert.match(two.why, /2 commits derive build 4924/);
+    const none = resolveBuildCommit({
+      ...base,
+      candidates: () => null,
+      indexError: () => 'boom',
+    });
+    assert.equal(none.commit, null);
+    assert.match(none.why, /cannot map builds to commits: boom/);
+  });
+  it('is unknown in a shallow clone, also with --sha', () => {
+    const r = resolveBuildCommit({...base, sha: '442bcbc05', shallow: true});
+    assert.equal(r.commit, null);
+    assert.match(r.why, /shallow clone/);
+  });
+});
+
+describe('fixInBuild — git merge-base --is-ancestor <fix> <build>', () => {
+  const BUILD = {commit: 'b'.repeat(40), why: 'test'};
+  // The fake history: a1 and m1 are in the build; f1 came after it.
+  const inBuild = new Set(['a1', 'm1']);
+  const isAncestor = a => inBuild.has(a);
+
+  it('stamps when every source has a commit in the build', () => {
+    const r = fixInBuild({
+      build: BUILD,
+      sources: [
+        {name: 'PR #451', commits: ['f1', 'm1']}, // the merge commit is in
+        {name: 'commit a1', commits: ['a1']},
+      ],
+      isAncestor,
+    });
+    assert.equal(r.stamp, true);
+    assert.match(r.why, /PR #451, commit a1 in build commit bbbbbbbb/);
+  });
+  it('does not stamp when the fix commit came after the build (#920)', () => {
+    const r = fixInBuild({
+      build: BUILD,
+      sources: [{name: 'commit 5200b3cc', commits: ['f1']}],
+      isAncestor,
+    });
+    assert.equal(r.stamp, false);
+    assert.match(
+      r.why,
+      /commit 5200b3cc \(f1\) is not an ancestor of build commit bbbbbbbb/,
+    );
+  });
+  it('does not stamp when one of two sources is not in the build', () => {
+    const r = fixInBuild({
+      build: BUILD,
+      sources: [
+        {name: 'PR #1', commits: ['a1']},
+        {name: 'PR #2', commits: ['f1']},
+      ],
+      isAncestor,
+    });
+    assert.equal(r.stamp, false);
+    assert.match(r.why, /^PR #2/);
+  });
+  it('does not stamp when the fix commit is unknown', () => {
+    const none = fixInBuild({build: BUILD, sources: [], isAncestor});
+    assert.equal(none.stamp, false);
+    assert.match(none.why, /the fix commit is unknown/);
+    const gone = fixInBuild({
+      build: BUILD,
+      sources: [{name: 'PR #9', commits: [], why: 'not in this clone'}],
+      isAncestor,
+    });
+    assert.equal(gone.stamp, false);
+    assert.match(
+      gone.why,
+      /the fix commit of PR #9 is unknown: not in this clone/,
+    );
+  });
+  it('does not stamp when the build commit is unknown', () => {
+    const r = fixInBuild({
+      build: {commit: null, why: 'shallow clone'},
+      sources: [{name: 'PR #1', commits: ['a1']}],
+      isAncestor,
+    });
+    assert.equal(r.stamp, false);
+    assert.match(r.why, /the build commit is unknown: shallow clone/);
+  });
+  it('does not stamp when git fails', () => {
+    const r = fixInBuild({
+      build: BUILD,
+      sources: [{name: 'PR #1', commits: ['a1']}],
+      isAncestor: () => {
+        throw new Error('fatal: bad object a1\nmore');
+      },
+    });
+    assert.equal(r.stamp, false);
+    assert.match(
+      r.why,
+      /git merge-base --is-ancestor failed for PR #1: fatal: bad object a1$/,
+    );
   });
 });

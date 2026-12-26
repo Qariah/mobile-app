@@ -15,7 +15,8 @@
 //   qariahAfterAudioReady()      after expo-audio is ready
 //   qariahAfterCatalogReady()    after the reciter catalog is ready (also
 //                                starts the local notifications, Sprint 48)
-//   qariahBootCompleted()        after the 'ready' step
+//   qariahBootCompleted()        after the 'ready' step (also applies the
+//                                selected translation after the splash, #1745)
 //
 // Each one keeps the behaviour that `_layout.tsx` had before Pass B. Each one
 // is also report-only or best-effort, so a throw in a hook must never stop the
@@ -31,6 +32,8 @@ import {applyQariahInitConfig} from '@/services/qariahInitConfig';
 import {mushafPreloadService} from '@/services/mushaf/MushafPreloadService';
 import {mushafSessionStore} from '@/services/mushaf/MushafSessionStore'; // @ai
 import {whenSplashHidden} from '@/utils/bootSplash';
+import {followSelectedTranslation} from '@/services/translation/selectedTranslation'; // @ai #1745
+import {useTranslationStore} from '@/store/translationStore'; // @ai #1745
 import {startAgeSignalCheck} from '@/services/ageSignals/AgeSignalService'; // @ai RFC-027
 import {installMinorDefaults} from '@/services/ageSignals/qariahMinorDefaults'; // @ai RFC-027
 import {bootMark} from '@/services/diagnostics/bootMarks';
@@ -41,6 +44,7 @@ import {initCatalogVersionPolling} from '@/services/catalogVersionPoll';
 // Qariah (Sprint 48, S48.6): the boot hook of the local notifications.
 import {startQariahNotifications} from '@/services/notifications/backgroundTask';
 import {DIAGNOSTIC_BUILD_FLAG} from '@/services/diagnostics/diagnostics';
+import {launchStateProps} from '@/services/diagnostics/launchState'; // @ai #1871
 import {initSentryForCarRoot} from '@/services/diagnostics/sentryInit'; // @ai TECH_DEBT #287
 import {
   markBootStarted,
@@ -159,6 +163,7 @@ export function qariahReportSlowColdStart(lastBootStep: string): void {
         scope: 'cold-start',
         boot_step: lastBootStep,
         slow_init_service: initSnap.inFlight[0] ?? 'none',
+        ...launchStateProps(), // #1871: a boot that nobody sees, or not
       },
       extra: {
         init_in_flight: initSnap.inFlight,
@@ -274,8 +279,36 @@ export function qariahBootCompleted(): void {
   // @ai RFC-027 (#1068, #1070): the store age signal, once per process, after
   // the phone splash hides (a car-only process never hides it, so it never
   // asks). Never blocks the boot; the check itself never throws.
+  // @ai #1839: the goals counters and the first goals sync, after the phone
+  // splash hides (a car-only process never hides it). Both return at once.
+  guardHook('goals', () => {
+    void whenSplashHidden().then(() => {
+      // Required after the splash, so the goals code stays out of the cold
+      // start (the player store and the QF SDK come with it).
+      const {startGoalsTracking} =
+        require('@/services/goals/trackers') as typeof import('@/services/goals/trackers');
+      const {requestGoalsSync} =
+        require('@/services/goals/syncRunner') as typeof import('@/services/goals/syncRunner');
+      startGoalsTracking();
+      void requestGoalsSync();
+    });
+  });
   guardHook('ageSignals', () => {
     installMinorDefaults();
     void whenSplashHidden().then(() => startAgeSignalCheck());
+  });
+  // @ai #1745: upstream applies the selected translation in its 'Translation
+  // DB' service, which `lazyOpenFeatureDbs` keeps out of the boot
+  // (services/qariahInitConfig.ts). Run the same two steps after the splash:
+  // the names of the downloaded translations, then the selection. The database
+  // opens itself on the first read, and loadDownloadedMeta() never rejects.
+  guardHook('selectedTranslation', () => {
+    if (!isQariahFeatureEnabled('lazyOpenFeatureDbs')) return;
+    void whenSplashHidden()
+      .then(() => useTranslationStore.getState().loadDownloadedMeta())
+      .then(followSelectedTranslation)
+      .catch((error: unknown) => {
+        console.warn('[qariahBoot] Translation follower failed:', error);
+      });
   });
 }

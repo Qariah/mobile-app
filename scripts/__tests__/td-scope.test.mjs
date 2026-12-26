@@ -77,6 +77,12 @@ describe('classify', () => {
   it('gives class 2 to a row that waits for a device check only', () => {
     assert.equal(byId[11].cls, 2);
   });
+  it('gives class 1 to a row whose device check already ran (#1878, #1879)', () => {
+    const [row] = parseRows(
+      '| 18 | **Memory.** Device check on the Pixel 3: PASS. No device check waits. **Plan:** one PR. | src | Low | OPEN |',
+    );
+    assert.deepEqual(classify(row), {cls: 1, reason: 'has a plan', plan: true});
+  });
   it('gives class 3 and the reason to a row that waits', () => {
     assert.deepEqual([byId[12].cls, byId[12].reason], [3, 'upstream']);
     assert.deepEqual([byId[13].cls, byId[13].reason], [3, 'date']);

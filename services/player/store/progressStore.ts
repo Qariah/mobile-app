@@ -1,7 +1,7 @@
 import {create} from 'zustand';
 import {useEffect, useRef} from 'react';
 import {usePlayerStore} from './playerStore';
-import {selectForegroundPosition} from './foregroundPlayerState'; // @ai Qariah
+import {useAppForeground} from '@/hooks/useAppForeground'; // @ai
 
 interface ProgressState {
   position: number;
@@ -29,6 +29,43 @@ export const useProgressStore = create<ProgressState>(set => ({
   setSeekPosition: (seekPosition: number | null) => set({seekPosition}),
 }));
 
+// @ai-start
+export interface ShownPlaybackTime {
+  position: number;
+  duration: number;
+}
+
+/**
+ * The player's position and duration, for UI that shows them.
+ *
+ * In the foreground this follows `playerStore.playback`. In the background
+ * it holds the values already shown, so a position tick renders nothing:
+ * Android would queue each update for the first frame on return. On return
+ * it shows the live values. `inactive` (the iOS Control Center) counts as
+ * foreground, so UI that is still on screen keeps updating.
+ *
+ * A component that mounts in the background starts from the live values.
+ */
+export function useShownPlaybackTime(): ShownPlaybackTime {
+  const foreground = useAppForeground();
+  const shownRef = useRef<ShownPlaybackTime | null>(null);
+  const position = usePlayerStore(state =>
+    foreground || !shownRef.current
+      ? state.playback.position
+      : shownRef.current.position,
+  );
+  const duration = usePlayerStore(state =>
+    foreground || !shownRef.current
+      ? state.playback.duration
+      : shownRef.current.duration,
+  );
+  useEffect(() => {
+    shownRef.current = {position, duration};
+  }, [position, duration]);
+  return {position, duration};
+}
+// @ai-end
+
 /**
  * Hook to subscribe to progress updates
  *
@@ -50,16 +87,17 @@ export function useProgress() {
     setSeekPosition,
   } = useProgressStore();
 
-  // Subscribe to playerStore for progress updates
-  // @ai Qariah: no UI change from the position while the app is in the background.
-  const playbackPosition = usePlayerStore(selectForegroundPosition);
-  const playbackDuration = usePlayerStore(state => state.playback.duration);
-
   // Use refs to access latest values without causing effect re-runs
   const isSeekingRef = useRef(isSeeking);
   const seekPositionRef = useRef(seekPosition);
   const positionRef = useRef(position);
   const durationRef = useRef(duration);
+
+  // @ai-start
+  // Held at the shown values in the background (see useShownPlaybackTime).
+  const {position: playbackPosition, duration: playbackDuration} =
+    useShownPlaybackTime();
+  // @ai-end
 
   // Keep refs in sync
   useEffect(() => {
@@ -98,7 +136,7 @@ export function useProgress() {
     ) {
       setPosition(playbackPosition);
     }
-  }, [playbackPosition, playbackDuration, setPosition, setDuration]);
+  }, [playbackPosition, playbackDuration, setPosition, setDuration]); // @ai
 
   return {
     position,

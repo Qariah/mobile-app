@@ -68,6 +68,11 @@ const DEFAULT_SCOPES = [
   'bookmark',
   'goal',
   'streak',
+  // @ai Goals MVP (#1839): POST /auth/v1/activity-days. Hydra accepts the bare
+  // name on prelive and production (authorize probe 2026-12-19); the child
+  // names (activity_day.create, …) get invalid_scope on prelive. A token from
+  // an older build lacks it: the Goals screen asks for one more sign-in.
+  'activity_day',
   // Sprint 18 — local notes + QF Notes sync + publish-to-QuranReflect.
   // Sprint 21 round-5.3 — swap bare `note` parent for granular children.
   // **Decisive evidence:** the round-5 instrumented build captured a

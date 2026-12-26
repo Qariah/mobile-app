@@ -103,7 +103,11 @@ describe('collect and findings', () => {
     const early = collect({...base, date: '2026-11-26', now: Date.parse('2026-11-26T20:00:00Z'), cardComments: []});
     assert.deepEqual(early.missing, []);
     const late = collect({...base, cardComments: [rh('triage', 'DONE')]});
-    assert.deepEqual(late.missing, ['autoSprint', 'auditor']);
+    assert.deepEqual(late.missing, ['autoSprint']);
+  });
+  it('the retired Auditor is never a missing run (retro 2026-W51)', () => {
+    const c = collect({...base, cardComments: [rh('triage', 'DONE'), rh('autoSprint', 'DONE')]});
+    assert.deepEqual(c.missing, []);
   });
   it('names at most three findings', () => {
     const cardComments = ['triage', 'autoSprint', 'auditor', 'promoter', 'steward'].map(t => rh(t, 'FAILED', 40));

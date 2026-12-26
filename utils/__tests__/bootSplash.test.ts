@@ -82,6 +82,22 @@ describe('utils/bootSplash with the native module present (Android)', () => {
     await expect(SplashScreen.whenSplashHidden()).resolves.toBeUndefined();
   });
 
+  // #1745: AppInitializer waits for upstream's utils/splashHidden before it
+  // applies the selected translation. Both modules are the real ones here.
+  it('settles the promise of utils/splashHidden, which upstream code waits for', async () => {
+    const SplashScreen = require('../bootSplash');
+    const upstream = require('../splashHidden');
+    let applied = false;
+    upstream.whenSplashHidden().then(() => {
+      applied = true;
+    });
+    await Promise.resolve();
+    expect(applied).toBe(false);
+    await SplashScreen.hideAsync();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(applied).toBe(true);
+  });
+
   it('reports the native mode and forwards the next-launch flag', () => {
     const mod = require('../../modules/qariah-boot-splash');
     expect(mod.getBootSplashMode()).toBe('treatment');

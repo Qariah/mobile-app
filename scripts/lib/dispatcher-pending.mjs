@@ -81,7 +81,10 @@ export function answeredFrom(
     if (issue.comments === 0) continue;
     const r = readItem(issue, {owner, api, repo});
     const answers = r.pending.filter(
-      a => a.by === 'owner' && !a.recorded && a.at >= since,
+      a =>
+        (a.by === 'owner' || a.by === 'vault-check') &&
+        !a.recorded &&
+        a.at >= since,
     );
     if (!answers.length) continue;
     const last = answers[answers.length - 1].at;

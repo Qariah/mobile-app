@@ -95,7 +95,19 @@ function listOpenIssues() {
     title: i.title,
     url: i.url,
     labels: i.labels.map(l => l.name),
+    createdAt: i.createdAt,
   }));
+}
+
+// The buckets where an issue can sit stuck: the digest shows how long each one has
+// been open, the oldest first in each severity (TECH_DEBT #200, item 5).
+export const AGED_BUCKETS = ['awaiting-merge', 'investigation'];
+
+/** Whole days from an ISO time to `now` (ms); null when the time is missing or bad. */
+export function ageDays(createdAt, now = Date.now()) {
+  const t = Date.parse(createdAt || '');
+  if (!Number.isFinite(t)) return null;
+  return Math.max(0, Math.floor((now - t) / 86400000));
 }
 
 // Collapse the loop-eligible set so the fix-loop drafts AT MOST ONE PR per incident
@@ -177,11 +189,13 @@ function incidentSummary(issues, waiting = new Set()) {
   return {memberCounts, waitingCounts};
 }
 
-function bucketLine(it) {
+function bucketLine(it, now = null) {
   const lock = it.pinned ? ' 🔒' : '';
   const sev = it.severity !== 'unknown' ? ` \`${it.severity}\`` : '';
   const inc = it.incident ? ` · _${it.incident}_` : '';
-  return `- #${it.number}${sev}${lock} — ${it.title}${inc}`;
+  const days = now === null ? null : ageDays(it.createdAt, now);
+  const age = days === null ? '' : ` · open ${days}d`;
+  return `- #${it.number}${sev}${lock} — ${it.title}${inc}${age}`;
 }
 
 function skipLine(it) {
@@ -208,6 +222,7 @@ export function renderBody(
   {memberCounts, waitingCounts},
   generatedAt,
   notRead = [],
+  now = Date.now(),
 ) {
   const n = k => buckets[k].length;
   // Open WORK excludes the issues whose fix is already built: nobody can act on
@@ -280,9 +295,15 @@ export function renderBody(
     if (key === 'actionable') continue;
     const items = buckets[key];
     if (!items.length) continue;
+    const aged = AGED_BUCKETS.includes(key);
+    // Severity first, so the line cap never hides a severe issue. In a stuck bucket the
+    // oldest comes next (no date counts as new).
+    const age = it => ageDays(it.createdAt, now) ?? -1;
     items.sort(
       (a, b) =>
-        SEV_RANK[b.severity] - SEV_RANK[a.severity] || a.number - b.number,
+        SEV_RANK[b.severity] - SEV_RANK[a.severity] ||
+        (aged ? age(b) - age(a) : 0) ||
+        a.number - b.number,
     );
     L.push('');
     L.push(`## ${meta.emoji} ${meta.heading} (${items.length})`);
@@ -302,7 +323,8 @@ export function renderBody(
         );
       }
     } else {
-      for (const it of items.slice(0, CAP)) L.push(bucketLine(it));
+      for (const it of items.slice(0, CAP))
+        L.push(bucketLine(it, aged ? now : null));
       if (items.length > CAP) L.push(`- _…and ${items.length - CAP} more_`);
     }
   }
@@ -325,6 +347,9 @@ export function renderBody(
   );
   L.push(
     '- **📦 waiting for a release** = a build already carries the fix (`fixed-in:<build>`). Not open work. `prod-close.mjs` closes these when production reaches the build (and the flag is on for that production build, for `behind-flag:<key>`).',
+  );
+  L.push(
+    '- **open Nd** (awaiting merge, investigations) = days since the issue opened; in each severity, the oldest is first.',
   );
   L.push(
     '- Closing/reopening is `triage-lifecycle.mjs`; this digest only reports.',

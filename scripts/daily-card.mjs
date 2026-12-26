@@ -62,6 +62,7 @@ import {
   syncQuietQueue,
 } from './source-freshness.mjs';
 import {shallowWatchBuilds} from './lib/release-watch.mjs';
+import {isInternalCodeOf} from './lib/play-version-code.mjs';
 import {cardSection, evaluateOwnerActions} from './lib/owner-actions.mjs';
 import {dropOverlap, needsYouLines} from './lib/owner-queue.mjs';
 import {ownerOf} from './lib/owner-replies.mjs';
@@ -934,6 +935,8 @@ function releaseWatchLines(cfg) {
   }
   for (const b of recent) {
     if (ledgerBuilds.has(String(b)) || noFix.has(String(b))) continue;
+    // The internal Play code of a build in the list (#1763): that build has the record.
+    if (isInternalCodeOf(b, builds)) continue;
     let n;
     try {
       n = fixedInLabelled(b);
@@ -1205,7 +1208,7 @@ function emit(text) {
 async function main() {
   if ((!PH_TOKEN || !PH_PROJECT) && !ARGS['release-watch']) {
     console.error(
-      '❌ POSTHOG_PERSONAL_API_TOKEN + POSTHOG_PROJECT_ID required. Source .env.local.',
+      '❌ POSTHOG_PERSONAL_API_TOKEN + POSTHOG_PROJECT_ID required. Run it through ~/.claude/bin/qariah-run.',
     );
     process.exit(1);
   }

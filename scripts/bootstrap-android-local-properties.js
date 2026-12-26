@@ -14,7 +14,7 @@
  *   - Else, on linux: write `sdk.dir=$HOME/Android/Sdk` if it exists.
  *   - Else: print a friendly diagnostic and exit 0 (don't break npm install).
  *
- * Qariah: also warns when .env.local is missing, and when no JDK 17 toolchain exists (Gradle then
+ * Qariah: also reports where the settings come from when this checkout has no .env.local, and when no JDK 17 toolchain exists (Gradle then
  * fails with a JvmVendorSpec IBM_SEMERU error, TECH_DEBT #206). `npm run bootstrap` runs it again.
  *
  * Run by package.json `postinstall` after patch-package.
@@ -99,7 +99,7 @@ function gitWorktrees(root) {
   }
 }
 
-// Report a missing .env.local. Never copy one: a sibling worktree's value can be stale.
+// Report a missing .env.local. Never copy one: a copy goes stale and spreads the secrets.
 function checkEnvLocal() {
   const root = path.join(__dirname, '..');
   const target = path.join(root, '.env.local');
@@ -107,21 +107,48 @@ function checkEnvLocal() {
 
   const sibling = findWorktreeEnvLocal(root);
 
+  // Secrets phase 3 (work order #1652): a worktree has no copy. The scripts read
+  // the environment, then the 1Password vault (qariah-run), then the main
+  // checkout's .env.local. Only a dev run reads this checkout's file alone.
+  if (sibling) {
+    console.log(
+      `[bootstrap-android] This checkout has no .env.local. The scripts read ${sibling} (through qariah-run, the 1Password vault first).`,
+    );
+    console.log(
+      `[bootstrap-android] For a dev run: ~/.claude/bin/qariah-run -C "${path.resolve(
+        root,
+      )}" npm run android`,
+    );
+    return;
+  }
+  // Secrets phase 4 (work order #1836): with no file at all, the loaders and
+  // qariah-run read the 1Password vault (map ~/.config/qariah/env.op).
+  if (process.env.QARIAH_VAULT_ASKED === '0') {
+    console.log(
+      '[bootstrap-android] No .env.local: the settings come from the 1Password vault (qariah-run).',
+    );
+    return;
+  }
+  const vaultMap =
+    process.env.QARIAH_ENV_OP ||
+    path.join(os.homedir(), '.config', 'qariah', 'env.op');
+  if (fs.existsSync(vaultMap)) {
+    console.log(
+      '[bootstrap-android] No .env.local. The scripts read the 1Password vault. For a dev run, read it first:',
+    );
+    console.log(
+      `[bootstrap-android]   ~/.claude/bin/qariah-run -C "${path.resolve(
+        root,
+      )}" npm run android`,
+    );
+    return;
+  }
   console.log(
     '[bootstrap-android] .env.local is missing. Some features (Sentry, PostHog, QF OAuth, CDN killswitch) will be disabled.',
   );
-  if (sibling) {
-    console.log(
-      `[bootstrap-android] Another worktree of this repository has one at: ${sibling}`,
-    );
-    console.log(
-      `[bootstrap-android] If still current: cp "${sibling}" "${target}"`,
-    );
-  } else {
-    console.log(
-      '[bootstrap-android] See .env.example for the expected variable shape.',
-    );
-  }
+  console.log(
+    '[bootstrap-android] See .env.example for the expected variable shape.',
+  );
 }
 
 /** Where Gradle finds JDKs: its default roots plus `org.gradle.java.installations.paths`. */

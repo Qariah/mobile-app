@@ -12,6 +12,8 @@ jest.mock('@/services/audio/ExpoAudioService', () => ({
     getDuration: jest.fn(() => 120),
     getIsLoaded: jest.fn(() => true),
     holdsSource: jest.fn(() => true),
+    // Upstream: play() asks whether the source can make sound, and loads it when not.
+    isSourceReady: jest.fn(() => true),
     runningLoad: jest.fn(() => null),
     getCurrentTime: jest.fn(() => 0),
     getPosition: jest.fn(() => 0),
@@ -111,12 +113,15 @@ describe('playerStore failure telemetry', () => {
     (reportPlayRequested as jest.Mock).mockClear();
     (expoAudioService.loadTrack as jest.Mock).mockClear();
     const holds = expoAudioService.holdsSource as jest.Mock;
+    const ready = expoAudioService.isSourceReady as jest.Mock;
     holds.mockReturnValue(false);
+    ready.mockReturnValue(false);
     try {
       await usePlayerStore.getState().play();
       await flush();
     } finally {
       holds.mockReturnValue(true);
+      ready.mockReturnValue(true);
     }
     expect(reportPlayRequested).toHaveBeenCalledTimes(1);
     expect(reportPlayRequested).toHaveBeenCalledWith(

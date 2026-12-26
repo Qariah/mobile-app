@@ -30,7 +30,12 @@ jest.mock('@/services/adhkar/playback/sessionPersistence', () => ({
   restoreSavedSession: () => mockRestore(),
 }));
 
-const mockPlayer = {playing: false, playbackRate: 1};
+const mockPlayer = {
+  playing: false,
+  playbackRate: 1,
+  // Upstream: the provider listens to the player for the end of a track.
+  addListener: () => ({remove: () => undefined}),
+};
 const mockService = {
   initialize: jest.fn(() => Promise.resolve()),
   setPlayer: jest.fn(),

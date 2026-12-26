@@ -73,8 +73,19 @@ afterEach(() => {
 });
 
 describe('redirectSystemPath', () => {
-  it('is the export of app/+native-intent', () => {
-    expect(nativeIntent.redirectSystemPath).toBe(redirectSystemPath);
+  it('runs in app/+native-intent after the reader-link rewrite', async () => {
+    // app/+native-intent.tsx (merged with upstream's file) rewrites a warm
+    // mushaf?page=N first, then closes the open sheets with this function.
+    mockOpenSheets.push({id: 'mushaf-layout', context: 'global'});
+    const result = nativeIntent.redirectSystemPath({
+      path: 'qariah://mushaf?page=50',
+      initial: false,
+    });
+    expect(result).toBeInstanceOf(Promise);
+    await expect(result).resolves.toBe(MUSHAF_LINK);
+    expect(mockHide).toHaveBeenCalledWith('mushaf-layout', {
+      context: 'global',
+    });
   });
 
   it('gives the path back at once when no sheet is open', () => {

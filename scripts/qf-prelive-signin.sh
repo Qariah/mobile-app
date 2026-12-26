@@ -84,25 +84,13 @@ esac
 }
 mkdir -p "$out" || exit 2
 
-# The main checkout holds .env.local (a worktree may have a copy from bootstrap-worktree.sh).
-main="$(dirname "$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)")"
-read_env() {
-  local key="$1" f
-  for f in "$ROOT/.env.local" "$main/.env.local"; do
-    [ -f "$f" ] || continue
-    local v
-    v="$(grep -E "^${key}=" "$f" | tail -1 | cut -d= -f2-)"
-    v="${v%\"}"
-    v="${v#\"}"
-    if [ -n "$v" ]; then
-      printf '%s' "$v"
-      return 0
-    fi
-  done
-  return 1
-}
-email="${QA_TEST_EMAIL:-$(read_env QA_TEST_EMAIL || true)}"
-password="${QA_TEST_PASSWORD:-$(read_env QA_TEST_PASSWORD || true)}"
+# The QF test login: the environment, then .env.local of this checkout or of the
+# main checkout, then the 1Password vault (scripts/lib/env.sh, secrets phase 4).
+# shellcheck source=lib/env.sh
+. "$ROOT/scripts/lib/env.sh"
+qariah_load_env QA_TEST_EMAIL QA_TEST_PASSWORD
+email="${QA_TEST_EMAIL:-}"
+password="${QA_TEST_PASSWORD:-}"
 if [ -z "$email" ] || [ -z "$password" ]; then
   echo "qf-prelive-signin: QA_TEST_EMAIL or QA_TEST_PASSWORD is empty (environment and .env.local)" >&2
   exit 2

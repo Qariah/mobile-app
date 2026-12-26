@@ -568,7 +568,7 @@ export function replyEffect({verb, at, date}) {
 // scripts/owner-queue.mjs). So each filed brief also gets one `decision` item
 // with the key `brief-<n>`: the card's NEEDS YOU, the daily note and the
 // Pipeline page show it, and the Steward escalates it in its 9am PT batch (P1;
-// the label `escalated` sends the phone push of owner-push.yml).
+// the label `escalated` sends the urgent email, scripts/urgent-email.mjs).
 // `scoper.mjs replies` applies the owner's reply (on the Daily card, or a
 // comment on the item) and closes the item.
 

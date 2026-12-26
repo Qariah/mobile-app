@@ -54,9 +54,11 @@ describe('main.tsx wires the rotation stage', () => {
   it("keeps the reader's page when a spread shows it", () => {
     // Without this, an iPad turn to landscape and back moved an even page to
     // the odd page beside it (#258 keeps the page across a turn).
-    // Pass D: upstream's spreadPageToKeep (#466) does what pageForSpread did.
+    // Pass D: upstream's spreadPageToKeep (#466) did what pageForSpread did;
+    // since the 2026-11 sync spreadPageToShow (spreadPage.ts) does it, and
+    // a jump target wins over the current page (MushafViewerCurrentPage).
     expect(SOURCE).toMatch(
-      /spreadPageToKeep\(first as Spread, currentPageRef\.current\)/,
+      /spreadPageToShow\(spread, currentPageRef\.current, jumpTarget\)/,
     );
     expect(SOURCE).toMatch(/currentPageRef\.current = currentPage;/);
   });

@@ -2,9 +2,12 @@
 //
 // scripts/lib/release-audit.mjs
 // -----------------------------
-// What the Release Auditor audits (scripts/release-audit.mjs). Pure functions.
+// What the Release Auditor audits (scripts/release-audit.mjs). Pure functions,
+// except checkLogos, which reads each URL through the fetch that it is given.
 
-import {resultOf} from './train-hold.mjs';
+/* global AbortSignal, globalThis -- the Node 18+ globals, for the logo fetch of Gate 2 */
+import {resultOf, sameBuild} from './train-hold.mjs';
+import {isInternalCodeOf} from './play-version-code.mjs';
 import {artifactsProblems} from './release-artifacts.mjs';
 
 // A change only in these paths gives the same app, so it is not a reason for a
@@ -97,6 +100,9 @@ export function lastVerdict(events, action) {
  * @param {object|null} o.last the newest verdict (lastVerdict) with, for a NOT READY, `sha`,
  *   `gates` (notReadyMeta) and `changed` (the paths from its commit to head).
  * @param {boolean} o.rerun re-run the failed gates of a NOT READY on the same commit.
+ * @param {{head?: string|null, last?: string|null}} o.spent why Play refuses the public-beta
+ *   AAB of head, and of the last NOT READY (playCodeRefusal, #1763). Null = the code is free,
+ *   or Play did not answer (the READY post checks again).
  * @returns {{audit: boolean, reason: string, mode?: 'full'|'partial'|'rebuild',
  *   gates?: string[]|'all', sha?: string, build?: string}}
  * mode `partial`: re-run only `gates`, on the build and the commit of the NOT READY (`sha`,
@@ -110,6 +116,7 @@ export function decideCandidate({
   everyDays,
   last = null,
   rerun = false,
+  spent = {},
   now = Date.now(),
 }) {
   const verdicts = (events || []).filter(
@@ -137,6 +144,23 @@ export function decideCandidate({
     (last.gates || []).length
   ) {
     const since = last.changed || [];
+    const rebuildGates = [...new Set([...REBUILD_GATES, ...last.gates])].sort(
+      (a, b) => parseInt(a, 10) - parseInt(b, 10) || (a < b ? -1 : 1),
+    );
+    // Play holds the version code of that build with another file: no re-run of a gate can
+    // make it a public beta (#1763). A later commit has a new number, so build head.
+    if (spent.last && appPaths(since).length === 0) {
+      if (last.sha === head || spent.head)
+        return {audit: false, reason: `${spent.head || spent.last}.`};
+      return {
+        audit: true,
+        mode: 'rebuild',
+        gates: rebuildGates,
+        reason: `NOT READY ${last.build} cannot go out: ${
+          spent.last
+        }. Build head, run gates ${rebuildGates.join(', ')}`,
+      };
+    }
     if (last.sha === head && !rerun)
       return {
         audit: false,
@@ -165,18 +189,17 @@ export function decideCandidate({
         }`,
       };
     }
-    const gates = [...new Set([...REBUILD_GATES, ...last.gates])].sort(
-      (a, b) => parseInt(a, 10) - parseInt(b, 10) || (a < b ? -1 : 1),
-    );
+    if (spent.head) return {audit: false, reason: `${spent.head}.`};
     return {
       audit: true,
       mode: 'rebuild',
-      gates,
+      gates: rebuildGates,
       reason: `${appPaths(since).length} app paths changed since NOT READY ${
         last.build
-      }: build head, run gates ${gates.join(', ')}`,
+      }: build head, run gates ${rebuildGates.join(', ')}`,
     };
   }
+  if (spent.head) return {audit: false, reason: `${spent.head}.`};
   return {
     audit: true,
     mode: 'full',
@@ -298,10 +321,13 @@ export function installLine(name, text, build) {
     build == null || build === '?'
       ? 'the claim has no build'
       : claimBuildNumber(build) == null
-      ? `the claim build ${build} has no build number`
-      : claimBuildNumber(build) === code
-      ? 'equals the claim build'
-      : `DIFFERS from the claim build ${build}`;
+        ? `the claim build ${build} has no build number`
+        : claimBuildNumber(build) === code
+          ? 'equals the claim build'
+          : // The internal AAB of a build has the next number as its Play code (#1763).
+            isInternalCodeOf(code, [claimBuildNumber(build)])
+            ? `is the internal Play code of the claim build ${build}`
+            : `DIFFERS from the claim build ${build}`;
   return `  install: ${name} versionCode=${code} versionName=${
     ver || '?'
   } (${same})`;
@@ -410,4 +436,209 @@ export function readyReportProblems(report) {
     out.push(`a table row says ${m[1]}: ${m[0].slice(0, 80)}`);
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// Gate 2b: a feature that soaks in the internal beta stays hidden in the public beta
+// (#1839; owner, 2026-12-20: Goals stays in the internal beta until Omar replies
+// `go goals`). @ai A flag in config/qariahFeatureFlags.ts whose value is
+// `isInternalBetaBuild()` is on only in a build that an archive script marks as an
+// internal beta. The Auditor proves it hidden on the candidate with the flow of its
+// case (`.maestro/flows/audit/goals-hidden.yaml` for GOL-04) and writes the line in
+// results.ndjson. With no PASS line on the candidate build, a READY is refused. When
+// the flag becomes `true` (the `go goals` PR), the check stops by itself.
+
+/** The case that proves each internal-beta flag hidden on a public-beta candidate. */
+export const INTERNAL_BETA_CASES = Object.freeze({
+  goals: 'GOL-04',
+  goalsSync: 'GOL-04',
+});
+
+/**
+ * The flags whose value is the internal-beta switch, from the text of
+ * config/qariahFeatureFlags.ts.
+ * @param {string} source
+ * @returns {string[]}
+ */
+export function internalBetaFlags(source) {
+  return [
+    ...String(source || '').matchAll(
+      /^\s*([A-Za-z0-9_]+)\s*:\s*isInternalBetaBuild\(\)/gm,
+    ),
+  ].map(m => m[1]);
+}
+
+/**
+ * Why a READY must wait for the internal-beta flags (empty = it need not). For each
+ * case, the last PASS or FAIL record on `build` of each device decides: at least one
+ * device must PASS, and no device may FAIL. A flag with no case is refused too.
+ * @param {string[]} flags from internalBetaFlags
+ * @param {{name: string, records: object[]}[]} files from evidenceFiles
+ * @param {string|number} build the candidate build
+ * @param {Record<string, string>} [cases]
+ * @returns {string[]}
+ */
+export function internalBetaRefusals(
+  flags,
+  files,
+  build,
+  cases = INTERNAL_BETA_CASES,
+) {
+  const out = [];
+  const ids = new Set();
+  for (const flag of flags || []) {
+    if (cases[flag]) ids.add(cases[flag]);
+    else
+      out.push(
+        `the flag ${flag} is on only in an internal beta, and no case proves it hidden on a public-beta candidate: add one to INTERNAL_BETA_CASES (scripts/lib/release-audit.mjs)`,
+      );
+  }
+  const records = (files || []).flatMap(f => f.records || []);
+  for (const id of ids) {
+    const last = new Map();
+    for (const r of records) {
+      if (r.case !== id || !sameBuild(r.build, build)) continue;
+      const res = resultOf(r);
+      if (res === 'PASS' || res === 'FAIL')
+        last.set(String(r.device || ''), res);
+    }
+    const failed = [...last].filter(([, res]) => res === 'FAIL');
+    if (failed.length)
+      out.push(
+        `${id} FAILED on build ${build} (${failed
+          .map(([d]) => d || 'no device')
+          .join(
+            ', ',
+          )}): the candidate shows a feature that must stay in the internal beta`,
+      );
+    else if (![...last.values()].includes('PASS'))
+      out.push(
+        `no PASS of ${id} on build ${build}: run its flow on the Gate 2b APK and write the line in results.ndjson (an internal-beta feature must be hidden in the public beta)`,
+      );
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Gate 2: the logo URL of each QF OAuth client (thread retro 2026-12-13, lesson
+// 24). @ai The QF sign-in screen shows the logo that Qariah registered with
+// QF for the client. On public beta 5477 (2026-12-09) the production logo URL
+// https://qariah.app/icon.png redirected to an HTML page, and testers saw a
+// broken image. The URLs are in `promotion.qfClientLogos` of
+// docs/operations/auto-sprint-policy.json. The audit fetches each one, follows
+// the redirects, and needs an HTTP 2xx answer with `Content-Type: image/*`.
+
+/** The time limit of one logo fetch. */
+export const LOGO_TIMEOUT_MS = 15000;
+
+/**
+ * The logo URLs of the policy: `promotion.qfClientLogos` → [{client, url}].
+ * A key that starts with `_` is a comment.
+ * @param {object} promotion the `promotion` object of the policy
+ * @returns {{client: string, url: string}[]}
+ */
+export function logoTargets(promotion) {
+  const map = (promotion && promotion.qfClientLogos) || {};
+  return Object.entries(map)
+    .filter(([k, v]) => !k.startsWith('_') && typeof v === 'string' && v)
+    .map(([client, url]) => ({client, url}));
+}
+
+/**
+ * The verdict for the answer to one logo URL.
+ *   ok      — HTTP 2xx and `Content-Type: image/*`
+ *   fail    — any other answer (an HTML page, a 404, no Content-Type): NOT READY
+ *   not-run — no answer (a network error or the time limit): the gate did not
+ *             run, and that also makes the verdict NOT READY
+ * @param {{client: string, url: string, status?: number, contentType?: ?string,
+ *   finalUrl?: ?string, error?: ?string}} a
+ * @returns {{client: string, url: string, state: 'ok'|'fail'|'not-run', line: string}}
+ */
+export function logoVerdict(a) {
+  const {client, url} = a;
+  const name = `the ${client} QF client logo ${url}`;
+  const via =
+    a.finalUrl && a.finalUrl !== url ? ` (after redirects: ${a.finalUrl})` : '';
+  if (a.error)
+    return {
+      client,
+      url,
+      state: 'not-run',
+      line: `${name} did not answer: ${a.error}`,
+    };
+  const type = String(a.contentType || '').trim();
+  const image = /^image\//i.test(type);
+  const ok = Number(a.status) >= 200 && Number(a.status) < 300;
+  if (ok && image)
+    return {
+      client,
+      url,
+      state: 'ok',
+      line: `${name} answers ${a.status} ${type}${via}`,
+    };
+  return {
+    client,
+    url,
+    state: 'fail',
+    line: `${name} answers ${a.status} ${
+      type || 'with no Content-Type'
+    }${via}, not an image: the QF sign-in screen shows a broken logo`,
+  };
+}
+
+/**
+ * Fetch each logo URL (GET, redirects followed) and decide each one.
+ * @param {{client: string, url: string}[]} targets
+ * @param {{fetchImpl?: typeof fetch, timeoutMs?: number}} [o]
+ * @returns {Promise<ReturnType<typeof logoVerdict>[]>}
+ */
+export async function checkLogos(
+  targets,
+  {fetchImpl = globalThis.fetch, timeoutMs = LOGO_TIMEOUT_MS} = {},
+) {
+  const out = [];
+  for (const {client, url} of targets) {
+    let answer;
+    try {
+      const res = await fetchImpl(url, {
+        method: 'GET',
+        redirect: 'follow',
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      answer = {
+        client,
+        url,
+        status: res.status,
+        contentType: res.headers.get('content-type'),
+        finalUrl: res.url || url,
+      };
+      // Only the headers count: do not download the body.
+      if (res.body && typeof res.body.cancel === 'function')
+        await res.body.cancel().catch(() => null);
+    } catch (e) {
+      const cause = e && e.cause && (e.cause.code || e.cause.message);
+      const msg = String((e && e.message) || e).slice(0, 160);
+      answer = {client, url, error: cause ? `${msg} (${cause})` : msg};
+    }
+    out.push(logoVerdict(answer));
+  }
+  return out;
+}
+
+/**
+ * The refusals of a READY for the logo check: one line for each logo that is
+ * not ok, and one line when the policy names no logo URL.
+ * @param {ReturnType<typeof logoVerdict>[]} results
+ * @returns {string[]}
+ */
+export function logoRefusals(results) {
+  if (!results.length)
+    return [
+      'no QF client logo URL in promotion.qfClientLogos of docs/operations/auto-sprint-policy.json (Gate 2)',
+    ];
+  return results
+    .filter(r => r.state !== 'ok')
+    .map(r =>
+      r.state === 'fail' ? r.line : `the logo check did not run: ${r.line}`,
+    );
 }

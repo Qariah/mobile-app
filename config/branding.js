@@ -154,6 +154,11 @@ const branding = {
     const {getBundledSurahList} = require('../assets/data/timings');
     return getBundledSurahList(rewayatId);
   },
+  /** Qariah (#1115): the revision of a bundled surah, so a corrected bundle replaces the cached copy. */
+  timestampLocalRevision: (rewayatId, surahNumber) => {
+    const {getBundledRevision} = require('../assets/data/timings');
+    return getBundledRevision(rewayatId, surahNumber);
+  },
 
   // RFC-014 `playerMushafScrollBehavior` is not set: the upstream default ('gorhom') applies, so
   // the ayah list gets the player surface's scroll component and a swipe down at offset 0 closes
@@ -198,6 +203,7 @@ const branding = {
     signIn: 'sign-in',
     yourData: 'data',
     notifications: 'notifications',
+    goals: 'goals', // Goals MVP (#1839)
   },
 
   /**

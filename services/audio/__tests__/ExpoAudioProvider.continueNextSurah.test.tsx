@@ -32,13 +32,24 @@ jest.mock('@/config/featureFlags', () => ({
   isFeatureEnabled: () => false,
 }));
 
-const mockPlayer = {playing: false, playbackRate: 1};
+// Upstream: the provider reads the end of a track from its own listener on
+// the player (not from the status hook), so the test sends the end there.
+const mockPlayerListeners = new Set<(status: object) => void>();
+const mockPlayer = {
+  playing: false,
+  playbackRate: 1,
+  addListener: (_event: string, listener: (status: object) => void) => {
+    mockPlayerListeners.add(listener);
+    return {remove: () => mockPlayerListeners.delete(listener)};
+  },
+};
 const mockService = {
   initialize: jest.fn(() => Promise.resolve()),
   setPlayer: jest.fn(),
   setRate: jest.fn(),
   seekTo: jest.fn(() => Promise.resolve()),
   play: jest.fn(() => Promise.resolve(true)),
+  pause: jest.fn(() => Promise.resolve()),
 };
 const mockLockScreen = {
   startSync: jest.fn(() => Promise.resolve()),
@@ -97,6 +108,7 @@ jest.mock('@/services/analytics/AnalyticsService', () => ({
       end: jest.fn(),
       start: jest.fn(),
       playingChanged: jest.fn(),
+      cancelAutoplay: jest.fn(),
       isOpen: false,
     },
   },
@@ -113,7 +125,8 @@ jest.mock('@/services/player/store/playerStore', () => {
   // @ts-expect-error jest.mock() factory: TS annotations are banned by babel-jest
   const usePlayerStore = selector => selector(mockStore);
   usePlayerStore.getState = () => mockStore;
-  return {usePlayerStore};
+  // Upstream: the end of a track asks the sleep timer first (false: no timer ran out).
+  return {usePlayerStore, checkSleepTimer: () => false};
 });
 jest.mock('@/services/player/store/recentlyPlayedStore', () => ({
   useRecentlyPlayedStore: {getState: () => ({})},
@@ -145,7 +158,13 @@ async function mountAndFinishTrack(): Promise<void> {
       <View />
     </ExpoAudioProvider>,
   );
-  // The didJustFinish effect runs handleTrackEnd (async) after the mount.
+  // The player reports the end of the track; handleTrackEnd runs (async).
+  await act(() => Promise.resolve());
+  act(() => {
+    mockPlayerListeners.forEach(listener =>
+      listener({isLoaded: true, playing: false, didJustFinish: true}),
+    );
+  });
   for (let i = 0; i < 4; i++) await act(() => Promise.resolve());
   view.unmount();
   await act(() => new Promise(resolve => setTimeout(resolve, 0)));

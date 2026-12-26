@@ -96,6 +96,38 @@ export function readerHeaderBodyHeight(
 }
 // @ai-end
 
+// @ai-start Qariah (issue #1759)
+/** The line of a 12pt page label at font scale 1, and its gap to the header. */
+const PAGE_LABEL_LINE = 17;
+const PAGE_LABEL_HEADER_GAP = 2;
+
+/**
+ * The top of the surah and juz labels on a phone in portrait, so that the
+ * reader header never cuts them. The portrait gutter is a constant, but the
+ * header ends at the top inset plus its own scaled height: on the Galaxy A10s
+ * it ends at 108 and the labels start at 100.
+ * - The header ends above the labels, or hides them fully: no change.
+ * - The header cuts them: they move below it when the whole label still fits
+ *   above the text at `paddingTop`. With no room (large system text) they move
+ *   up until the header hides them fully. The header shows the same data.
+ *
+ * `headerBottom` is 0 where no header draws over the page gutter.
+ */
+export function clearLabelOfHeader(
+  labelTop: number,
+  headerBottom: number,
+  paddingTop: number,
+  fontScale: number,
+): number {
+  const line = Math.ceil(PAGE_LABEL_LINE * fontScale);
+  if (headerBottom <= labelTop || headerBottom >= labelTop + line) {
+    return labelTop;
+  }
+  const below = headerBottom + PAGE_LABEL_HEADER_GAP;
+  return below + line <= paddingTop ? below : headerBottom - line;
+}
+// @ai-end
+
 // Book page-edge decoration constants
 export const PAGE_EDGE_OUTER_MARGIN = 14;
 export const PAGE_EDGE_INNER_MARGIN = 2;
@@ -553,6 +585,23 @@ export function readingColumnPadding(
 ): number {
   return Math.max(minPadding, (width - READING_COLUMN_MAX_WIDTH) / 2);
 }
+
+/**
+ * When a row of a vertical reader (a mushaf page, or a verse in the list)
+ * counts as the one on screen: it is wholly visible, or it covers at least
+ * half of the screen.
+ *
+ * Not "half of the row is visible" (`itemVisiblePercentThreshold`). In phone
+ * landscape a mushaf page is about three screens tall, so half of it never
+ * fits and no page was ever reported: the header, Continue reading and Play
+ * stayed on the page the reader had rotated on. A wholly visible row counts
+ * whatever its size, in React Native's ViewabilityHelper (the mushaf's
+ * FlatList) and FlashList's (the verse list) alike, so short rows are
+ * reported as before.
+ */
+export const VERTICAL_READER_VIEWABILITY = {
+  viewAreaCoveragePercentThreshold: 50,
+} as const;
 // @ai-end
 
 /**

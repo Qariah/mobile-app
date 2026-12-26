@@ -27,7 +27,8 @@ import {
 
 export const MAX_FINDINGS = 3;
 export const CLOSE_NOTE_MARK = '<!-- close-note v1 -->';
-export const DAILY_TASKS = ['triage', 'autoSprint', 'auditor'];
+// No `auditor`: the task is retired since 2026-12-12 (D1 A). Retro 2026-W51.
+export const DAILY_TASKS = ['triage', 'autoSprint'];
 export const WAIT_HOURS = 48;
 export const BAD_STATUSES = ['FAILED', 'STOPPED-LIMIT'];
 const OUTCOMES = ['DONE', 'PARTIAL', 'BLOCKED', 'FAILED'];

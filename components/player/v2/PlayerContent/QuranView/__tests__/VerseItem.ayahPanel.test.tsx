@@ -49,6 +49,8 @@ jest.mock('@/store/verseAnnotationsStore', () => {
     useVerseAnnotationsStore: create(() => ({
       bookmarkedVerseKeys: new Set(),
       notedVerseKeys: new Set(),
+      // Upstream: the row shows the verse's colour highlight.
+      highlights: {},
     })),
   };
 });

@@ -1,9 +1,12 @@
+import {Platform} from 'react-native'; // @ai
 import * as FileSystem from 'expo-file-system/legacy';
+import {useNetworkStore} from '@/store/networkStore'; // @ai
 import {fetchAudioUrl} from './dataService';
 import {DownloadedSurah} from './player/store/downloadStore';
 // @ai Report-only: why a download did not work.
 import {
   DOWNLOAD_STALL_MS,
+  httpStatusFromText,
   reportDownloadFailed,
   reportDownloadStalled,
 } from './analytics/failureTelemetry';
@@ -13,6 +16,30 @@ interface DownloadResult {
   filePath: string; // This is now a RELATIVE path (just the filename)
   fileSize: number;
 }
+
+// @ai-start
+/** Why a download did not finish, so callers can say the right thing. */
+export type DownloadFailureReason = 'offline' | 'cancelled' | 'failed';
+
+export class DownloadError extends Error {
+  constructor(message: string, readonly reason: DownloadFailureReason) {
+    super(message);
+    this.name = 'DownloadError';
+  }
+}
+
+export function downloadFailureReason(error: unknown): DownloadFailureReason {
+  return error instanceof DownloadError ? error.reason : 'failed';
+}
+
+export interface DownloadSurahOptions {
+  /**
+   * Called once the download is under way, with a function that stops it.
+   * A stopped download rejects with reason 'cancelled'.
+   */
+  onStart?: (cancel: () => void) => void;
+}
+// @ai-end
 
 /**
  * Resolves a relative file path (filename) to an absolute path.
@@ -43,20 +70,229 @@ export function extractFilename(filePath: string): string {
   return filePath;
 }
 
+// @ai-start
+/**
+ * A response header's value. iOS reports "Content-Length"; Android passes the
+ * name through as the server sent it, which is lowercase over HTTP/2.
+ */
+function headerValue(
+  headers: Record<string, string> | undefined,
+  name: string,
+): string | undefined {
+  if (!headers) return undefined;
+  const wanted = name.toLowerCase();
+  const key = Object.keys(headers).find(k => k.toLowerCase() === wanted);
+  return key === undefined ? undefined : headers[key];
+}
+
+/**
+ * How many bytes the server said the file has, or null when it did not say.
+ * A body compressed in transit is also null: the header then counts the
+ * compressed bytes, and the file on disk is larger.
+ */
+function expectedBytes(
+  headers: Record<string, string> | undefined,
+): number | null {
+  const encoding = headerValue(headers, 'content-encoding');
+  if (encoding && encoding.trim().toLowerCase() !== 'identity') return null;
+  const length = Number(headerValue(headers, 'content-length'));
+  return Number.isFinite(length) && length > 0 ? length : null;
+}
+
+/** @ai Report-only: the bytes written so far and the bytes expected (0: unknown). */
+type ByteListener = (written: number, expected: number) => void;
+
+/**
+ * iOS: the files of downloads that a killed launch left behind.
+ *
+ * A download runs in a background URLSession, and expo-file-system gives that
+ * session a new identifier at each launch. When the app is killed during a
+ * download, iOS still finishes it, but no later launch opens a session with
+ * the old identifier, so nothing ever claims the file. It stays at
+ * Library/Caches/com.apple.nsurlsessiond/Downloads/<bundle id>/
+ * CFNetworkDownload_*.tmp, one full surah file for each kill, and "Clear
+ * cache" leaves that folder alone because live downloads use it too.
+ *
+ * The sweep runs once in each launch, and every download waits for it, so it
+ * can never delete the file of a download of this launch. A failed sweep
+ * never stops a download.
+ */
+const SESSION_DOWNLOADS_DIR = 'com.apple.nsurlsessiond/Downloads/';
+const ORPHANED_DOWNLOAD = /^CFNetworkDownload_.*\.tmp$/;
+let orphanSweep: Promise<void> | null = null;
+
+export function sweepOrphanedDownloads(): Promise<void> {
+  orphanSweep ??= deleteOrphanedDownloads();
+  return orphanSweep;
+}
+
+async function deleteOrphanedDownloads(): Promise<void> {
+  if (Platform.OS !== 'ios' || !FileSystem.cacheDirectory) return;
+  const root = `${FileSystem.cacheDirectory}${SESSION_DOWNLOADS_DIR}`;
+  try {
+    const info = await FileSystem.getInfoAsync(root);
+    if (!info.exists || !info.isDirectory) return;
+    // One folder for each bundle id; the app's own is the only one in its
+    // container, but the name is not ours to guess.
+    for (const folder of await FileSystem.readDirectoryAsync(root)) {
+      const dir = `${root}${folder}/`;
+      const entries = await FileSystem.readDirectoryAsync(dir).catch(
+        () => [] as string[],
+      );
+      for (const entry of entries) {
+        if (!ORPHANED_DOWNLOAD.test(entry)) continue;
+        await FileSystem.deleteAsync(`${dir}${entry}`, {idempotent: true});
+      }
+    }
+  } catch (error) {
+    console.error('[DownloadService] Orphaned download sweep failed:', error);
+  }
+}
+
+/** A download under way, and the way to stop it. */
+interface Transfer {
+  done: Promise<number>;
+  cancel: () => void;
+}
+
+/**
+ * Downloads to `<file>.part` and only renames it to the real name once the
+ * whole file has arrived.
+ *
+ * Before this the download was written straight to the real name. Android
+ * left the partial file there when the connection dropped or the app was
+ * killed, and the next tap on Download found "the file", marked the surah
+ * downloaded, and it cut off part-way on every play. On both platforms a
+ * 404/403/5xx error page was saved as the .mp3 and marked downloaded.
+ *
+ * `done` resolves to the size of the file on disk, in bytes.
+ */
+function startTransfer(
+  remoteUrl: string,
+  localPath: string,
+  onProgress?: (progress: number) => void,
+  onBytes?: ByteListener, // @ai Report-only
+): Transfer {
+  const partPath = `${localPath}.part`;
+  let cancelled = false;
+  let task: FileSystem.DownloadResumable | null = null;
+  let settleAsCancelled: (() => void) | null = null;
+
+  const cancel = () => {
+    if (cancelled) return;
+    cancelled = true;
+    task?.cancelAsync().catch(() => undefined);
+    // Do not wait for the native side to answer the cancel.
+    settleAsCancelled?.();
+  };
+
+  const run = async (): Promise<number> => {
+    await sweepOrphanedDownloads();
+    // A killed app or an earlier failure can leave a partial file behind.
+    await FileSystem.deleteAsync(partPath, {idempotent: true});
+
+    try {
+      if (cancelled) throw new DownloadError('Download cancelled', 'cancelled');
+
+      // Use downloadResumable for progress tracking
+      const downloadResumable = FileSystem.createDownloadResumable(
+        remoteUrl,
+        partPath,
+        {},
+        onProgress || onBytes // @ai
+          ? downloadProgress => {
+              // @ai Report-only: the failure report needs the bytes received.
+              onBytes?.(
+                downloadProgress.totalBytesWritten,
+                downloadProgress.totalBytesExpectedToWrite,
+              );
+              if (!onProgress) return; // @ai
+              const progress =
+                downloadProgress.totalBytesWritten /
+                downloadProgress.totalBytesExpectedToWrite;
+              onProgress(progress);
+            }
+          : undefined,
+      );
+      task = downloadResumable;
+
+      const result = await new Promise<
+        FileSystem.FileSystemDownloadResult | undefined
+      >((resolve, reject) => {
+        settleAsCancelled = () => resolve(undefined);
+        downloadResumable.downloadAsync().then(resolve, reject);
+      });
+
+      if (cancelled) throw new DownloadError('Download cancelled', 'cancelled');
+      if (!result) {
+        throw new Error('Download failed: no result returned');
+      }
+      if (result.status < 200 || result.status >= 300) {
+        throw new Error(`Download failed: HTTP ${result.status}`);
+      }
+
+      const info = await FileSystem.getInfoAsync(partPath);
+      const size = info.exists ? info.size : 0;
+      const expected = expectedBytes(result.headers);
+      if (size <= 0 || (expected !== null && size !== expected)) {
+        throw new Error(
+          `Download incomplete: ${size} of ${expected ?? 'unknown'} bytes`,
+        );
+      }
+
+      await FileSystem.moveAsync({from: partPath, to: localPath});
+      return size;
+    } catch (error) {
+      await FileSystem.deleteAsync(partPath, {idempotent: true}).catch(
+        () => undefined,
+      );
+      throw error;
+    }
+  };
+
+  return {done: run(), cancel};
+}
+
+// Transfers under way, by destination. Two callers asking for the same file
+// share one transfer: a second one would delete the first one's partial file
+// from under it.
+const transfers = new Map<string, Transfer>();
+
+function downloadToFile(
+  remoteUrl: string,
+  localPath: string,
+  onProgress?: (progress: number) => void,
+  onBytes?: ByteListener, // @ai Report-only
+): Transfer {
+  const running = transfers.get(localPath);
+  if (running) return running;
+  const started = startTransfer(remoteUrl, localPath, onProgress, onBytes); // @ai
+  const transfer: Transfer = {
+    done: started.done.finally(() => transfers.delete(localPath)),
+    cancel: started.cancel,
+  };
+  transfers.set(localPath, transfer);
+  return transfer;
+}
+// @ai-end
+
 /**
  * Downloads a Surah MP3 for offline playback
  * @param surahId - The Surah number (1-114)
  * @param reciterId - The reciter's unique identifier
  * @param rewayatId - Optional: the rewayat ID (reading style)
  * @param onProgress - Optional: callback for download progress (0-1)
+ * @param options - Optional: `onStart` hands back a way to stop the download
  * @returns Promise resolving to download result with file path and size
- * @throws {Error} When download fails or invalid parameters provided
+ * @throws {DownloadError} When the download fails, is stopped, or cannot
+ *   start offline; `reason` says which. Invalid parameters throw a plain Error.
  */
 export async function downloadSurah(
   surahId: number,
   reciterId: string,
   rewayatId?: string,
   onProgress?: (progress: number) => void,
+  options?: DownloadSurahOptions, // @ai
 ): Promise<DownloadResult> {
   // Validate inputs
   if (!surahId || surahId < 1 || surahId > 114) {
@@ -73,15 +309,27 @@ export async function downloadSurah(
 
   // @ai-start Report-only: what the failure report needs.
   const startedAt = Date.now();
-  let stage: 'url_lookup' | 'transfer' | 'http_status' = 'url_lookup';
+  let stage: 'url_lookup' | 'transfer' = 'url_lookup';
   let reportUrl: string | null = null;
-  let httpStatus: number | null = null;
   let bytesReceived = 0;
   let bytesExpected: number | null = null;
   let stallTimer: ReturnType<typeof setTimeout> | null = null;
   // @ai-end
 
   try {
+    // @ai-start
+    // iOS hands the download to a background URLSession, which waits for a
+    // connection instead of failing: one started offline sat at 0% for good,
+    // with no error and no way to stop it. Only having no network at all
+    // stops it here, not a failed internet check: that check asks a Google
+    // URL, which some networks block while the audio server works. Android
+    // is left to try. It fails by itself within seconds, and its "network
+    // validated" flag can read offline on networks that do work.
+    if (Platform.OS === 'ios' && !useNetworkStore.getState().isConnected) {
+      throw new DownloadError('No internet connection', 'offline');
+    }
+    // @ai-end
+
     // Get the remote URL using the data service
     const remoteUrl = await fetchAudioUrl(surahId, reciterId, rewayatId);
     reportUrl = remoteUrl; // @ai
@@ -94,42 +342,30 @@ export async function downloadSurah(
       : `${padded}_${sanitizedReciterId}.mp3`;
     const localPath = `${FileSystem.documentDirectory}${fileName}`;
 
-    // Check if file already exists
-    const fileInfo = await FileSystem.getInfoAsync(localPath);
-    if (fileInfo.exists) {
-      console.log('File already exists:', localPath);
-      // Return only the filename (relative path) for storage
-      return {
-        filePath: fileName,
-        fileSize: fileInfo.size || 0,
-      };
-    }
-
     console.log(`Downloading Surah ${surahId}...`);
 
-    // @ai Always listen: the failure report needs the bytes received.
-    const progressListener = (
-      downloadProgress: FileSystem.DownloadProgressData,
-    ): void => {
-      bytesReceived = downloadProgress.totalBytesWritten;
-      if (downloadProgress.totalBytesExpectedToWrite > 0)
-        bytesExpected = downloadProgress.totalBytesExpectedToWrite;
-      if (!onProgress) return;
-      const progress =
-        downloadProgress.totalBytesWritten /
-        downloadProgress.totalBytesExpectedToWrite;
-      onProgress(progress);
-    };
-
-    // Use downloadResumable for progress tracking
-    const downloadResumable = FileSystem.createDownloadResumable(
+    // @ai-start
+    // A file already at this name is not trusted. Callers only get here when
+    // the surah has no download record, and a file without a record is what
+    // an interrupted Android download left behind. It is downloaded again
+    // and replaced only once the new copy is complete.
+    //
+    // The size comes from the file itself: the Content-Length lookup missed
+    // on Android (lowercase header name) and recorded 0, which made
+    // Settings > Storage show "Downloads: 0 bytes".
+    const transfer = downloadToFile(
       remoteUrl,
       localPath,
-      {},
-      progressListener, // @ai
+      onProgress,
+      // Report-only: the bytes the failure report sends.
+      (written, expected) => {
+        bytesReceived = written;
+        if (expected > 0) bytesExpected = expected;
+      },
     );
+    options?.onStart?.(transfer.cancel);
 
-    // @ai-start Report-only: a download with no byte after DOWNLOAD_STALL_MS. It keeps running.
+    // Report-only: a download with no byte after DOWNLOAD_STALL_MS. It keeps running.
     stallTimer = setTimeout(() => {
       stallTimer = null;
       if (bytesReceived > 0) return;
@@ -141,49 +377,33 @@ export async function downloadSurah(
         waitedMs: Date.now() - startedAt,
       });
     }, DOWNLOAD_STALL_MS);
-    // @ai-end
 
-    // @ai-start Qariah (TECH_DEBT #197): a Lite copy that does not download gets its original, once,
-    // to the same file name.
+    // Qariah (TECH_DEBT #197): a Lite copy that does not download gets its
+    // original, once, to the same file name. A stop by the user stays a stop.
     const original = liteFallbackUrl(remoteUrl);
-    let result = original
-      ? await downloadResumable.downloadAsync().catch(() => undefined)
-      : await downloadResumable.downloadAsync();
-    if (original && (!result || result.status < 200 || result.status >= 300)) {
-      await FileSystem.deleteAsync(localPath, {idempotent: true}).catch(
-        () => undefined,
-      );
+    let fileSize: number;
+    try {
+      fileSize = await transfer.done;
+    } catch (error) {
+      if (!original || downloadFailureReason(error) === 'cancelled') {
+        throw error;
+      }
       reportUrl = original;
       bytesReceived = 0;
       bytesExpected = null;
-      result = await FileSystem.createDownloadResumable(
+      const retry = downloadToFile(
         original,
         localPath,
-        {},
-        progressListener,
-      ).downloadAsync();
-    }
-    // @ai-end
-
-    if (!result) {
-      throw new Error('Download failed: no result returned');
-    }
-
-    // @ai-start downloadAsync() does not reject on an HTTP error: it saves the error body as the
-    // .mp3. Delete that body and fail, so the surah is not marked downloaded and the status is sent.
-    if (result.status < 200 || result.status >= 300) {
-      stage = 'http_status';
-      httpStatus = result.status;
-      await FileSystem.deleteAsync(localPath, {idempotent: true}).catch(
-        () => undefined,
+        onProgress,
+        (written, expected) => {
+          bytesReceived = written;
+          if (expected > 0) bytesExpected = expected;
+        },
       );
-      throw new Error(`Download failed: HTTP ${result.status}`);
+      options?.onStart?.(retry.cancel);
+      fileSize = await retry.done;
     }
     // @ai-end
-
-    const fileSize = result.headers['Content-Length']
-      ? parseInt(result.headers['Content-Length'], 10)
-      : 0;
 
     console.log('Download complete:', localPath, `Size: ${fileSize} bytes`);
 
@@ -194,23 +414,35 @@ export async function downloadSurah(
       fileSize,
     };
   } catch (error) {
-    console.error('Download failed:', error);
-    // @ai Report-only.
-    reportDownloadFailed({
-      reciterId,
-      rewayahId: rewayatId,
-      surahId,
-      stage,
-      url: reportUrl,
-      httpStatus,
-      error,
-      bytesReceived,
-      bytesExpected,
-      elapsedMs: Date.now() - startedAt,
-    });
+    // @ai-start
+    // Being offline or stopped by the user is not an error worth reporting.
+    const reason = downloadFailureReason(error);
+    if (reason === 'failed') console.error('Download failed:', error);
+    // Report-only. A stop by the user is no failure.
+    if (reason !== 'cancelled') {
+      const status = httpStatusFromText(
+        error instanceof Error ? error.message : null,
+      );
+      reportDownloadFailed({
+        reciterId,
+        rewayahId: rewayatId,
+        surahId,
+        stage: stage === 'transfer' && status !== null ? 'http_status' : stage,
+        url: reportUrl,
+        httpStatus: status,
+        error,
+        bytesReceived,
+        bytesExpected,
+        elapsedMs: Date.now() - startedAt,
+      });
+    }
     const errorMessage =
       error instanceof Error ? error.message : 'Unknown error occurred';
-    throw new Error(`Failed to download Surah ${surahId}: ${errorMessage}`);
+    throw new DownloadError(
+      `Failed to download Surah ${surahId}: ${errorMessage}`,
+      reason,
+    );
+    // @ai-end
   } finally {
     if (stallTimer) clearTimeout(stallTimer); // @ai
   }

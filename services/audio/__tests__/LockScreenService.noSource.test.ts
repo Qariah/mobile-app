@@ -23,6 +23,8 @@ const mockSource = {
   loading: null as string | null,
   listeners: new Set<SourceListener>(),
   failNextLoad: false,
+  // The service's playback state: the merged player store reads 'error' after a load.
+  state: 'idle' as string,
 };
 
 /** Ends a load of `url` as ExpoAudioService does: the source, then the listeners. */
@@ -30,6 +32,7 @@ function mockEndLoad(url: string, ok: boolean): void {
   if (mockSource.loading === url) mockSource.loading = null;
   if (ok) mockSource.held.add(url);
   else mockSource.held.delete(url);
+  mockSource.state = ok ? 'ready' : 'error';
   mockSource.listeners.forEach(listener => listener(url));
 }
 
@@ -40,6 +43,8 @@ const mockMainPlayer = {
 };
 
 const mockMushafPlayer = {
+  // Upstream: verse audio that plays takes the lock screen entry.
+  setActiveForLockScreen: jest.fn(),
   updateLockScreenMetadata: jest.fn(),
   clearLockScreenControls: jest.fn(),
 };
@@ -50,6 +55,9 @@ jest.mock('@/services/audio/ExpoAudioService', () => ({
     holdsSource: (url: string) => mockSource.held.has(url),
     runningLoad: (url: string) =>
       mockSource.loading === url ? Promise.resolve() : null,
+    // Upstream (merged): play() asks whether the source of the track is ready.
+    isSourceReady: (url: string) =>
+      mockSource.held.has(url) || mockSource.loading === url,
     addSourceListener: (listener: SourceListener) => {
       mockSource.listeners.add(listener);
       return () => {
@@ -59,6 +67,7 @@ jest.mock('@/services/audio/ExpoAudioService', () => ({
     // The load ends a moment later, as on a device.
     loadTrack: jest.fn((url: string) => {
       mockSource.loading = url;
+      mockSource.state = 'loading';
       const ok = !mockSource.failNextLoad;
       mockSource.failNextLoad = false;
       return new Promise<void>(resolve =>
@@ -76,6 +85,8 @@ jest.mock('@/services/audio/ExpoAudioService', () => ({
     getCurrentTime: jest.fn(() => 0),
     getPosition: jest.fn(() => 0),
     getIsPlaying: jest.fn(() => false),
+    getPlaybackState: () => mockSource.state,
+    getLastError: () => null,
     setRate: jest.fn(),
     cleanup: jest.fn(),
   },
@@ -165,11 +176,24 @@ async function showRestoredQueueWithNoSource(): Promise<void> {
   await sleep(0);
 }
 
+// The merged player store skips a play() of a track whose load failed less
+// than 1.5 s ago (upstream's justFailedToLoad, module state that reset() does
+// not clear). Each test runs a minute after the last, so a failure in one test
+// does not swallow the next test's play().
+const realDateNow = Date.now.bind(Date);
+let mockClockOffset = 0;
+let dateNowSpy: jest.SpyInstance | null = null;
+
 describe('LockScreenService: no main source, no main controls (TECH_DEBT #277)', () => {
   beforeEach(async () => {
+    mockClockOffset += 60_000;
+    dateNowSpy = jest
+      .spyOn(Date, 'now')
+      .mockImplementation(() => realDateNow() + mockClockOffset);
     mockSource.held.clear();
     mockSource.loading = null;
     mockSource.failNextLoad = false;
+    mockSource.state = 'idle';
     usePlayerStore.getState().reset();
     setMushaf({playbackState: 'idle'});
     await lockScreenService.startSync();
@@ -178,6 +202,7 @@ describe('LockScreenService: no main source, no main controls (TECH_DEBT #277)',
 
   afterEach(() => {
     lockScreenService.stopSync();
+    dateNowSpy?.mockRestore();
   });
 
   it('a queue with no source (late hydration, failed restore): the controls are cleared, never shown', async () => {
@@ -275,9 +300,13 @@ describe('LockScreenService: no main source, no main controls (TECH_DEBT #277)',
       numberingMode: 'disabled',
     });
 
-    // The main source goes while the Mushaf owns the lock screen.
+    // Upstream's handover: the Mushaf takes the entry and clears the main one.
+    expect(mockMushafPlayer.setActiveForLockScreen).toHaveBeenCalledTimes(1);
+    expect(mainClears()).toBe(1);
+
+    // The main source goes while the Mushaf owns the lock screen: no #277 clear.
     mockEndLoad(URL_A, false);
-    expect(mainClears()).toBe(0);
+    expect(mainClears()).toBe(1);
     expect(mockMushafPlayer.clearLockScreenControls).not.toHaveBeenCalled();
     // The Mushaf entry still gets its title.
     expect(mockMushafPlayer.updateLockScreenMetadata).toHaveBeenCalled();
@@ -288,7 +317,7 @@ describe('LockScreenService: no main source, no main controls (TECH_DEBT #277)',
     await sleep(0);
     expect(mockMushafPlayer.clearLockScreenControls).toHaveBeenCalledTimes(1);
     expect(activatedTitles()).toEqual(['Track a']);
-    expect(mainClears()).toBe(1);
+    expect(mainClears()).toBe(2); // the handover's, then #277's (no source)
 
     // A Play in the app: the good load shows the main controls again.
     await usePlayerStore.getState().play();
@@ -302,6 +331,7 @@ describe('LockScreenService: no main source, no main controls (TECH_DEBT #277)',
     setMushaf({playbackState: 'idle'});
 
     expect(activatedTitles()).toEqual(['Track a', 'Track a']);
-    expect(mainClears()).toBe(0);
+    // Only upstream's handover cleared the main entry; #277 did not.
+    expect(mainClears()).toBe(1);
   });
 });

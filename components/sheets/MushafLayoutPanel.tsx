@@ -88,8 +88,16 @@ export function MushafLayoutPanel({
         <View style={styles.backRowSpacer} />
       </View>
 
-      {/* Theme picker content */}
-      {activeScreen === 'theme' && <ReadingThemeContent onBack={handleBack} />}
+      {/* Theme picker content. It scrolls in the sheet's own ScrollView, as
+          the settings do (@ai). */}
+      {activeScreen === 'theme' && (
+        <View style={styles.subScreenContent}>
+          <ReadingThemeContent
+            onBack={handleBack}
+            ScrollComponent={ScrollComponent} // @ai
+          />
+        </View>
+      )}
     </View>
   );
 }
@@ -119,6 +127,9 @@ export const createStyles = (theme: Theme, windowHeight: number) =>
       paddingBottom: moderateScale(40),
     },
     subScreenContainer: {
+      flex: 1,
+    },
+    subScreenContent: {
       flex: 1,
     },
     backRowContainer: {

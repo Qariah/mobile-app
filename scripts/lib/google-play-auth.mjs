@@ -30,6 +30,7 @@ import {readFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {redactSecrets} from './redact.mjs';
 
 export const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 
@@ -123,7 +124,9 @@ export function loadServiceAccount({
     } catch (e) {
       // Never echo the raw value: it holds the private key.
       throw new PlayAuthError(
-        `GOOGLE_PLAY_SA_JSON is set but is not valid JSON: ${e.message}`,
+        `GOOGLE_PLAY_SA_JSON is set but is not valid JSON: ${redactSecrets(
+          e.message,
+        )}`,
         {code: 'invalid-service-account'},
       );
     }
@@ -150,7 +153,9 @@ export function loadServiceAccount({
     sa = JSON.parse(text);
   } catch (e) {
     throw new PlayAuthError(
-      `The service-account file ${path} is not valid JSON: ${e.message}`,
+      `The service-account file ${path} is not valid JSON: ${redactSecrets(
+        e.message,
+      )}`,
       {code: 'invalid-service-account'},
     );
   }
@@ -214,16 +219,17 @@ export async function mintPlayToken(
     /* not JSON: detail falls back to the HTTP status */
   }
   if (res.ok && tok && tok.access_token) return tok.access_token;
-  const detail =
+  const detail = redactSecrets(
     tok && (tok.error_description || tok.error)
       ? `${tok.error || ''} ${tok.error_description || ''}`.trim()
-      : `HTTP ${res.status}`;
+      : `HTTP ${res.status}`,
+  ); // @ai
   throw new PlayAuthError(`Play token mint failed (${detail})`, {
     code: 'token-mint-failed',
     status: res.status,
     detail,
     // A failure body never holds a token. Drop one anyway if a stub put it there.
-    bodyText: tok && tok.access_token ? '' : bodyText,
+    bodyText: tok && tok.access_token ? '' : redactSecrets(bodyText),
   });
 }
 
@@ -275,7 +281,7 @@ export async function main(
     stdout.write(`${token}\n`);
     return 0;
   } catch (e) {
-    stderr.write(`google-play-auth: ${e.message}\n`);
+    stderr.write(`google-play-auth: ${redactSecrets(e.message)}\n`); // @ai
     return e.code === 'bad-scope' ? 2 : 1;
   }
 }

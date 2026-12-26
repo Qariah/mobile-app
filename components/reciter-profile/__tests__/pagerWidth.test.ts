@@ -47,11 +47,20 @@ describe('ReciterProfile.tsx pager width (TECH_DEBT #354)', () => {
     expect(page).toMatch(/width: pageWidth,/);
   });
 
+  // The 2026-11-25 sync took upstream 231dada3: the pageWidth effect and
+  // lastPageWidthRef went, and the content size path is now the one path back
+  // to the active page (it runs once the pages have their new width).
   it('scrolls back to the active page when the page width changes', () => {
-    const start = source.indexOf('const lastPageWidthRef = useRef(pageWidth);');
+    const start = source.indexOf(
+      'const handlePagerContentSizeChange = useCallback(',
+    );
     expect(start).toBeGreaterThan(-1);
-    const effect = source.slice(start, source.indexOf('}, [', start));
-    expect(effect).toMatch(/activeTabRef\.current/);
-    expect(effect).toMatch(/horizontalRef\.current\?\.scrollTo\(/);
+    const handler = source.slice(start, source.indexOf('}, [', start));
+    expect(handler).toMatch(/if \(pagerScrolledRef\.current\) \{/);
+    expect(handler).toMatch(/activeTabRef\.current/);
+    expect(handler).toMatch(/const x = index \* pageWidth;/);
+    expect(handler).toMatch(/scrollX\.setValue\(x\);/);
+    expect(handler).toMatch(/horizontalRef\.current\?\.scrollTo\(/);
+    expect(source).not.toMatch(/lastPageWidthRef/);
   });
 });

@@ -1,5 +1,7 @@
 // @ai
-// Weekly production (Graph v2, D5 A): scripts/lib/promotion-approval.mjs → evaluateWeekly.
+// Weekly production (Graph v2, D5 A; soak and slot D2): scripts/lib/promotion-approval.mjs →
+// evaluateWeekly. The slot in these tests is Tuesday 2026-11-10 10:00 PST = 18:00Z; its window
+// ends at 2026-11-11T02:00Z; its notice window is 2026-11-08T18:00Z to 2026-11-10T06:00Z.
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
@@ -8,6 +10,7 @@ import {
   evaluateWeekly,
   nextApproved,
   parseEvents,
+  slotAt,
   verifyFile,
   weeklyCandidate,
   weeklyRule,
@@ -27,10 +30,18 @@ const c = (at, body, extra = {}) => ({
 const ev = list => parseEvents(list, {owner: 'omar-zarka'});
 const RULE = weeklyRule({
   enabled: true,
-  cleanDays: 7,
+  cleanDays: 2,
   noticeHours: 12,
   minDaysBetweenStarts: 7,
+  slot: {
+    weekday: 'tuesday',
+    time: '10:00',
+    timeZone: 'America/Los_Angeles',
+    windowHours: 8,
+  },
 });
+// A time inside the slot window.
+const IN_SLOT = '2026-11-10T19:00:00Z';
 const READY = c(
   '2026-11-01T01:00:00Z',
   `release-audit: READY public-beta 4644 commit=${SHA}`,
@@ -41,7 +52,7 @@ const DONE_PB = c(
   'promotion: DONE public-beta 4644 TestFlight review',
 );
 const PLANNED = c(
-  '2026-11-08T12:00:00Z',
+  '2026-11-09T12:00:00Z',
   `promotion: PLANNED prod 4644 commit=${SHA}`,
 );
 const base = [READY, GO_PB, DONE_PB];
@@ -56,29 +67,93 @@ test('the policy block is valid, and the rule never goes below the floors', () =
       'utf8',
     ),
   );
-  assert.ok(weeklyRule(p.weeklyProduction), 'weeklyProduction.enabled is true');
+  const live = weeklyRule(p.weeklyProduction);
+  assert.ok(live, 'weeklyProduction.enabled is true');
+  assert.equal(live.cleanDays, 2, 'D2: 48 hours on the public track');
+  assert.deepEqual(live.slot, {
+    weekday: 'tuesday',
+    time: '10:00',
+    timeZone: 'America/Los_Angeles',
+    windowHours: 8,
+  });
   assert.deepEqual(
     weeklyRule({
       enabled: true,
       cleanDays: 1,
       noticeHours: 0,
       minDaysBetweenStarts: 2,
+      slot: {
+        weekday: 'someday',
+        time: '25:00',
+        timeZone: 'No/Zone',
+        windowHours: 48,
+      },
     }),
     {
-      cleanDays: 7,
+      cleanDays: 2,
       noticeHours: 12,
       minDaysBetweenStarts: 7,
+      slot: {
+        weekday: 'tuesday',
+        time: '10:00',
+        timeZone: 'America/Los_Angeles',
+        windowHours: 8,
+      },
     },
+    'a bad slot is the default slot, and the window is never longer than 8 hours',
+  );
+  assert.equal(
+    weeklyRule({enabled: true}).slot.weekday,
+    'tuesday',
+    'a missing slot is the default slot',
   );
   assert.equal(weeklyRule({enabled: false}), null);
   assert.equal(weeklyRule(null), null);
 });
 
-test('a public beta soaks for seven days, then needs a notice, then waits the notice hours', () => {
-  assert.equal(st(base, '2026-11-05T00:00:00Z'), 'soaking');
-  assert.equal(st(base, '2026-11-08T11:00:00Z'), 'notice-due');
-  assert.equal(st([...base, PLANNED], '2026-11-08T20:00:00Z'), 'notice');
-  assert.equal(st([...base, PLANNED], '2026-11-09T01:00:00Z'), 'approved');
+test('slotAt finds Tuesday 10:00 Los Angeles time, in PST and in PDT', () => {
+  const s = RULE.slot;
+  const iso = n => new Date(slotAt(s, at(n))).toISOString();
+  assert.equal(iso('2026-11-07T12:00:00Z'), '2026-11-10T18:00:00.000Z');
+  assert.equal(iso('2026-11-11T01:59:00Z'), '2026-11-10T18:00:00.000Z');
+  assert.equal(
+    iso('2026-11-11T02:00:00Z'),
+    '2026-11-17T18:00:00.000Z',
+    'after the window, the next week',
+  );
+  assert.equal(iso('2026-07-04T00:00:00Z'), '2026-07-07T17:00:00.000Z');
+});
+
+test('the notice goes out in the notice window, and the start waits for the slot', () => {
+  const late = c('2026-11-09T10:00:00Z', 'promotion: DONE public-beta 4644');
+  // Done 32 hours before the slot: not 48 hours old at the slot.
+  assert.equal(st([READY, GO_PB, late], '2026-11-09T12:00:00Z'), 'soaking');
+  assert.equal(st(base, '2026-11-08T11:00:00Z'), 'slot', 'too early');
+  assert.equal(st(base, '2026-11-08T19:00:00Z'), 'notice-due');
+  assert.equal(st(base, '2026-11-10T05:59:00Z'), 'notice-due');
+  assert.equal(
+    st(base, '2026-11-10T07:00:00Z'),
+    'slot',
+    'too late: less than noticeHours before the slot',
+  );
+  assert.equal(st([...base, PLANNED], '2026-11-09T20:00:00Z'), 'slot');
+  assert.equal(st([...base, PLANNED], '2026-11-10T17:59:00Z'), 'slot');
+  assert.equal(st([...base, PLANNED], '2026-11-10T18:00:00Z'), 'approved');
+  assert.equal(st([...base, PLANNED], '2026-11-11T01:59:00Z'), 'approved');
+  assert.equal(
+    st([...base, PLANNED], '2026-11-11T02:00:00Z'),
+    'slot',
+    'after the window: the next slot needs a new notice',
+  );
+});
+
+test('a notice posted late (inside 12 hours of the slot) still waits its 12 hours', () => {
+  const p = c(
+    '2026-11-10T09:00:00Z',
+    `promotion: PLANNED prod 4644 commit=${SHA}`,
+  );
+  assert.equal(st([...base, p], '2026-11-10T19:00:00Z'), 'notice');
+  assert.equal(st([...base, p], '2026-11-10T21:00:00Z'), 'approved');
 });
 
 test('no READY, a NOT READY, or no public-beta DONE line stops it', () => {
@@ -100,10 +175,7 @@ test('hold prod holds every weekly start until an owner go prod comes after it',
   );
   assert.equal(st([...base, PLANNED, after], '2026-11-10T00:00:00Z'), 'held');
   const go = c('2026-11-06T00:00:00Z', 'owner-reply: go prod 4644');
-  assert.equal(
-    st([...base, hold, go, PLANNED], '2026-11-10T00:00:00Z'),
-    'approved',
-  );
+  assert.equal(st([...base, hold, go, PLANNED], IN_SLOT), 'approved');
 });
 
 test('a cancel that names the build stops it; a public-beta cancel of another build does not', () => {
@@ -116,10 +188,7 @@ test('a cancel that names the build stops it; a public-beta cancel of another bu
     '2026-11-09T00:00:00Z',
     'owner-reply: cancel public-beta 4700',
   );
-  assert.equal(
-    st([...base, PLANNED, other], '2026-11-10T00:00:00Z'),
-    'approved',
-  );
+  assert.equal(st([...base, PLANNED, other], IN_SLOT), 'approved');
 });
 
 test('hold prod does not cancel a public-beta approval, and cancel public-beta does not hold prod', () => {
@@ -138,7 +207,7 @@ test('hold prod does not cancel a public-beta approval, and cancel public-beta d
     'approved',
   );
   const cpb = c('2026-11-09T05:00:00Z', 'owner-reply: cancel public-beta');
-  assert.equal(st([...base, PLANNED, cpb], '2026-11-10T00:00:00Z'), 'approved');
+  assert.equal(st([...base, PLANNED, cpb], IN_SLOT), 'approved');
   // A bare cancel still stops every action.
   const bare = c('2026-11-09T06:00:00Z', 'owner-reply: stop');
   assert.equal(st([...base, PLANNED, bare], '2026-11-10T00:00:00Z'), 'held');
@@ -149,14 +218,13 @@ test('one weekly start a week; a production DONE line ends it', () => {
     '2026-11-05T00:00:00Z',
     'promotion: STARTED prod 4600 commit=' + SHA,
   );
-  assert.equal(
-    st([...base, other, PLANNED], '2026-11-10T00:00:00Z'),
-    'spacing',
+  assert.equal(st([...base, other, PLANNED], IN_SLOT), 'spacing');
+  // A start late in the last slot window (Tuesday 17:30 PST) does not block this slot.
+  const lastSlot = c(
+    '2026-11-04T01:30:00Z',
+    'promotion: STARTED prod 4600 commit=' + SHA,
   );
-  assert.equal(
-    st([...base, other, PLANNED], '2026-11-13T00:00:00Z'),
-    'approved',
-  );
+  assert.equal(st([...base, lastSlot, PLANNED], IN_SLOT), 'approved');
   const done = c('2026-11-09T05:00:00Z', 'promotion: DONE prod 4644');
   assert.equal(st([...base, PLANNED, done], '2026-11-10T00:00:00Z'), 'done');
   const newer = c('2026-11-09T05:00:00Z', 'promotion: DONE prod 4700');
@@ -168,22 +236,31 @@ test('one weekly start a week; a production DONE line ends it', () => {
 
 test('a STARTED line is in progress, then stale; a FAILED line needs the owner', () => {
   const start = c(
-    '2026-11-09T02:00:00Z',
+    '2026-11-10T18:30:00Z',
     'promotion: STARTED prod 4644 commit=' + SHA,
   );
   assert.equal(
-    st([...base, PLANNED, start], '2026-11-09T03:00:00Z'),
+    st([...base, PLANNED, start], '2026-11-10T19:30:00Z'),
     'in-progress',
   );
-  assert.equal(st([...base, PLANNED, start], '2026-11-09T12:00:00Z'), 'stale');
-  const fail = c('2026-11-09T04:00:00Z', 'promotion: FAILED prod 4644 asc');
+  const lateStart = c(
+    '2026-11-11T01:30:00Z',
+    'promotion: STARTED prod 4644 commit=' + SHA,
+  );
   assert.equal(
-    st([...base, PLANNED, start, fail], '2026-11-09T05:00:00Z'),
+    st([...base, PLANNED, lateStart], '2026-11-11T02:30:00Z'),
+    'in-progress',
+    'a run that goes past the window end stays in progress',
+  );
+  assert.equal(st([...base, PLANNED, start], '2026-11-11T01:00:00Z'), 'stale');
+  const fail = c('2026-11-10T20:00:00Z', 'promotion: FAILED prod 4644 asc');
+  assert.equal(
+    st([...base, PLANNED, start, fail], '2026-11-10T21:00:00Z'),
     'failed',
   );
 });
 
-test('weeklyCandidate takes the newest public beta that is seven days old, and no older one', () => {
+test('weeklyCandidate takes the newest public beta that is 48 hours old at the slot, and no older one', () => {
   const r2 = c(
     '2026-11-03T01:00:00Z',
     `release-audit: READY public-beta 4700 commit=${SHA}`,
@@ -196,14 +273,27 @@ test('weeklyCandidate takes the newest public beta that is seven days old, and n
   const d3 = c('2026-11-09T10:00:00Z', 'promotion: DONE public-beta 4800');
   const w = weeklyCandidate(ev([...base, r2, d2, r3, d3]), {
     rule: RULE,
-    now: at('2026-11-11T00:00:00Z'),
+    now: at('2026-11-09T20:00:00Z'),
   });
-  assert.equal(w.build, '4700');
+  assert.equal(w.build, '4700', '4800 is only 32 hours old at the slot');
   assert.equal(w.state, 'notice-due');
-  const hold = c('2026-11-10T00:00:00Z', 'owner-reply: hold prod 4700');
+  // A third public beta, 56 hours old at the slot: the latest one wins.
+  const r4 = c(
+    '2026-11-08T01:00:00Z',
+    `release-audit: READY public-beta 4750 commit=${SHA}`,
+  );
+  const d4 = c('2026-11-08T10:00:00Z', 'promotion: DONE public-beta 4750');
+  assert.equal(
+    weeklyCandidate(ev([...base, r2, d2, r4, d4, r3, d3]), {
+      rule: RULE,
+      now: at('2026-11-09T20:00:00Z'),
+    }).build,
+    '4750',
+  );
+  const hold = c('2026-11-09T19:00:00Z', 'owner-reply: hold prod 4700');
   const w2 = weeklyCandidate(ev([...base, r2, d2, r3, d3, hold]), {
     rule: RULE,
-    now: at('2026-11-11T00:00:00Z'),
+    now: at('2026-11-09T20:00:00Z'),
   });
   assert.equal(w2.build, '4700');
   assert.equal(
@@ -214,7 +304,7 @@ test('weeklyCandidate takes the newest public beta that is seven days old, and n
 });
 
 test('nextApproved(prod) prefers an owner go prod reply, else the weekly candidate', () => {
-  const now = at('2026-11-09T01:00:00Z');
+  const now = at(IN_SLOT);
   const w = nextApproved(ev([...base, PLANNED]), {
     action: 'prod',
     now,
@@ -231,11 +321,11 @@ test('nextApproved(prod) prefers an owner go prod reply, else the weekly candida
 
 test('verifyFile admits a weekly file only for an in-progress weekly start of the same lines', () => {
   const start = c(
-    '2026-11-09T02:00:00Z',
+    '2026-11-10T18:30:00Z',
     'promotion: STARTED prod 4644 commit=' + SHA,
   );
   const list = ev([...base, PLANNED, start]);
-  const now = at('2026-11-09T03:00:00Z');
+  const now = at(IN_SLOT);
   const file = {
     mode: 'weekly',
     action: 'prod',
@@ -258,7 +348,7 @@ test('verifyFile admits a weekly file only for an in-progress weekly start of th
     verifyFile({...file, approvalId: 999}, list, {now, weekly: RULE}).ok,
     false,
   );
-  const hold = c('2026-11-09T02:30:00Z', 'owner-reply: hold prod');
+  const hold = c('2026-11-10T18:45:00Z', 'owner-reply: hold prod');
   assert.equal(
     verifyFile(file, ev([...base, PLANNED, start, hold]), {now, weekly: RULE})
       .ok,
@@ -307,9 +397,8 @@ test('only the word right after the verb scopes a cancel', () => {
 });
 
 test('cleanChecks fails closed: data days, a ramp, a low build, an incident, missing fields, a failed read', async () => {
-  const {cleanChecks, cleanFailure, triageDays} = await import(
-    '../lib/weekly-clean.mjs'
-  );
+  const {cleanChecks, cleanFailure, triageDays} =
+    await import('../lib/weekly-clean.mjs');
   const block = {
     cleanIssueLabels: ['anomaly'],
     cleanIssueLabelPrefixes: ['incident:'],
@@ -438,7 +527,7 @@ test('a bare `hold prod` from the owner counts; a reply on the queue item counts
     user: {login: 'someone'},
   };
   assert.equal(
-    st([...base, PLANNED, other], '2026-11-10T00:00:00Z'),
+    st([...base, PLANNED, other], IN_SLOT),
     'approved',
     'another login does not count',
   );
@@ -471,12 +560,37 @@ test('a go prod for an older build does not end the hold of a newer one', () => 
     'held',
   );
   const goNew = c('2026-11-06T00:00:00Z', 'owner-reply: go prod 4644');
-  assert.equal(
-    st([...base, hold, goNew, PLANNED], '2026-11-10T00:00:00Z'),
-    'approved',
-  );
+  assert.equal(st([...base, hold, goNew, PLANNED], IN_SLOT), 'approved');
 });
 
-test('a notice older than seven days is planned again', () => {
+test('a notice of an earlier slot does not count for the next slot', () => {
   assert.equal(st([...base, PLANNED], '2026-11-16T13:00:00Z'), 'notice-due');
+});
+
+test('D2: at the notice, the triage-days check waits for the start; the start needs the days', async () => {
+  const {cleanChecks, cleanFailure} = await import('../lib/weekly-clean.mjs');
+  const run = phase =>
+    cleanChecks({
+      build: 5000,
+      version: '3.2.6',
+      betaAt: '2026-11-08T10:00:00Z',
+      block: {cleanIssueLabels: ['anomaly'], cleanIssueLabelPrefixes: []},
+      cleanDays: 2,
+      triage: ['2026-11-08'],
+      readFile: () =>
+        JSON.stringify({
+          active: false,
+          build: 4924,
+          productionBuilds: {ios: {build: 3774}, android: {versionCode: 4924}},
+        }),
+      issuesSince: () => [],
+      phase,
+    });
+  assert.equal(cleanFailure(run('notice')), '');
+  assert.match(cleanFailure(run('start')), /2 days of triage data/);
+  assert.match(
+    cleanFailure(run()),
+    /2 days of triage data/,
+    'start is the default',
+  );
 });

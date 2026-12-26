@@ -78,17 +78,19 @@ let failed = false;
 for (const part of parts) {
   const base = join(dir, `${name}-qp08-${part}`);
   console.log(`=== QP-08 ${part} on ${flags.device} (${flags.serial}) ===`);
+  // @ai The flow runs under a time limit (scripts/maestro-flows.mjs, thread retro 2026-12-13,
+  // lesson 12). On 2026-12-05 the replay flow passed every step on the A10s and then Maestro
+  // hung; the runner stops such a run, and its exit is 0 when every step passed.
   const run = spawnSync(
-    'bash',
+    process.execPath,
     [
-      'scripts/bounded.sh',
-      '20',
-      '--',
-      'maestro',
-      '--device',
-      flags.serial,
-      'test',
+      'scripts/maestro-flows.mjs',
+      `--device=${flags.serial}`,
+      '--minutes=20',
+      `--out=${dir}`,
+      `--prefix=${name}-qp08-`,
       FLOWS[part],
+      '--',
       '--format',
       'junit',
       '--output',

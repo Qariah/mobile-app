@@ -6,7 +6,8 @@
 // wrapper must keep that order.
 
 import React, {useEffect} from 'react';
-import {render} from '@testing-library/react-native';
+import {act, render} from '@testing-library/react-native';
+import {AppState} from 'react-native';
 import {QariahRootEffects} from '../QariahRootEffects';
 
 const mockLog: string[] = [];
@@ -17,6 +18,11 @@ jest.mock('posthog-react-native', () => ({
   useFeatureFlag: () => undefined,
   useFeatureFlagWithPayload: () => [undefined, undefined],
 }));
+const mockColdStarts: unknown[] = [];
+const mockExperiment = {
+  active: false,
+  previousProcess: Promise.resolve(null) as Promise<unknown>,
+};
 jest.mock('expo-router', () => ({
   usePathname: () => '/',
   useSegments: () => [],
@@ -36,7 +42,10 @@ jest.mock('@/modules/qariah-boot-splash', () => ({
 }));
 jest.mock('@/services/bootSplash', () => ({
   bootSplashExperiment: {
-    active: false,
+    get active() {
+      return mockExperiment.active;
+    },
+    previousProcess: () => mockExperiment.previousProcess,
     onResolved: () => () => undefined,
     isEnrolled: () => false,
   },
@@ -46,7 +55,10 @@ jest.mock('@/services/bootSplash', () => ({
 }));
 jest.mock('@/services/analytics/qariahEvents', () => ({
   qariahAnalytics: {
-    trackColdStartBegan: () => mockLog.push('cold_start_began'),
+    trackColdStartBegan: (props: unknown) => {
+      mockColdStarts.push(props);
+      mockLog.push('cold_start_began');
+    },
     trackBootNotCompleted: () => mockLog.push('boot_not_completed'),
     trackPlaybackKilledInBackground: () =>
       mockLog.push('playback_killed_in_background'),
@@ -149,6 +161,55 @@ describe('QariahRootEffects', () => {
       'sentry:playback-killed-in-background',
       'playback_killed_in_background',
     ]);
+  });
+
+  // #1871: iOS boots the app in the background for the catalog task.
+  describe('cold_start_began says if the app was in front', () => {
+    const appState = AppState as unknown as {currentState: unknown};
+    const before = appState.currentState;
+    afterEach(() => {
+      appState.currentState = before;
+      mockExperiment.active = false;
+      mockColdStarts.length = 0;
+    });
+    const start = () =>
+      render(
+        <QariahRootEffects>
+          <FakeAnalyticsConnector />
+        </QariahRootEffects>,
+      );
+
+    it('iOS: the state at the event', () => {
+      mockColdStarts.length = 0;
+      appState.currentState = 'background';
+      start();
+      expect(mockColdStarts).toEqual([
+        expect.objectContaining({
+          launch_state: expect.any(String),
+          app_state: 'background',
+        }),
+      ]);
+    });
+
+    it('Android: the state when the event goes out, after the wait', async () => {
+      mockColdStarts.length = 0;
+      mockExperiment.active = true;
+      let settle: (value: unknown) => void = () => undefined;
+      mockExperiment.previousProcess = new Promise(resolve => {
+        settle = resolve;
+      });
+      appState.currentState = 'background';
+      start();
+      expect(mockColdStarts).toEqual([]);
+      appState.currentState = 'active';
+      await act(async () => settle(null));
+      expect(mockColdStarts).toEqual([
+        expect.objectContaining({
+          launch_state: expect.any(String),
+          app_state: 'active',
+        }),
+      ]);
+    });
   });
 
   // #603: with no fingerprint, Sentry groups by the call site. In a build with

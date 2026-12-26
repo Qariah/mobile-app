@@ -73,10 +73,18 @@ describe('freshness: the lost-run cases', () => {
       'fire',
     );
   });
+  it('a dream pass waits for its Monday and Tuesday retries before it is late', () => {
+    // Due 12-06 17:00Z. On Monday 12-07 and on Tuesday 12-08 16:00 PST it is not late yet.
+    for (const now of ['2026-12-07T18:00:00Z', '2026-12-09T00:30:00Z']) {
+      const v = byName(freshness({paths, now: Date.parse(now)}));
+      assert.equal(v.dream.action, 'none', now);
+    }
+  });
   it('a missed Mac dream pass becomes an owner-queue item, never a fire', () => {
-    // The dream of 11-29 makes the next due 12-06 09:00 PST = 17:00Z, late 24 h later.
+    // The dream of 11-29 makes the next due 12-06 09:00 PST = 17:00Z, late 56 h later
+    // (12-09 01:00Z, after the Monday and Tuesday retries).
     const v = byName(
-      freshness({paths, now: Date.parse('2026-12-07T18:00:00Z')}),
+      freshness({paths, now: Date.parse('2026-12-09T02:00:00Z')}),
     );
     assert.equal(v.dream.action, 'owner-item');
     assert.equal(v.dream.task, 'claude-dream-pass');
@@ -273,7 +281,7 @@ describe('freshness: a records PR that waits to merge (merge-waits)', () => {
     );
   });
   it('a Mac dream pass with a waiting PR is not an owner item', () => {
-    const late = Date.parse('2026-12-07T18:00:00Z');
+    const late = Date.parse('2026-12-09T02:00:00Z');
     const v = byName(
       freshness({paths: main, now: late, prs: [pr(1400, 'dream/2026-12-06')]}),
     );

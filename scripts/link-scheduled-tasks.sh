@@ -60,6 +60,10 @@
 #       # the run. --state-file writes `tasks=<state> at=<epoch ms>` for run-end.sh, and
 #       # a live copy that differed is saved in <its folder>/task-backups/<time>/ (the
 #       # newest 5 stay).
+#       # A live copy that had local edits (it matches no committed version of its task
+#       # file: an edit in the app) gets one warning comment on the Daily card, issue
+#       # #510, with the task and the backup path. A failed post prints the warning to
+#       # stderr and does not stop the run (#1650, lesson 16).
 #
 #   --check and --run-start compare with the task file at the COMMIT of the task tree
 #   (`git show HEAD:<path>`), so an uncommitted edit in the tree never reaches a live
@@ -137,6 +141,15 @@ STAMP="$(date +%Y%m%d-%H%M%S)"
 # With no --state-file, a run saves nothing (the repo copy is in git; an edit made in the
 # app is then lost, and the line says so).
 BACKUPS_KEPT=5
+
+# @ai #1650 lesson 16. On 2026-12-08 a run start replaced a live Dispatcher copy that had
+# an edit from the app, and nobody saw it: the auto-promotion missed 13:22 PT. Now
+# --run-start posts one warning on the Daily card when it replaces a live copy with local
+# edits. QARIAH_TASK_SYNC_GH is the gh command (the tests give a stub). The repository:
+# QARIAH_REPO, then GH_REPO, then the default (as scripts/run-end.sh).
+WARN_ISSUE=510
+WARN_REPO="${QARIAH_REPO:-${GH_REPO:-omar-zarka/qariah-v2}}"
+WARN_GH="${QARIAH_TASK_SYNC_GH:-gh}"
 if [ "$MODE" = run ]; then
   BACKUP_ROOT=""
   [ -n "$STATE_FILE" ] && BACKUP_ROOT="$(dirname "$STATE_FILE")/task-backups"
@@ -329,9 +342,56 @@ install_copy() {
   return 1
 }
 
+# True when the live copy has local edits: it matches no committed version of its task
+# file in the history of the task tree (HEAD and origin/qariah-main). --run-start writes
+# only committed text (`git show HEAD:<path>`), so the last copy that the sync wrote is
+# one of these versions. A copy that matches none of them was changed outside git, for
+# example in the app. When git cannot tell, it returns false: no warning on a guess.
+has_local_edits() {
+  local task="$1" live="$2" blob versions
+  local refs=(HEAD)
+  blob="$(git -C "$TASKS_TREE" hash-object --no-filters -- "$live" 2>/dev/null)" || return 1
+  [ -n "$blob" ] || return 1
+  git -C "$TASKS_TREE" rev-parse --verify -q origin/qariah-main >/dev/null 2>&1 && refs+=(origin/qariah-main)
+  versions="$(git -C "$TASKS_TREE" log --full-history -m --raw --no-abbrev --format= "${refs[@]}" -- "$TRACKED_REL/$task/SKILL.md" 2>/dev/null)" || return 1
+  [ -n "$versions" ] || return 1
+  printf '%s\n' "$versions" | awk '{print $4}' | grep -qx "$blob" && return 1
+  return 0
+}
+
+# Post one warning on the Daily card for each replaced live copy with local edits. A
+# failed post prints the warning to stderr; it never stops the run.
+post_edit_warning() {
+  local body e t p names=""
+  body="⚠️ **task-sync:** the run start of \`$RUN_TASK\` replaced a live scheduled-task file that had local edits. The file matched no committed version of its task file, so the edit is gone from the live task."
+  body+=$'\n'
+  for e in "${edited[@]}"; do
+    t="${e%%|*}"
+    p="${e#*|}"
+    case "$p" in "$HOME"/*) p="~/${p#"$HOME"/}" ;; esac
+    if [ -n "$p" ]; then
+      body+=$'\n'"- \`$t\`: the replaced file is saved at \`$p\` on the Mac."
+    else
+      body+=$'\n'"- \`$t\`: the replaced file was NOT saved (the run gave no state folder)."
+    fi
+    names="${names:+$names, }$t"
+  done
+  body+=$'\n\n'"To keep an edit, put it in \`.claude/scheduled-tasks/<task>/SKILL.md\` with a PR. Each run start replaces a live edit again. (\`scripts/link-scheduled-tasks.sh --run-start\`, #1650 lesson 16)"
+  if bash "$here/bounded.sh" 1 -- "$WARN_GH" api -X POST "repos/$WARN_REPO/issues/$WARN_ISSUE/comments" -f body="$body" >/dev/null 2>"$scratch/warn.err"; then
+    say "posted a warning on #$WARN_ISSUE: the sync replaced a live copy with local edits ($names)" warn
+  else
+    {
+      echo "link-scheduled-tasks: WARN the warning on #$WARN_ISSUE failed ($(first_line "$scratch/warn.err")). The warning:"
+      printf '%s\n' "$body"
+    } >&2
+  fi
+}
+
 drift=0
 drifted=()
 copied=0
+edited=()
+n_edited=0
 
 for task in "${TASKS[@]}"; do
   live="$LIVE_ROOT/$task/SKILL.md"
@@ -390,6 +450,8 @@ for task in "${TASKS[@]}"; do
     continue
   fi
 
+  saved=""
+  local_edit=0
   if [[ -L "$live" ]]; then
     say "~  $task — replacing symlink with a real copy (the app cannot read links)" warn
   else
@@ -397,14 +459,24 @@ for task in "${TASKS[@]}"; do
     # but never discard the live one silently: it is what actually ran.
     say "!  $task — live copy DIFFERED from the repo; repo wins" warn
     if [ -n "$BACKUP" ] && mkdir -p "$BACKUP/$task" 2>/dev/null && cp -p "$live" "$BACKUP/$task/SKILL.md" 2>/dev/null; then
-      say "   the live copy that ran is saved at $BACKUP/$task/SKILL.md — diff it" warn
+      saved="$BACKUP/$task/SKILL.md"
+      say "   the live copy that ran is saved at $saved — diff it" warn
     else
       say "   the live copy that ran was NOT saved (no backup folder); the repo copy is in git" warn
+    fi
+    if [[ $MODE == run ]] && has_local_edits "$task" "$live"; then
+      say "   WARN the live copy had local edits: it matches no committed version of $TRACKED_REL/$task/SKILL.md" warn
+      local_edit=1
     fi
   fi
 
   if install_copy "$tracked" "$live" && [[ ! -L "$live" ]] && cmp -s "$live" "$tracked"; then
     copied=$((copied + 1))
+    # The edit is gone from the live task only when the copy worked.
+    if [ "$local_edit" -eq 1 ]; then
+      edited+=("$task|$saved")
+      n_edited=$((n_edited + 1))
+    fi
     if [[ $MODE == run && $task == "$OWN_TASK" ]]; then
       say "✓  $task — synced from the repo. This run keeps the prompt that it started with; the new file starts with the next run."
     else
@@ -421,6 +493,7 @@ at="$(git -C "$TASKS_TREE" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 
 if [[ $MODE == run ]]; then
   [ -n "$BACKUP_ROOT" ] && [ -d "$BACKUP_ROOT" ] && prune_backups "$BACKUP_ROOT" "$BACKUPS_KEPT"
+  [ "$n_edited" -gt 0 ] && post_edit_warning
   if [ "$drift" -ne 0 ]; then
     say "drift is left in: ${drifted[*]}"
     finish_run drift

@@ -37,7 +37,7 @@
 // source whose recency index is incomplete (token missing, a response that is
 // not OK, a request that throws): a missing id would read as "quiet".
 //
-//   set -a && source .env.local && set +a
+//   settings: put ~/.claude/bin/qariah-run -C <this checkout> before each command
 //   node scripts/triage-lifecycle.mjs --dry-run            # print the plan, change nothing
 //   node scripts/triage-lifecycle.mjs                      # apply
 //   node scripts/triage-lifecycle.mjs --pass=resolve-on-quiet --quiet-days=14
@@ -62,6 +62,7 @@ import {shouldReopenNotPlanned} from './lib/sentry-signal.mjs';
 import {loadServiceAccount, mintPlayToken} from './lib/google-play-auth.mjs';
 import {GH_REPO, gh, loadIssueCorpus} from './lib/incident-knowledge.mjs';
 import {planRecurrence} from './lib/incident-fold.mjs';
+import {SIM_SAMPLE_SIZE, simulatorOnlySince} from './lib/triage-sim-gate.mjs';
 
 const argv = process.argv.slice(2);
 const flag = n => argv.includes(`--${n}`);
@@ -124,6 +125,7 @@ const quietCutoff = now - QUIET_DAYS * 24 * 60 * 60 * 1000;
 export const SENTRY_STATS_PERIOD = '14d';
 
 let _sentryIndex = null;
+const _sentryEventsCache = new Map();
 let _playIndex = null;
 const _incompleteWarned = new Set();
 // Test hook: clear the memoized indexes and the warning memory, so a test can
@@ -132,6 +134,7 @@ export function resetIndexCachesForTests() {
   _sentryIndex = null;
   _playIndex = null;
   _incompleteWarned.clear();
+  _sentryEventsCache.clear();
 }
 export async function sentryIndex() {
   if (_sentryIndex) return _sentryIndex;
@@ -541,6 +544,55 @@ export async function sentryReleaseVersionCode(sentryIssueId) {
   return vc;
 }
 
+// The newest production events of one Sentry issue, for the simulator check of
+// the reopen pass (GitHub #1355). Best-effort: null on any failure, and null
+// means "unknown", so the issue reopens as before.
+// The sample is production events only, the same scope as the filing gate of
+// scripts/sentry-triage.mjs: an event of another environment does not count.
+export async function sentryEventSample(sentryIssueId) {
+  if (!sentryIssueId) return null;
+  if (_sentryEventsCache.has(sentryIssueId))
+    return _sentryEventsCache.get(sentryIssueId);
+  const TOKEN = process.env.SENTRY_READ_TOKEN;
+  const ORG = process.env.SENTRY_ORG || 'qariah';
+  const HOST = (
+    process.env.SENTRY_REGION_HOST || 'https://de.sentry.io'
+  ).replace(/\/$/, '');
+  let events = null;
+  if (TOKEN) {
+    try {
+      const res = await fetch(
+        `${HOST}/api/0/organizations/${ORG}/issues/${sentryIssueId}/events/?full=true&environment=production&per_page=${SIM_SAMPLE_SIZE}`,
+        {headers: {Authorization: `Bearer ${TOKEN}`}},
+      );
+      if (res.ok) {
+        const body = await res.json();
+        if (Array.isArray(body)) events = body;
+      }
+    } catch {
+      /* best-effort — unknown, the issue reopens as before */
+    }
+  }
+  _sentryEventsCache.set(sentryIssueId, events);
+  return events;
+}
+
+// True when a Sentry issue recurred only on simulators after its close: the
+// release train runs release builds on iOS simulators with
+// `environment: production`. A simulator is not a user, so the issue stays
+// closed (GitHub #1355, #1357).
+async function recurredOnSimulatorsOnly(issue, rec, closedAtMs) {
+  if (issue.marker.source !== 'sentry' || !rec.id) return false;
+  const events = await sentryEventSample(rec.id);
+  if (!simulatorOnlySince(events, closedAtMs)) return false;
+  console.log(
+    `   · #${issue.number} recurred ${fmtDate(
+      rec.lastSeenMs,
+    )}, but every event after the close came from a simulator — keeping closed`,
+  );
+  return true;
+}
+
 // Same-day close + lingering-event tolerance for reopen-on-recurrence, below.
 const GRACE_MS = 24 * 60 * 60 * 1000;
 
@@ -851,6 +903,7 @@ async function main() {
           tagValues: await sentryReleaseValues(rec.id),
         });
         if (!np.reopen) continue;
+        if (await recurredOnSimulatorsOnly(issue, rec, closedAtMs)) continue;
         const reason =
           `Reopening: this was closed as not planned on ${fmtDate(
             closedAtMs,
@@ -908,6 +961,8 @@ async function main() {
         }
         continue;
       }
+
+      if (await recurredOnSimulatorsOnly(issue, rec, closedAtMs)) continue;
 
       const displayVc = recurrenceVc || rec.newestVersionCode || null;
       const reason =

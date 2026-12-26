@@ -182,7 +182,7 @@ describe('clearPlayerCache() while audio plays (#235)', () => {
     );
     expect(mockedAudio.play).toHaveBeenCalledTimes(1);
     const state = usePlayerStore.getState();
-    expect(state.playback.state).toBe('ready');
+    expect(state.playback.state).toBe('playing');
     expect(state.queue.tracks[0]?.id).toBe('b');
   });
 

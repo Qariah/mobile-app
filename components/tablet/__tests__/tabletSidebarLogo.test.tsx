@@ -55,6 +55,9 @@ jest.mock('@/services/player/store/playerStore', () => ({
   usePlayerStore: selector => selector({queue: {tracks: [], currentIndex: 0}}),
 }));
 
+// Upstream's sidebar asks for the open sheets before it handles a key command.
+jest.mock('react-native-actions-sheet', () => ({getSheetStack: () => []}));
+
 jest.mock('@/components/tablet/TabletDockedPlayer', () => ({
   TabletDockedPlayer: () => null,
 }));

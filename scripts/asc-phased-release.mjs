@@ -27,7 +27,7 @@
 // run (any error, or a page that may hide a waiting version); it is never a pass
 // and never a refusal. The rules are in scripts/lib/asc-phased-gate.mjs.
 //
-// Env (from .env.local): APP_STORE_CONNECT_API_KEY_ID, APP_STORE_CONNECT_ISSUER_ID,
+// Env (qariah-run loads it from the vault or .env.local): APP_STORE_CONNECT_API_KEY_ID, APP_STORE_CONNECT_ISSUER_ID,
 //   and ~/.appstoreconnect/private_keys/AuthKey_<KID>.p8
 //   Optional for the Play half: GOOGLE_PLAY_SA_JSON (JSON text) or
 //   GOOGLE_PLAY_SERVICE_ACCOUNT_JSON (path); scripts/lib/google-play-auth.mjs reads both.
@@ -59,7 +59,7 @@ const KID = process.env.APP_STORE_CONNECT_API_KEY_ID;
 const ISS = process.env.APP_STORE_CONNECT_ISSUER_ID;
 if (!KID || !ISS) {
   const why =
-    'APP_STORE_CONNECT_API_KEY_ID / _ISSUER_ID not set (source .env.local)';
+    'APP_STORE_CONNECT_API_KEY_ID / _ISSUER_ID not set (run it through ~/.claude/bin/qariah-run)';
   console.error(cli.require ? `the check did not run: ${why}` : `❌ ${why}`);
   process.exit(2);
 }

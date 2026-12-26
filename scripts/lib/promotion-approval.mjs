@@ -30,24 +30,30 @@
 // in it, or for every build when it has no number. A wrong cancel costs a new
 // reply. A missed cancel publishes a build that Omar stopped.
 //
-// Weekly production (Graph v2, D5 A, owner 2026-11-26): the owner's decision is a standing
-// approval for one path. The newest public beta that (a) has a READY public-beta line, (b) has
-// a `promotion: DONE public-beta` line at least `cleanDays` old, (c) has no NOT READY line and
-// no owner cancel, (d) is not held by `owner-reply: hold prod`, and (e) had a PLANNED notice at
-// least `noticeHours` before, may start the production ramp, at most once in
-// `minDaysBetweenStarts` days (evaluateWeekly). A `hold prod` with no number holds every weekly
+// Weekly production (Graph v2, D5 A, owner 2026-11-26; soak and slot, owner 2026-12-12, D2):
+// the owner's decision is a standing approval for one path. Each week has one slot (the policy
+// `weeklyProduction.slot`, default Tuesday 10:00 America/Los_Angeles, open `windowHours`). The
+// newest public beta that (a) has a READY public-beta line, (b) has a `promotion: DONE
+// public-beta` line at least `cleanDays` old at the slot, (c) has no NOT READY line and no owner
+// cancel, (d) is not held by `owner-reply: hold prod`, and (e) had a PLANNED notice in the
+// notice window of that slot (from `cleanDays` days to `noticeHours` hours before it), may start
+// the production ramp inside the slot window, at most once a slot (evaluateWeekly). A `hold prod` with no number holds every weekly
 // start until an owner reply `go prod <m>` comes after it, and then only for builds up to m. A
 // hold counts while its comment is in the read window of the Daily card (60 days). The floors in WEEKLY_FLOOR hold
 // whatever the policy file says: a policy edit can make the rule stricter, never looser.
 //
-// Auto public beta (owner, 2026-12-08, D5 A; artifact
-// https://claude.ai/artifact/7DoQorKWy9dt6ckhRfZcMe): with the policy block
-// `promotion.publicBetaAuto` on, a READY public-beta line is its own approval once `holdHours`
-// (at least AUTO_FLOOR.holdHours = 4) have passed since it, unless an owner cancel follows it
-// (`hold public-beta`, `hold public-beta <build>`, or a cancel with no action word). The state
-// in the window is `waiting`. The approval is then the READY line itself, and the mode is
-// `auto`. An owner `go public-beta <build>` still approves at once, and comes first.
-// Production does not change: it has no auto mode.
+// Auto public beta (owner, 2026-12-08, D5 A; soak, owner 2026-12-12, D2): with the policy
+// block `promotion.publicBetaAuto` on, a READY public-beta line is its own approval once
+// `soakHours` (at least AUTO_FLOOR.soakHours = 24) have passed since it, unless an owner cancel
+// follows it (`hold public-beta`, `hold public-beta <build>`, or a cancel with no action word)
+// or a NOT READY line follows it. The soak clock starts at the READY comment: the Auditor posts
+// it after the internal upload, and the Daily card keeps its time. The state in the soak is
+// `waiting`. The approval is then the READY line itself, and the mode is `auto`. The soak clock
+// is per build: an older build that is not published yet is `superseded` when a newer READY
+// build has also finished its soak. An open `anomaly` or `incident:*` issue opened since the
+// READY line also stops it, but that check needs GitHub, so scripts/owner-reply.mjs does it
+// (soakIssueFailure in scripts/lib/weekly-clean.mjs). An owner `go public-beta <build>` still
+// approves at once, and comes first. Production has no auto mode.
 //
 // A Mac session uses the owner's `gh` login, so rule 1 cannot separate Omar from
 // a session on the Mac. `owner-reply.mjs post` and the publish guard refuse the
@@ -60,14 +66,31 @@ export const MAX_AGE_DAYS = 7;
 // A Promoter run has a wall clock of 5 hours, so a STARTED line with no end after
 // this long means that the run died.
 export const STALE_RUN_HOURS = 6;
-// The weekly-production floors. weeklyRule() never goes below them.
-// The auto public-beta floor. autoRule() never goes below it.
-export const AUTO_FLOOR = {holdHours: 4};
+// The auto public-beta floor. autoRule() never goes below it (D2: a 24-hour soak).
+export const AUTO_FLOOR = {soakHours: 24};
+// The weekly-production floors. weeklyRule() never goes below them (D2: 48 hours clean).
 export const WEEKLY_FLOOR = {
-  cleanDays: 7,
+  cleanDays: 2,
   noticeHours: 12,
   minDaysBetweenStarts: 7,
 };
+// The weekly slot (D2). A policy can move the day, the time and the zone, and make the window
+// shorter. It cannot make the window longer than this, or remove the slot.
+export const DEFAULT_SLOT = {
+  weekday: 'tuesday',
+  time: '10:00',
+  timeZone: 'America/Los_Angeles',
+  windowHours: 8,
+};
+const WEEKDAYS = [
+  'sunday',
+  'monday',
+  'tuesday',
+  'wednesday',
+  'thursday',
+  'friday',
+  'saturday',
+];
 
 const SHA = '[0-9a-f]{40}';
 const ACT = 'public-beta|prod';
@@ -202,15 +225,16 @@ const after = (e, t) => e.at > t;
 
 /**
  * The auto public-beta rule from the policy block `promotion.publicBetaAuto`, raised to
- * AUTO_FLOOR. → null when the block is missing or `enabled` is not true.
+ * AUTO_FLOOR. → null when the block is missing or `enabled` is not true. The old key
+ * `holdHours` counts as `soakHours` when `soakHours` is missing.
  */
 export function autoRule(block) {
   if (!block || block.enabled !== true) return null;
-  const v = Number(block.holdHours);
+  const v = Number(block.soakHours ?? block.holdHours);
   return {
-    holdHours: Number.isFinite(v)
-      ? Math.max(v, AUTO_FLOOR.holdHours)
-      : AUTO_FLOOR.holdHours,
+    soakHours: Number.isFinite(v)
+      ? Math.max(v, AUTO_FLOOR.soakHours)
+      : AUTO_FLOOR.soakHours,
   };
 }
 
@@ -221,11 +245,12 @@ export function autoRule(block) {
  *        in-progress | stale | done | failed | superseded
  * Only `approved` lets a Promoter start. Only `in-progress` lets the guard admit
  * a publish command. With `auto` (autoRule) and no owner reply, a public-beta READY line is the
- * approval (`mode: 'auto'`): `waiting` until `auto.holdHours` after it.
+ * approval (`mode: 'auto'`): `waiting` until `auto.soakHours` after it, and `superseded` when a
+ * newer READY build has finished its soak too (D2).
  */
 export function evaluate(
   events,
-  {action, build, now = Date.now(), auto = null},
+  {action, build, now = Date.now(), auto = null, inner = false},
 ) {
   const b = String(build);
   const same = e => e.build === b && e.action === action;
@@ -257,20 +282,51 @@ export function evaluate(
   if (!isAuto) return res;
   const out = {...res, mode: 'auto'};
   if (res.state === 'approved') {
+    if (!inner) {
+      const newer = soakedNewer(events, {b, now, auto});
+      if (newer)
+        return {
+          ...out,
+          state: 'superseded',
+          reason: `the newer build ${newer} has also finished its ${auto.soakHours}-hour soak`,
+        };
+    }
     const hours = (now - Date.parse(ready.at)) / 36e5;
-    if (!(hours >= auto.holdHours))
+    if (!(hours >= auto.soakHours))
       return {
         ...out,
         state: 'waiting',
-        reason: `the hold window is open: ${Math.floor(hours)} of ${
-          auto.holdHours
+        reason: `the internal-beta soak is open: ${Math.floor(hours)} of ${
+          auto.soakHours
         } hours since the READY line. \`hold public-beta ${b}\` stops it`,
       };
-    out.reason = `no hold in ${auto.holdHours} hours after the READY line (auto public beta, D5 A)`;
+    out.reason = `no hold and no NOT READY in ${auto.soakHours} hours after the READY line (auto public beta, D2)`;
   } else if (res.state === 'cancelled') {
     out.reason = 'an owner hold or cancel follows the READY line';
   }
   return out;
+}
+
+/**
+ * A newer public-beta build (by number) whose own auto state is `approved` or `in-progress`, so
+ * its soak ended clean. → its build number, or null. Only an auto evaluation calls it.
+ */
+function soakedNewer(events, {b, now, auto}) {
+  const seen = new Set();
+  for (const e of events) {
+    if (e.kind !== 'ready' || e.action !== 'public-beta') continue;
+    if (!(Number(e.build) > Number(b)) || seen.has(e.build)) continue;
+    seen.add(e.build);
+    const r = evaluate(events, {
+      action: 'public-beta',
+      build: e.build,
+      now,
+      auto,
+      inner: true,
+    });
+    if (['approved', 'in-progress'].includes(r.state)) return e.build;
+  }
+  return null;
 }
 
 /** The part of evaluate() after the approval is known. */
@@ -472,8 +528,104 @@ export function weeklyRule(block) {
     cleanDays: n('cleanDays'),
     noticeHours: n('noticeHours'),
     minDaysBetweenStarts: n('minDaysBetweenStarts'),
+    slot: slotRule(block.slot),
   };
 }
+
+/** The weekly slot of a policy `slot` object: a bad or missing field takes DEFAULT_SLOT's. */
+export function slotRule(raw) {
+  const r = raw && typeof raw === 'object' ? raw : {};
+  const weekday = String(r.weekday || '').toLowerCase();
+  const time = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(r.time || ''))
+    ? r.time
+    : DEFAULT_SLOT.time;
+  let timeZone = DEFAULT_SLOT.timeZone;
+  try {
+    if (r.timeZone) {
+      Intl.DateTimeFormat('en-US', {timeZone: r.timeZone}).resolvedOptions();
+      timeZone = r.timeZone;
+    }
+  } catch {
+    timeZone = DEFAULT_SLOT.timeZone;
+  }
+  const w = Number(r.windowHours);
+  return {
+    weekday: WEEKDAYS.includes(weekday) ? weekday : DEFAULT_SLOT.weekday,
+    time,
+    timeZone,
+    windowHours:
+      Number.isFinite(w) && w >= 1
+        ? Math.min(w, DEFAULT_SLOT.windowHours)
+        : DEFAULT_SLOT.windowHours,
+  };
+}
+
+// The local wall clock of instant t in a time zone, as numbers.
+function wallClock(timeZone, t) {
+  const f = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+  const p = Object.fromEntries(
+    f.formatToParts(new Date(t)).map(x => [x.type, x.value]),
+  );
+  return {
+    y: Number(p.year),
+    m: Number(p.month) - 1,
+    d: Number(p.day),
+    hh: Number(p.hour) % 24,
+    mm: Number(p.minute),
+    ss: Number(p.second),
+  };
+}
+
+// The instant of a local wall-clock time in a time zone (daylight saving time included).
+function zonedInstant(timeZone, y, m, d, hh, mm) {
+  const want = Date.UTC(y, m, d, hh, mm);
+  const offset = t => {
+    const w = wallClock(timeZone, t);
+    return (
+      Date.UTC(w.y, w.m, w.d, w.hh, w.mm, w.ss) - Math.floor(t / 1e3) * 1e3
+    );
+  };
+  let t = want - offset(want);
+  t = want - offset(t);
+  return t;
+}
+
+/**
+ * The slot that weekly production works toward at `now`: the first slot instant whose window
+ * (`windowHours` after it) has not ended. → epoch ms.
+ */
+export function slotAt(slot, now = Date.now()) {
+  const s = slotRule(slot);
+  const [hh, mm] = s.time.split(':').map(Number);
+  const target = WEEKDAYS.indexOf(s.weekday);
+  const today = wallClock(s.timeZone, now);
+  const base = Date.UTC(today.y, today.m, today.d);
+  for (let k = -8; k <= 8; k++) {
+    const day = new Date(base + k * 864e5);
+    if (day.getUTCDay() !== target) continue;
+    const at = zonedInstant(
+      s.timeZone,
+      day.getUTCFullYear(),
+      day.getUTCMonth(),
+      day.getUTCDate(),
+      hh,
+      mm,
+    );
+    if (at + s.windowHours * 36e5 > now) return at;
+  }
+  throw new Error('no weekly slot in 8 days');
+}
+
+const iso = t => new Date(t).toISOString();
 
 /**
  * The `hold prod` (no number) that holds build `b`, or null. A hold ends only for the builds up
@@ -504,9 +656,10 @@ function prodHold(events, b) {
  * The state of the weekly production start of one public-beta build.
  * → {state, reason, mode: 'weekly', ready?, beta?, approval?, started?}
  * state: no-ready | voided | no-public-beta | done | superseded | cancelled | held |
- *        soaking | spacing | notice-due | notice | failed | stale | in-progress |
- *        expired | approved
- * `notice-due` = post the PLANNED line now; `approved` = the Promoter may start.
+ *        soaking | spacing | slot | notice-due | notice | failed | stale | in-progress |
+ *        approved
+ * `notice-due` = post the PLANNED line now; `slot` = wait for the notice window or the slot;
+ * `approved` = the Promoter may start (inside the slot window only).
  * `approval` is the PLANNED line: the approval file names its id.
  */
 export function evaluateWeekly(events, {build, rule, now = Date.now()}) {
@@ -571,12 +724,17 @@ export function evaluateWeekly(events, {build, rule, now = Date.now()}) {
       `the owner replied hold prod (${hold.url}); an owner \`go prod <build>\` after it ends the hold`,
       {ready, beta},
     );
-  const days = (now - Date.parse(beta.at)) / 864e5;
+  // D2: the clock is read at the slot, so the notice and the start pick the same build.
+  const slot = slotAt(rule.slot, now);
+  const slotIso = iso(slot);
+  const days = (slot - Date.parse(beta.at)) / 864e5;
   if (!(days >= rule.cleanDays))
     return out(
       'soaking',
-      `public beta ${b} is ${Math.floor(days)} of ${rule.cleanDays} days old`,
-      {ready, beta},
+      `public beta ${b} will be ${Math.max(0, Math.floor(days * 24))} of ${
+        rule.cleanDays * 24
+      } hours old at the slot ${slotIso}`,
+      {ready, beta, slot: slotIso},
     );
   const planned = events
     .filter(
@@ -597,17 +755,22 @@ export function evaluateWeekly(events, {build, rule, now = Date.now()}) {
         e.build !== b,
     )
     .pop();
+  // One start a slot: a start in the last slot window does not block this slot, even when it
+  // came late in that window.
   if (
     otherStart &&
-    (now - Date.parse(otherStart.at)) / 864e5 < rule.minDaysBetweenStarts
+    (slot - Date.parse(otherStart.at)) / 36e5 <
+      rule.minDaysBetweenStarts * 24 - rule.slot.windowHours
   )
     return out(
       'spacing',
-      `production ${otherStart.build} started less than ${rule.minDaysBetweenStarts} days ago`,
-      {ready, beta},
+      `production ${otherStart.build} started less than ${rule.minDaysBetweenStarts} days before the slot ${slotIso}`,
+      {ready, beta, slot: slotIso},
     );
+  const opens = slot - Math.max(rule.cleanDays * 24, rule.noticeHours) * 36e5;
+  const closes = slot - rule.noticeHours * 36e5;
   if (!planned)
-    return out('notice-due', `post the PLANNED notice for ${b}`, {ready, beta});
+    return noticeState(out, {b, now, opens, closes, slotIso, ready, beta});
   const steps = events.filter(
     e =>
       e.kind === 'promotion' &&
@@ -617,7 +780,7 @@ export function evaluateWeekly(events, {build, rule, now = Date.now()}) {
       after(e, planned.at),
   );
   const last = steps[steps.length - 1];
-  const more = {ready, beta, approval: planned};
+  const more = {ready, beta, approval: planned, slot: slotIso};
   if (last && last.state === 'FAILED')
     return out(
       'failed',
@@ -640,6 +803,11 @@ export function evaluateWeekly(events, {build, rule, now = Date.now()}) {
       started: last,
     });
   }
+  // A notice counts only for the slot of its own notice window.
+  if (Date.parse(planned.at) < opens)
+    return noticeState(out, {b, now, opens, closes, slotIso, ready, beta});
+  if (now < slot)
+    return out('slot', `the ramp of ${b} waits for the slot ${slotIso}`, more);
   const hours = (now - Date.parse(planned.at)) / 36e5;
   if (hours < rule.noticeHours)
     return out(
@@ -647,17 +815,31 @@ export function evaluateWeekly(events, {build, rule, now = Date.now()}) {
       `the notice is ${Math.floor(hours)} of ${rule.noticeHours} hours old`,
       more,
     );
-  if (hours / 24 > MAX_AGE_DAYS)
-    return out(
-      'notice-due',
-      `the notice is older than ${MAX_AGE_DAYS} days: post a new one`,
-      {ready, beta},
-    );
   return out(
     'approved',
-    'weekly production: the clean public beta may start its ramp',
+    `weekly production: the slot ${slotIso} is open, and the clean public beta may start its ramp`,
     more,
   );
+}
+
+/** The state when this slot has no notice yet: too early, due, or too late. */
+function noticeState(out, {b, now, opens, closes, slotIso, ready, beta}) {
+  const more = {ready, beta, slot: slotIso};
+  if (now < opens)
+    return out(
+      'slot',
+      `the notice window for the slot ${slotIso} opens at ${iso(opens)}`,
+      more,
+    );
+  if (now > closes)
+    return out(
+      'slot',
+      `the notice window for the slot ${slotIso} closed at ${iso(
+        closes,
+      )}: the notice needs its hours, so ${b} waits for the next slot`,
+      more,
+    );
+  return out('notice-due', `post the PLANNED notice for ${b}`, more);
 }
 
 /** The build that weekly production looks at: the newest public beta with a DONE line. */
@@ -674,12 +856,13 @@ export function weeklyBuild(events) {
 }
 
 /**
- * The newest build that is `cleanDays` old as a public beta, and its weekly state.
+ * The newest build that is `cleanDays` old as a public beta at the slot, and its weekly state.
  * Weekly production takes the newest such build and no older one: when that build is held
  * or cancelled, no production starts this week.
  */
 export function weeklyCandidate(events, {rule, now = Date.now()}) {
   if (!rule) return null;
+  const slot = slotAt(rule.slot, now);
   const done = events
     .filter(
       e =>
@@ -687,7 +870,7 @@ export function weeklyCandidate(events, {rule, now = Date.now()}) {
         e.state === 'DONE' &&
         e.action === 'public-beta',
     )
-    .filter(e => (now - Date.parse(e.at)) / 864e5 >= rule.cleanDays)
+    .filter(e => (slot - Date.parse(e.at)) / 864e5 >= rule.cleanDays)
     .sort((a, b) => Number(b.build) - Number(a.build));
   const pick = done[0];
   if (!pick) {

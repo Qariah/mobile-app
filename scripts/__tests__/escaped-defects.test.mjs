@@ -9,6 +9,7 @@ import {
   buildsIn,
   escapedDefects,
   formatReport,
+  isRecordsItem,
   trustedBuilds,
 } from '../lib/escaped-defects.mjs';
 import {parseEvents} from '../lib/promotion-approval.mjs';
@@ -99,6 +100,34 @@ test('escapedDefects: the fixture gives two escapes and the right skips', () => 
   assert.equal(skipped.outOfWindow, 1); // #808, before --since
 });
 
+test('escapedDefects: a work order that names a READY build is a defect only when it is a bug', () => {
+  const events = parseEvents(read('comments.json'), {owner: 'omar-zarka'});
+  const trusted = trustedBuilds({events, rollout: read('rollout.json')});
+  const issue = (number, labels) => ({
+    number,
+    title: 'Test the storage screen on 3.2.3 (3900)',
+    body: 'Build 3900 is on the test devices.',
+    created_at: '2026-11-03T10:00:00Z',
+    state: 'closed',
+    labels: labels.map(name => ({name})),
+    html_url: `https://github.com/omar-zarka/qariah-v2/issues/${number}`,
+  });
+  const {escaped, skipped} = escapedDefects({
+    issues: [
+      issue(901, ['work-order']),
+      issue(902, ['bug']),
+      issue(903, ['bug', 'work-order']), // an adopted defect
+    ],
+    trusted,
+    since: '2026-10-20T00:00:00Z',
+  });
+  assert.deepEqual(
+    escaped.map(e => e.number),
+    [902, 903],
+  );
+  assert.equal(skipped.notDefect, 1);
+});
+
 test('escapedDefects: --until bounds the window', () => {
   const events = parseEvents(read('comments.json'), {owner: 'omar-zarka'});
   const trusted = trustedBuilds({events, rollout: read('rollout.json')});
@@ -112,6 +141,51 @@ test('escapedDefects: --until bounds the window', () => {
     escaped.map(e => e.number),
     [801],
   );
+});
+
+// Thread retro 2026-12-13, lesson 23: the run of 2026-12-13 counted #1527 and
+// #1598 (records items that name a READY build) as escaped defects. @ai
+test('isRecordsItem: a records: or Watch public beta title', () => {
+  assert.equal(isRecordsItem('records: watch public beta 5534'), true);
+  assert.equal(
+    isRecordsItem('Watch public beta 3.2.5 (5477) in active-rollout.json'),
+    true,
+  );
+  assert.equal(isRecordsItem('  RECORDS: thread retro'), true);
+  assert.equal(isRecordsItem('watch public beta 5534'), true);
+  assert.equal(isRecordsItem('Crash in build 5477 after records: sync'), false);
+  assert.equal(isRecordsItem('Watch the public beta crash on 5477'), false);
+  assert.equal(isRecordsItem('Records screen freezes on 3.2.5 (5477)'), false);
+  assert.equal(isRecordsItem(''), false);
+  assert.equal(isRecordsItem(undefined), false);
+});
+
+test('escapedDefects: a records item that names a READY build is not a defect', () => {
+  const events = parseEvents(read('comments.json'), {owner: 'omar-zarka'});
+  const trusted = trustedBuilds({events, rollout: read('rollout.json')});
+  const issue = (number, title) => ({
+    number,
+    title,
+    body: '',
+    labels: [{name: 'work-order'}, {name: 'bug'}], // only the title can skip it
+    state: 'closed',
+    created_at: '2026-11-03T12:00:00Z',
+    html_url: `https://github.com/omar-zarka/qariah-v2/issues/${number}`,
+  });
+  const {escaped, skipped} = escapedDefects({
+    issues: [
+      issue(1527, 'Watch public beta 3.2.5 (3900) in active-rollout.json'),
+      issue(1598, 'records: watch public beta build 3900'),
+      issue(1599, 'Player stops on 3.2.5 (3900)'),
+    ],
+    trusted,
+    since: '2026-10-20T00:00:00Z',
+  });
+  assert.deepEqual(
+    escaped.map(e => e.number),
+    [1599],
+  );
+  assert.equal(skipped.notDefect, 2);
 });
 
 test('formatReport: the summary line, one line per issue, the skips', () => {

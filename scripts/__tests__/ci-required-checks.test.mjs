@@ -48,9 +48,10 @@ function pullRequestJobs() {
 
 test('each required check name is the name of one pull-request job', () => {
   const contexts = requiredContexts();
+  // #1843: lint.yml and test.yml no longer run on a pull request; the job of
+  // qariah-checks.yml runs their TypeScript and Jest steps.
   assert.deepEqual(contexts, [
-    'TypeScript, duplicate keys, Qariah-owned ESLint, branding (blocking); Prettier, full ESLint (advisory)',
-    'Jest',
+    'Qariah checks (duplicate keys, Qariah-owned ESLint, branding, script tests; Jest and TypeScript on a PR)',
   ]);
   const jobs = pullRequestJobs();
   for (const name of contexts) {
@@ -69,18 +70,57 @@ test('main-check.yml calls each gate workflow on the qariah-main head', () => {
   }
 });
 
-test('the pipeline counts Qariah checks as a required gate', () => {
+test('the pipeline requires each workflow that runs on a PR into qariah-main and holds a blocking step', () => {
   const policy = JSON.parse(read('docs/operations/auto-sprint-policy.json'));
-  const doc = yaml.load(read('.github/workflows/qariah-checks.yml'));
-  assert.ok(policy.adopt.requiredWorkflows.includes(doc.name));
-  for (const wf of ['Lint & Typecheck', 'Test']) {
-    assert.ok(policy.adopt.requiredWorkflows.includes(wf), wf);
-  }
+  const required = policy.adopt.requiredWorkflows;
+  const name = f => yaml.load(read(`.github/workflows/${f}`)).name;
+  for (const f of ['qariah-checks.yml', 'pr-contract.yml'])
+    assert.ok(required.includes(name(f)), f);
+  // A required workflow that no longer runs on a pull request would hold every PR
+  // ("the gate did not start").
+  const prWorkflows = new Set(pullRequestJobs().map(j => j.workflow));
+  for (const wf of required) assert.ok(prWorkflows.has(wf), wf);
+  for (const f of ['test.yml', 'lint.yml'])
+    assert.ok(!required.includes(name(f)), f);
+  // check-ci-health.mjs still watches Test and Lint & Typecheck (release-line pushes).
+  for (const wf of ['Lint & Typecheck', 'Test', ...required])
+    assert.ok(policy.adopt.healthWorkflows.includes(wf), wf);
 });
 
-test('qariah-checks.yml has the triggers of lint.yml and test.yml', () => {
+test('qariah-checks.yml has the triggers of lint.yml and test.yml, and the pull request', () => {
   const on = f => yaml.load(read(`.github/workflows/${f}`)).on;
-  const qariah = on('qariah-checks.yml');
-  assert.deepEqual(qariah, on('lint.yml'));
-  assert.deepEqual(qariah, on('test.yml'));
+  const {pull_request: pr, ...rest} = on('qariah-checks.yml');
+  assert.deepEqual(rest, on('lint.yml'));
+  assert.deepEqual(rest, on('test.yml'));
+  assert.equal(on('lint.yml').pull_request, undefined);
+  assert.equal(on('test.yml').pull_request, undefined);
+  assert.deepEqual(pr.branches, ['qariah-main', 'release/**', 'hotfix/**']);
+  assert.deepEqual(pr['paths-ignore'], on('lint.yml').push['paths-ignore']);
+});
+
+// #1843: on a pull request, the one job of qariah-checks.yml runs the Jest step of
+// test.yml and the TypeScript step of lint.yml through ci-local.mjs, after the scope
+// step, and only on a pull request (Main check and a release push run test.yml and
+// lint.yml themselves).
+test('qariah-checks.yml runs Jest and TypeScript on a pull request through ci-local.mjs', () => {
+  const doc = yaml.load(read('.github/workflows/qariah-checks.yml'));
+  const steps = doc.jobs.qariah.steps;
+  const at = n => steps.findIndex(s => s.name === n);
+  const scope = at('Scope of the change');
+  assert.ok(scope > 0);
+  assert.equal(steps[scope].id, 'scope');
+  assert.equal(doc.jobs.qariah.steps[0].with['fetch-depth'], 2);
+  for (const [n, only] of [
+    ['TypeScript (the TypeScript step of lint.yml)', 'TypeScript'],
+    ['Jest (the Jest step of test.yml)', 'Jest'],
+  ]) {
+    const s = steps[at(n)];
+    assert.ok(s, n);
+    assert.ok(at(n) > scope, n);
+    assert.equal(s.run, `node scripts/ci-local.mjs --pr --only=${only}`);
+    assert.match(s.if, /github\.event_name == 'pull_request'/);
+    assert.match(s.if, /steps\.scope\.outputs\.run != 'false'/);
+  }
+  // The Node 22 step stays the last pair: no step after it changes the Node version.
+  assert.equal(steps.at(-1).name, 'Support-mail tests on Node 22');
 });

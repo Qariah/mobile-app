@@ -15,6 +15,8 @@
 // is $TMPDIR, else /tmp: the Node form of `mktemp -d`). The fake home holds a git origin,
 // a main checkout, the detached task tree and the live task folder. The scripts find them
 // through $HOME, so no test reads or changes the real task tree or the real live folder.
+// Each fake home also has a stub `gh` (QARIAH_TASK_SYNC_GH): the warning on the Daily card
+// for a live copy with local edits (#1650, lesson 16) goes to the stub, never to GitHub.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync, spawnSync} from 'node:child_process';
@@ -80,6 +82,13 @@ const skill = (task, v) =>
 function fakeHome() {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'task-sync-')));
   const home = join(base, 'home');
+  // @ai The stub gh: each call appends its arguments (NUL after each) and a 0x1e mark.
+  const ghStub = join(base, 'gh-stub.sh');
+  writeFileSync(
+    ghStub,
+    '#!/usr/bin/env bash\nfor a in "$@"; do printf \'%s\\0\' "$a"; done >>"$GH_STUB_LOG"\nprintf \'\\036\' >>"$GH_STUB_LOG"\nexit "${GH_STUB_EXIT:-0}"\n',
+  );
+  chmodSync(ghStub, 0o755);
   const origin = join(base, 'origin.git');
   const seed = join(base, 'seed');
   mkdirSync(home, {recursive: true});
@@ -119,13 +128,22 @@ function fakeHome() {
     'qariah-daily-triage-fix-loop': 'v2',
     'qariah-daily-auto-sprint': 'v2',
   });
-  const env = {...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: '1'};
+  const env = {
+    ...process.env,
+    HOME: home,
+    GIT_CONFIG_NOSYSTEM: '1',
+    QARIAH_TASK_SYNC_GH: ghStub,
+    GH_STUB_LOG: join(base, 'gh-calls.log'),
+  };
   for (const k of [
     'QARIAH_TASKS_TREE',
     'QARIAH_LIVE_TASKS_DIR',
     'CLAUDE_CONFIG_DIR',
     'CLAUDE_CODE_REMOTE',
     'QARIAH_RUN_STATE_DIR',
+    'QARIAH_REPO',
+    'GH_REPO',
+    'GH_STUB_EXIT',
   ])
     delete env[k];
   return {
@@ -153,6 +171,18 @@ function push(seed, versions) {
 
 const liveText = (f, t) => readFileSync(join(f.live, t, 'SKILL.md'), 'utf8');
 
+/** The calls of the stub gh: [[arg, …], …]. @ai */
+function ghCalls(f) {
+  const log = f.env.GH_STUB_LOG;
+  if (!existsSync(log)) return [];
+  return readFileSync(log, 'utf8')
+    .split('\u001e')
+    .filter(Boolean)
+    .map(c => c.split('\0').slice(0, -1));
+}
+/** The comment body of one stub call (`-f body=…`). */
+const bodyOf = call => (call.find(a => a.startsWith('body=')) || '').slice(5);
+
 function runSync(f, task = 'drafts', extraEnv = {}) {
   const r = spawnSync(
     'bash',
@@ -175,6 +205,9 @@ test('--run-start: moves the tree, syncs the changed files, keeps a backup, writ
     const r = runSync(f);
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.last, 'tasks=synced', r.stdout);
+    // v1 is a committed version: a repo update is not a local edit, so no warning.
+    assert.deepEqual(ghCalls(f), [], 'no warning for a repo update');
+    assert.doesNotMatch(r.stdout, /local edits/);
     assert.equal(
       git(f.tree, 'rev-parse', 'HEAD'),
       head,
@@ -293,6 +326,25 @@ test('--check: a live edit is a DRIFT line; the next --run-start repairs it and 
       .map(n => join(f.state, 'task-backups', n, 'qariah-promoter', 'SKILL.md'))
       .filter(existsSync);
     assert.equal(readFileSync(saved[0], 'utf8'), 'edited in the app\n');
+    // @ai #1650 lesson 16: one warning on the Daily card, with the task and the backup path.
+    const calls = ghCalls(f);
+    assert.equal(calls.length, 1, JSON.stringify(calls));
+    assert.deepEqual(calls[0].slice(0, 4), [
+      'api',
+      '-X',
+      'POST',
+      'repos/omar-zarka/qariah-v2/issues/510/comments',
+    ]);
+    const body = bodyOf(calls[0]);
+    assert.match(body, /the run start of `autoSprint` replaced a live/);
+    assert.ok(
+      body.includes(
+        `\`qariah-promoter\`: the replaced file is saved at \`${saved[0]}\``,
+      ),
+      body,
+    );
+    assert.match(r.stdout, /WARN the live copy had local edits/);
+    assert.match(r.stdout, /posted a warning on #510: .*\(qariah-promoter\)/);
   } finally {
     f.cleanup();
   }
@@ -536,6 +588,12 @@ test('--run-start: only the newest 5 backup folders stay; with no --state-file n
     });
     assert.equal(n.status, 0);
     assert.match(n.stdout, /qariah-promoter .*\n.*was NOT saved/);
+    const calls = ghCalls(f);
+    assert.equal(calls.length, 1, JSON.stringify(calls));
+    assert.match(
+      bodyOf(calls[0]),
+      /`qariah-promoter`: the replaced file was NOT saved/,
+    );
     assert.equal(
       liveText(f, 'qariah-promoter'),
       skill('qariah-promoter', 'v1'),
@@ -574,6 +632,55 @@ test('--run-start: a commit in the task tree that is not on origin/qariah-main �
       true,
       'not touched',
     );
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('--run-start: a failed warning goes to stderr, and the run start goes on (@ai #1650)', () => {
+  const f = fakeHome();
+  try {
+    runSync(f);
+    put(join(f.live, 'qariah-dispatcher', 'SKILL.md'), 'not ours to sync\n');
+    put(join(f.live, 'qariah-promoter', 'SKILL.md'), 'edited in the app\n');
+    const r = runSync(f, 'drafts', {GH_STUB_EXIT: '1'});
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.last, 'tasks=drift', r.stdout); // the dispatcher has no tracked copy here
+    assert.equal(
+      liveText(f, 'qariah-promoter'),
+      skill('qariah-promoter', 'v1'),
+    );
+    assert.match(r.stderr, /WARN the warning on #510 failed/);
+    assert.match(r.stderr, /`qariah-promoter`: the replaced file is saved at/);
+    // A copy that was not replaced is not in the warning.
+    assert.doesNotMatch(r.stderr, /`qariah-dispatcher`/);
+    assert.equal(ghCalls(f).length, 1, 'one try, no retry');
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('--run-start: an older committed version in the live folder is not a local edit (@ai #1650)', () => {
+  const f = fakeHome();
+  try {
+    push(f.seed, {'qariah-promoter': 'v2'});
+    push(f.seed, {'qariah-promoter': 'v3'});
+    // The live promoter is v1: an old committed version, written by an earlier sync.
+    const r = runSync(f);
+    assert.equal(r.last, 'tasks=synced', r.stdout);
+    assert.equal(
+      liveText(f, 'qariah-promoter'),
+      skill('qariah-promoter', 'v3'),
+    );
+    // A person copies v2 back by hand: still a committed version.
+    put(
+      join(f.live, 'qariah-promoter', 'SKILL.md'),
+      skill('qariah-promoter', 'v2'),
+    );
+    const r2 = runSync(f);
+    assert.equal(r2.last, 'tasks=synced', r2.stdout);
+    assert.deepEqual(ghCalls(f), []);
+    assert.doesNotMatch(r.stdout + r2.stdout, /local edits/);
   } finally {
     f.cleanup();
   }

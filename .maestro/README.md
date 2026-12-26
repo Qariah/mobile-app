@@ -11,9 +11,20 @@ export PATH="$HOME/.maestro/bin:$HOME/Library/Android/sdk/platform-tools:$PATH"
 # Lock the device (see "Device contention" below) — always for automated runs. Name the serial
 # twice: to the lock and to Maestro (Maestro does not read ANDROID_SERIAL).
 S=8BNX1CU9Z   # Pixel 3; the Samsung A10s is R9AR20A7FPJ; `adb devices` lists the rest
-scripts/with-device-lock.sh --serial=$S --label="smoke" -- maestro --device $S test .maestro/flows/smoke/
+# Automated runs: each flow under a time limit (15 min, --minutes). A flow that passed every
+# step and then hangs is stopped and kept as PASS ("then hung"); the run goes on. Evidence and
+# <prefix>summary.json in --out.
+scripts/with-device-lock.sh --serial=$S --label="smoke" -- node scripts/maestro-flows.mjs --device=$S --out=<dir> .maestro/flows/smoke/
+# By hand, one flow:
 scripts/with-device-lock.sh --serial=$S --label="smoke" -- maestro --device $S test .maestro/flows/smoke/00-launch.yaml
 ```
+
+`scripts/maestro-flows.mjs` (thread retro 2026-12-13, lesson 12) runs one `maestro test` for each
+flow, in its own process group. At the limit it stops the group (TERM, then KILL after 10 s). It
+counts the top-level status lines of the output (`... COMPLETED`, `SKIPPED`, `WARNED`) against
+the top-level commands of the flow file: all of them and no `FAILED` line means the flow passed
+every step. On 2026-12-05 Maestro passed every step of `clear-cache-replay` on the A10s and then
+hung at its exit (`NoSuchFileException` in `DebugLogStore.finalizeRun`); the train waited 1.5 h.
 
 The Samsung A10s (32-bit only) needs an `armeabi-v7a` build: `SIDELOAD_ARCHS=armeabi-v7a bash scripts/android-archive.sh --lab`.
 Smoke passed 4 of 4 on it on 2026-10-26 (`planning/samsung-a10s-device-plan.md`).
@@ -102,6 +113,7 @@ The first full run was on the Pixel 3 `8BNX1CU9Z` on 2026-06-30 (smoke 4/4, regr
   - `settings/theme` (SET-02), `collection/collection-grid` (FLG-01), `search/search-results` (SRC-01), `search/browse-all` (LST-04).
   - `settings/settings-subscreens` (SET-01). Platform-safe since Sprint 46 (TECH_DEBT #259): wildcard row selectors, and a tap on the Settings header "Back" control instead of the Android-only `back` command.
   - `mushaf/mushaf-open-reader` (MSH-01) and `mushaf/mushaf-session-restore` (UPG-04 step 4). Since Sprint 46 both open Mushaf Settings by `id: mushaf-settings-button`, so they pass on iOS too. The old text selector failed on iOS.
+  - `mushaf/options-sheet-close` (MSH-13, #1874, 2026-12-21). It closes the Mushaf play options sheet with a range picker open: a swipe down from the title, then a tap on the dimmed strip. It also taps a verse with a small movement (#1875). The surah list step runs on iOS only, because on Android that list does not scroll. PASS with the fix on the iPhone 17 Pro simulator (iOS 27.2) and on the emulator `qariah_pixel_7`; it fails at the first swipe without the fix on both.
   - `player/queue-remove` (PLY-06, TECH_DEBT #258, new in Sprint 46). It plays one surah from a one-item playlist, opens the queue, checks that the ✕ `queue-remove-0` shows, and taps it (the only-track path, #237). The full player and the mini player then close. **Android only for the queue steps:** on iOS the full player sheet is one a11y element, so the flow runs only its setup there; check the queue ✕ on iOS by hand (PLY-06).
   - `player/playlist-session-restore` (UPG-04, TECH_DEBT #271, 2026-10-18). It plays a surah from a playlist, kills the app, relaunches it and taps Play; on Android it waits for the full-player time to pass 0:35 (a 0:15 check passed on the defective build when the pause came late). It fails on the stock 2579 build and passes with the fix on the `qariah_pixel_7` emulator. On iOS it runs the path but cannot read the time (the full player sheet is one a11y element), and it taps the first Browse All cell by point because iOS merges that grid into one element.
   - **New in Sprint 48 (post-sprint Step 6.5, 2026-10-20, build 3.2.2 (3356)):** `listen/newly-added` (LST-06) and `settings/notifications` (NTF-01). The Sprint 48 Tier 2 run (smoke 4/4 and regression 9/9 on the emulator and on the iPhone 16 Pro simulator, iOS 18.2) came before them. Both new flows PASS on the emulator `qariah_pixel_7` (API 34, release APK) and on the iPhone 16 Pro simulator (iOS 18.2, Release build), all from `86cb24f8`. The Android `listen/newly-added` run passed after an emulator reboot (see "Slow emulator" below).
@@ -136,3 +148,39 @@ The flows fall back to text / point selectors today. Add stable `testID`s to mak
 - **Done in Sprint 48:** `newly-added-recitations-row`, `recitation-card` (each Newly Added card), `notification-switch-<type>` (the 5 switches of Settings → Notifications), `notifications-permission-banner` and `notifications-permission-button`.
 - **Settings index rows** (Sprint 48 follow-up) → `settings/notifications` finds the Notifications row by its English description (`.*Choose the notifications you get.*`), because the rows of the upstream `app/(tabs)/(d.settings)/index.tsx` have no `testID`. A `testID` on the Qariah row (`components/settings/notificationsSettingsItem.ts` → for example `settings-row-notifications`) would make the flow work in Arabic too.
 - **recitation card content** (Sprint 48 follow-up) → `listen/newly-added` parses the English accessibility label of the card to learn the surah and the reciter (`subflows/recitation-card-label.js`). A `testID` on the card's surah and reciter texts (or the recitation key in the card `testID`) would remove the English parse and let the flow run in Arabic.
+
+<!-- @ai Upstream's README, kept beside Qariah's (Steward merge 2026-12-11). -->
+## Upstream's simulator flows (`flows/*.yaml`, `upgrade/`, `common/`)
+
+Run in CI by `.github/workflows/sim-builds.yml` on an iOS simulator, against a
+Release simulator build (no Metro). Start a run from the Actions tab, with
+`gh workflow run sim-builds.yml -f ref=<ref> [-f upgrade_from=<older ref>]`,
+or by adding the `sim-qa` label to a PR into `main`. Screenshots are in the
+run's `qa-output` artifact.
+
+- `flows/*.yaml`: each runs on a clean install of the build.
+- `upgrade/<case>/before.yaml` and `after.yaml`: run only with an older build
+  (`upgrade_from`, or the PR's base). `before` runs on the old build, then the
+  new build is installed over it, keeping its data, and `after` runs.
+- `common/`: shared steps.
+
+The app has no testIDs, so flows match visible text. Spots without a label
+(the mushaf settings icon on iOS 26, verses on the Skia canvas) are tapped by
+screen position, measured on an iPhone 17 Pro.
+
+To iterate on flows without rebuilding, pass `-f builds_from_run=<run id>` to
+reuse an earlier run's builds.
+
+### Running locally (upstream)
+
+`scripts/qa-local.sh` runs the same flows on a simulator on this Mac:
+
+- `scripts/qa-local.sh <ref> [--upgrade-from <older ref>]` builds Release
+  simulator apps here (no Metro), then runs the flows. Builds are cached by
+  commit under `~/Library/Caches/bayaan-qa-local`, so a second run of the same
+  ref goes straight to the flows.
+- `scripts/qa-local.sh --from-run <run id>` downloads the apps from a CI run
+  that built them, and skips the build.
+
+It needs Xcode, CocoaPods, jq, gh and Maestro. It works around two Xcode 27
+issues (pods targeting iOS < 15, and a Swift 6.3 error in expo-modules-jsi).

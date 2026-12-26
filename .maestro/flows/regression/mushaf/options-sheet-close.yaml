@@ -1,0 +1,100 @@
+# @ai
+# MSH-13 (#1874, #1875, #1905): the Mushaf play options sheet closes while a range picker is open,
+# and the list of the picker scrolls.
+# Before the fix, the open picker turned off the sheet's drag and the sheet reached the status bar,
+# so a swipe down and a tap above the sheet both did nothing (builds 3774 and 5534).
+# Run on a phone (portrait). The points are a share of the window, so that they fit each phone:
+#   50%,17%  the title of the sheet;
+#   50%,8%   the dimmed strip between the status bar and the sheet;
+#   50%,45%  a verse chip in the second row of the Al-Baqarah grid.
+# Do not assert "Playback Settings" after a scroll: at the end of the list, the sheet's own scroll
+# moves the title out of view while the sheet stays open.
+appId: com.qariah.app
+tags:
+  - regression
+  - mushaf
+---
+- launchApp:
+    clearState: true
+- runFlow: ../../../subflows/skip-onboarding.yaml
+- tapOn: '.*Mushaf'
+- extendedWaitUntil:
+    visible: '.*Al-Baqarah.*'
+    timeout: 6000
+- tapOn: '.*Al-Baqarah.*'
+- extendedWaitUntil:
+    visible:
+      id: 'mushaf-settings-button'
+    timeout: 10000
+
+# 1. Picker open: a swipe down from the title closes the sheet.
+- tapOn: 'Play'
+- extendedWaitUntil:
+    visible: 'Playback Settings'
+    timeout: 8000
+- tapOn: 'Starting Verse.*'
+- waitForAnimationToEnd
+- swipe:
+    start: '50%,17%'
+    end: '50%,75%'
+    duration: 400
+- extendedWaitUntil:
+    notVisible: 'Ending Verse.*'
+    timeout: 5000
+
+# 2. Picker open: a tap on the dimmed strip closes the sheet.
+- tapOn: 'Play'
+- extendedWaitUntil:
+    visible: 'Playback Settings'
+    timeout: 8000
+- tapOn: 'Starting Verse.*'
+- waitForAnimationToEnd
+- tapOn:
+    point: '50%,8%'
+- extendedWaitUntil:
+    notVisible: 'Ending Verse.*'
+    timeout: 5000
+
+# 3. A chip tap that moves by 1% of the window (7 to 9 pt) still selects (#1875). iOS only: the
+# system starts a scroll after 10 pt there, but after 8 dp on Android, so this move can be a scroll.
+- tapOn: 'Play'
+- extendedWaitUntil:
+    visible: 'Playback Settings'
+    timeout: 8000
+- tapOn: 'Starting Verse.*'
+- waitForAnimationToEnd
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - swipe:
+          start: '50%,45%'
+          end: '50%,46%'
+          duration: 200
+      - waitForAnimationToEnd
+      - assertVisible: 'Playback Settings'
+      - assertNotVisible: '(Starting Verse, )?Al-Baqarah 2:1(, )?'
+      - tapOn: 'Starting Verse.*'
+      - waitForAnimationToEnd
+
+# 4. The surah list scrolls to An-Nas, and the sheet stays open. Before #1905, the list of an open
+# picker did not scroll at all on Android. The swipes start and end inside the list.
+# the back row of the grid; on iOS its label starts with the icon's character
+- tapOn:
+    text: '.{0,4}Al-Baqarah'
+    below: 'Starting Verse.*'
+- waitForAnimationToEnd
+- repeat:
+    times: 16
+    commands:
+      - swipe:
+          start: '50%,52%'
+          end: '50%,34%'
+          duration: 100
+- waitForAnimationToEnd
+- assertVisible: 'Ending Verse.*'
+- tapOn: '(114, )?An-Nas(,.*)?' # not An-Nasr
+- waitForAnimationToEnd
+- tapOn: '6'
+- waitForAnimationToEnd
+- assertVisible: '(Starting Verse, )?An-Nas 114:6.*'

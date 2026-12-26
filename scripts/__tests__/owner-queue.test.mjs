@@ -21,6 +21,7 @@ import {
   KINDS,
   LABEL,
   REPLY_KINDS,
+  promotionLine,
   answerBody,
   diskFloorOf,
   diskPlan,
@@ -32,7 +33,6 @@ import {
   macFreeReadings,
   defaultReply,
   dropOverlap,
-  escalationEmail,
   escalationPlan,
   fieldsOf,
   hourIn,
@@ -47,6 +47,7 @@ import {
   sortQueue,
   validateAsk,
 } from '../lib/owner-queue.mjs';
+import {ownerItem} from '../lib/unblock-pass.mjs';
 import {parseEvents} from '../lib/promotion-approval.mjs';
 import {QUEUE_KEY as JANITOR_QUEUE_KEY} from '../disk-janitor.mjs';
 
@@ -137,12 +138,22 @@ describe('validateAsk --reply-kind (#835)', () => {
   it('builds the promotion reply from the build number', () => {
     const v = validateAsk(rk({replyKind: 'promotion', build: '4487'}));
     assert.equal(v.ok, true, v.errors.join('; '));
-    assert.equal(v.fields.reply, approval('4487'));
-    assert.equal(REPLY_KINDS.promotion('3790'), approval('3790'));
+    assert.equal(v.fields.reply, REPLY_KINDS.promotion('4487'));
+    assert.equal(promotionLine('3790'), approval('3790'));
   });
-  it('builds a reply that the Promoter reads as an approval of the same build', () => {
+  it('says the go must be its own comment on the Daily card, with the link and the line (#1583)', () => {
+    const r = REPLY_KINDS.promotion('5534');
+    const [first] = r.split('\n');
+    assert.match(first, /own comment on the Daily card #510/);
+    assert.match(first, /https:\/\/github\.com\/[^/]+\/[^/]+\/issues\/510/);
+    assert.match(first, /not on this issue/);
+    assert.ok(first.includes(approval('5534')), first);
+    assert.ok(r.includes('```text\n' + approval('5534') + '\n```'), r);
+    assert.match(r, /does not count/);
+  });
+  it('builds a line that the Promoter reads as an approval of the same build', () => {
     const [e] = parseEvents(
-      [{id: 1, user: {login: 'owner'}, body: REPLY_KINDS.promotion('4487')}],
+      [{id: 1, user: {login: 'owner'}, body: promotionLine('4487')}],
       {owner: 'owner'},
     );
     assert.equal(e && e.kind, 'approve');
@@ -375,7 +386,7 @@ describe('answerBody', () => {
   });
 });
 
-describe('escalationPlan and escalationEmail', () => {
+describe('escalationPlan', () => {
   const items = [
     parseQueueIssue(issue(1, {kind: 'info', priority: 'P0'})),
     parseQueueIssue(
@@ -406,22 +417,6 @@ describe('escalationPlan and escalationEmail', () => {
     assert.equal(escalationPlan(items, {hourPT: 10}).sendBatch, true);
     assert.equal(escalationPlan(items, {hourPT: 11}).sendBatch, false);
     assert.equal(escalationPlan([items[0]], {hourPT: 9}).sendBatch, false);
-  });
-  it('writes one email with the issue links and the reply text', () => {
-    const text = escalationEmail([items[1], items[2]], {
-      repo: 'omar-zarka/qariah-v2',
-    });
-    assert.ok(text.startsWith('2 items in the owner queue need you.'));
-    assert.ok(text.includes('#2 [P0] Prod stop?'));
-    assert.ok(
-      text.includes('https://github.com/omar-zarka/qariah-v2/issues/3'),
-    );
-    assert.ok(text.includes('owner-reply: go public-beta 3790'));
-    assert.ok(
-      escalationEmail([items[1]], {repo: 'o/r'}).startsWith(
-        '1 item in the owner queue needs you.',
-      ),
-    );
   });
   it('reads the hour in the owner time zone', () => {
     assert.equal(hourIn(Date.UTC(2026, 10, 5, 17, 5)), 9); // PST: UTC-8
@@ -463,12 +458,42 @@ describe('the CLI usage exits (no GitHub call)', () => {
       const r = run(base);
       assert.equal(r.status, 0, r.stderr);
       assert.match(r.stdout, /## Reply\n\n(.*)\n/);
-      assert.equal(r.stdout.match(/## Reply\n\n(.*)\n/)[1], approval('4487'));
+      const first = r.stdout.match(/## Reply\n\n(.*)\n/)[1];
+      assert.match(first, /Daily card #510/);
+      assert.ok(first.includes(approval('4487')), first);
       assert.equal(run([...base, '--reply=x']).status, 2);
       assert.equal(
         run(base.map(a => (a === '--build=4487' ? '--build=44x' : a))).status,
         2,
       );
+    } finally {
+      rmSync(dir, {recursive: true, force: true});
+    }
+  });
+  it('files the owner item of the weekly unblock pass: its --reply has line breaks (#1692)', () => {
+    const item = ownerItem(
+      [{ref: 'TECH_DEBT #1', item: 'a row', detail: 'owner decision'}],
+      {week: '2026-12-21'},
+    );
+    assert.ok(item.reply.includes('\n'), 'the reply is one line now');
+    const dir = mkdtempSync(join(tmpdir(), 'owner-queue-'));
+    try {
+      const body = join(dir, 'body.md');
+      writeFileSync(body, item.body);
+      // The arguments that scripts/unblock-pass.mjs gives.
+      const r = run([
+        'ask',
+        '--kind=decision',
+        `--title=${item.title}`,
+        `--body-file=${body}`,
+        `--reply=${item.reply}`,
+        `--key=${item.key}`,
+        '--do=Answer each owner wait of the week with one letter',
+        '--run=triage',
+        '--dry-run',
+      ]);
+      assert.equal(r.status, 0, r.stderr);
+      assert.ok(r.stdout.includes(`## Reply\n\n${item.reply}\n`), r.stdout);
     } finally {
       rmSync(dir, {recursive: true, force: true});
     }

@@ -48,7 +48,8 @@ import {execFileSync} from 'node:child_process';
 import {readFileSync, readdirSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {changedPaths, judgePr} from './local-pr-checks.mjs';
+import {changedPaths, judgePr, readAnnotation} from './local-pr-checks.mjs';
+import {withLocalCi} from './lib/local-ci-backup.mjs';
 import {readPolicy} from './lib/auto-sprint-policy.mjs';
 import {GH_REPO, collectPages, ghApi} from './lib/triage-common.mjs';
 /* global SharedArrayBuffer, Atomics -- Node globals; the shared ESLint env is the RN app's */
@@ -117,6 +118,9 @@ export function rollupFromRest({checkRuns, workflowRuns, statuses}) {
   }
   return [
     ...[...newest.values()].map(c => ({
+      ...(c.status === 'completed' && c.conclusion === 'failure'
+        ? {id: c.id} // @ai for its annotation (a billing stop)
+        : {}),
       name: c.name,
       workflowName: c.wf,
       conclusion:
@@ -305,7 +309,12 @@ export function readPr(n, deps = restDeps) {
       statuses: (deps.api(`${c}/status`, {query: {per_page: 100}}) || {})
         .statuses,
     });
-    return {pr: again, files, rollup};
+    return {
+      pr: again,
+      files,
+      // @ai A billing stop: the `local-ci` status can stand in (owner, 2026-12-21).
+      rollup: withLocalCi(rollup, x => readAnnotation(x, deps.api)),
+    };
   }
   throw new Error(`PR #${n}: its head moved during each of 3 reads`);
 }
@@ -426,8 +435,8 @@ export function line(r) {
     r.verdict === 'merged'
       ? `: merge commit ${r.mergeCommit}`
       : r.reasons && r.reasons.length
-      ? `: ${r.reasons.join('; ')}`
-      : '';
+        ? `: ${r.reasons.join('; ')}`
+        : '';
   return `records-pr-merge: ${WORD[r.verdict]} #${r.pr}${at}${tail}`;
 }
 

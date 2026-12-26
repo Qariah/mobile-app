@@ -15,7 +15,7 @@
 // the issue. READ-ONLY. Writes nothing anywhere.
 //
 // Usage:
-//   set -a && source .env.local && set +a
+//   settings: put ~/.claude/bin/qariah-run -C <this checkout> before each command
 //   node scripts/debug-id-lookup.mjs <uuid> [--around=<iso>] [--window=7d]
 //                                    [--reported-build=1717] [--json]
 //
@@ -110,7 +110,7 @@ async function main() {
   const P = posthogConfig();
   if (!S.token && !(P.token && P.project)) {
     console.error(
-      '❌ Need SENTRY_READ_TOKEN and/or POSTHOG_PERSONAL_API_TOKEN + POSTHOG_PROJECT_ID. Source .env.local.',
+      '❌ Need SENTRY_READ_TOKEN and/or POSTHOG_PERSONAL_API_TOKEN + POSTHOG_PROJECT_ID. Run it through ~/.claude/bin/qariah-run.',
     );
     process.exit(2);
   }

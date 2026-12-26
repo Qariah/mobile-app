@@ -40,8 +40,22 @@ jest.mock('@/services/mushaf/MushafSessionStore', () => ({
     setLastScreenWasMushaf: (v: boolean) => {
       mockSession.lastScreenWasMushaf = v;
     },
+    // @ai Qariah (#1393): no reader is open in these tests.
+    skipReaderRestore: () => {
+      mockSession.lastScreenWasMushaf = false;
+    },
     getLastReadPage: () => mockSession.lastReadPage,
   },
+}));
+// @ai Qariah (#301): the launch guard keeps its mark in the 'analytics' MMKV
+// store. The store outlives a launch, as on a device.
+const mockGuardStore = new Map<string, unknown>();
+jest.mock('react-native-mmkv', () => ({
+  createMMKV: () => ({
+    getBoolean: (k: string) => mockGuardStore.get(k) as boolean | undefined,
+    set: (k: string, v: unknown) => mockGuardStore.set(k, v),
+    remove: (k: string) => mockGuardStore.delete(k),
+  }),
 }));
 // The routes read the restore of the launch from two contexts. This stand-in
 // for the Stack reads them, as the home route and the reader do.
@@ -87,6 +101,9 @@ jest.mock('@/i18n', () => ({
 }));
 jest.mock('@/i18n/fonts', () => ({uiFontFiles: {}}));
 jest.mock('@/i18n/language', () => ({bootstrapDirection: () => undefined}));
+jest.mock('@/i18n/restart', () => ({
+  restartIfDirectionMismatched: () => false,
+}));
 jest.mock('@/utils/rtl', () => ({
   appDirection: 'ltr',
   appLayoutDirection: {},
@@ -98,8 +115,11 @@ jest.mock('react-native-gesture-handler', () => ({
 jest.mock('expo-system-ui', () => ({
   setBackgroundColorAsync: () => Promise.resolve(),
 }));
+// Nothing plays at launch: the root reads this before its direction check.
 jest.mock('@/services/player/store/playerStore', () => ({
-  usePlayerStore: {getState: () => ({setError: () => undefined})},
+  usePlayerStore: {
+    getState: () => ({setError: () => undefined, playback: {state: 'none'}}),
+  },
 }));
 jest.mock('@/components/ErrorBoundary', () => ({
   __esModule: true,
@@ -188,9 +208,13 @@ jest.mock('@/services/analytics/AnalyticsService', () => ({
 }));
 jest.mock('@/services/audio', () => ({ExpoAudioProvider: mockChildren}));
 // The import of a shared file does not end, so the share holds the splash.
+// An import of several files ends at once.
 jest.mock('@/store/uploadsStore', () => ({
   useUploadsStore: {
-    getState: () => ({importFile: () => new Promise(() => undefined)}),
+    getState: () => ({
+      importFile: () => new Promise(() => undefined),
+      importFiles: () => Promise.resolve([]),
+    }),
   },
 }));
 jest.mock('@/utils/toastUtils', () => ({showToast: () => undefined}));
@@ -276,6 +300,10 @@ jest.mock('@/components/player/v2/PlayerModalStack', () => ({
 
 import RootLayout from '@/app/_layout';
 import {
+  LAUNCH_SURVIVAL_MS,
+  __resetReaderLaunchGuardForTests,
+} from '@/services/mushaf/readerLaunchGuard';
+import {
   HOME_AFTER_SHOWN_MS,
   RESTORE_SAFETY_LIMIT_MS,
   SPLASH_DEADLINE_MS,
@@ -323,8 +351,17 @@ function lastScreenWasReader(page: number | null = 42): void {
   mockSession.lastReadPage = page;
 }
 
+/** A new process: the guard forgets its answer, the stores stay. */
+function relaunchProcess(): void {
+  act(() => renderer?.unmount());
+  renderer = null;
+  __resetReaderLaunchGuardForTests();
+}
+
 beforeEach(() => {
   jest.useFakeTimers();
+  mockGuardStore.clear(); // @ai Qariah (#301)
+  __resetReaderLaunchGuardForTests(); // @ai Qariah (#301)
   mockBoot.ms = 0;
   mockRouter.push.mockClear();
   mockRouter.replace.mockClear();
@@ -371,6 +408,14 @@ describe('a launch from a deep link', () => {
     expect(mockSplash.hideAsync).toHaveBeenCalledTimes(1);
   });
 
+  // @ai Qariah (#1393): else the next launch with no link opens the reader.
+  it('clears the flag for the next launch', async () => {
+    lastScreenWasReader();
+    linkingSpy.mockResolvedValue('bayaan://quran/2/255');
+    await launch();
+    expect(mockSession.lastScreenWasMushaf).toBe(false);
+  });
+
   it('restores when the read of the initial URL fails, as it did before', async () => {
     lastScreenWasReader();
     linkingSpy.mockRejectedValue(new Error('no link'));
@@ -391,6 +436,34 @@ describe('a launch that shows the onboarding', () => {
     expect(mockSession.lastScreenWasMushaf).toBe(false);
   });
 });
+
+// @ai-start Qariah (#301, #1187): the reader launch-death loop.
+describe('a launch after a launch that did not survive', () => {
+  it('opens home, not the reader, and clears the flag', async () => {
+    lastScreenWasReader(42);
+    await launch();
+    expect(mockRouter.push).toHaveBeenCalledTimes(1);
+    // The process dies with the reader open, before a stable point.
+    relaunchProcess();
+    mockRouter.push.mockClear();
+    await launch();
+    expect(mockRouter.push).not.toHaveBeenCalled();
+    expect(mockRoutes.homeHeld).toBe(false);
+    expect(mockSession.lastScreenWasMushaf).toBe(false);
+  });
+
+  it('restores as before when the previous launch survived', async () => {
+    lastScreenWasReader(42);
+    await launch();
+    await advance(LAUNCH_SURVIVAL_MS);
+    relaunchProcess();
+    mockRouter.push.mockClear();
+    await launch();
+    expect(mockRouter.push).toHaveBeenCalledTimes(1);
+    expect(mockSession.lastScreenWasMushaf).toBe(true);
+  });
+});
+// @ai-end
 
 describe('a launch that restores the reader', () => {
   it('pushes the reader once, at the last read page', async () => {
@@ -504,5 +577,21 @@ describe('a launch with a share intent', () => {
     await settle();
     expect(mockRouter.push).toHaveBeenCalledTimes(1);
     expect(mockSplash.hideAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens Uploads above the Collection home after a share of several files', async () => {
+    mockShare.hasShareIntent = true;
+    mockShare.shareIntent.files = [
+      {mimeType: 'audio/mpeg', path: 'file:///a.mp3', fileName: 'a.mp3'},
+      {mimeType: 'audio/mpeg', path: 'file:///b.mp3', fileName: 'b.mp3'},
+    ];
+    await launch();
+    await settle();
+    // Phone tabs are lazy: with the Collection tab not opened yet, a push
+    // without the anchor made Uploads the first screen of that stack, and
+    // the screen leaves its back arrow out there.
+    expect(mockRouter.push).toHaveBeenCalledWith('/collection/uploads', {
+      withAnchor: true,
+    });
   });
 });

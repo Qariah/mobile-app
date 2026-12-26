@@ -39,6 +39,11 @@
 //            A PROTECTED match of the Scope block (scripts/lib/scope-block.mjs) is a
 //            WARNING for L, not an error: L is the owner sprint (owner, 2026-12-08, D6 A).
 //
+// Before it opens the work order, it prints one WARN line when node_modules in the
+// worktree is a symlink, or when it does not match package-lock.json (a missing package,
+// or another version; scripts/lib/install-drift.mjs). The fix is `npm ci`. A warning
+// only: it never fails work-start (@ai #1650, lesson 19).
+//
 // On success it writes the issue number to <worktree>/.claude/.work-order (git ignores
 // .claude/*). The edit hook .claude/hooks/qariah-work-order.mjs reads that file.
 //
@@ -71,6 +76,7 @@ import {
   upsertWorkOrderBlock,
   validateWorkOrder,
 } from './work-lib.mjs';
+import {installCheck, installWarning} from './lib/install-drift.mjs';
 
 export const OWNER_LOGIN =
   process.env.QARIAH_OWNER_LOGIN || GH_REPO.split('/')[0];
@@ -155,6 +161,20 @@ function git(args, cwd = process.cwd()) {
     }).trim();
   } catch {
     return '';
+  }
+}
+
+/**
+ * One WARN line when node_modules is a symlink, or when it does not match
+ * package-lock.json (scripts/lib/install-drift.mjs). A warning only: it never fails
+ * work-start. @ai #1650 lesson 19: a stale install gave at least six false local failures.
+ */
+function warnInstall(top) {
+  try {
+    const line = installWarning(installCheck(top));
+    if (line) console.error(`work-start: WARN ${line}`);
+  } catch {
+    /* a warning only */
   }
 }
 
@@ -249,6 +269,7 @@ export function main(argv = process.argv.slice(2)) {
 
   const top = git(['rev-parse', '--show-toplevel']);
   if (!top && !f.worktree) die('run it inside the worktree of the work', 2);
+  if (top) warnInstall(top);
   const branch = f.branch || git(['rev-parse', '--abbrev-ref', 'HEAD']);
   if (!branch || branch === 'HEAD')
     die('the checkout has no branch; pass --branch=<branch>', 2);

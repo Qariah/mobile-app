@@ -816,6 +816,119 @@
   "privacy": {
     "analyticsOffMinor": "Off for users under 18."
   },
+  "goals": {
+    "title": "Goals",
+    "card": {
+      "title": "Today",
+      "emptyBody": "{{appName}} counts what you listen to and read."
+    },
+    "empty": {
+      "title": "Set a daily goal",
+      "body": "Choose an amount to listen to or read each day. {{appName}} counts it while you listen and turn pages."
+    },
+    "new": "New goal",
+    "limit": "You have {{num}} goals. Delete a goal to add a new one.",
+    "met": "Goal met",
+    "deleted": "Goal deleted",
+    "noTimings": "A surah counts when it plays to the end",
+    "name": {
+      "listenMinutes_one": "Listen {{count}} minute",
+      "listenMinutes_other": "Listen {{count}} minutes",
+      "listenAyahs_one": "Listen to {{count}} ayah",
+      "listenAyahs_other": "Listen to {{count}} ayahs",
+      "readPages_one": "Read {{count}} page",
+      "readPages_other": "Read {{count}} pages",
+      "readAyahs_one": "Read {{count}} ayah",
+      "readAyahs_other": "Read {{count}} ayahs",
+      "readJuz": "Read {{num}} juz"
+    },
+    "sentence": "{{goal}} each day",
+    "short": {
+      "minutes_one": "{{count}} min",
+      "minutes_other": "{{count}} min",
+      "ayahs_one": "{{count}} ayah",
+      "ayahs_other": "{{count}} ayahs",
+      "pages_one": "{{count}} page",
+      "pages_other": "{{count}} pages",
+      "juz": "{{num}} juz"
+    },
+    "cell": "{{value}} / {{target}}",
+    "progress": "{{value}} of {{target}} today",
+    "week": {
+      "title": "Last 7 days",
+      "daysMet": "{{num}} of the last 7 days",
+      "run_one": "{{count}} day in a row",
+      "run_other": "{{count}} days in a row",
+      "rule": "A day counts when you meet all your goals."
+    },
+    "kind": {
+      "listen": "Listen",
+      "read": "Read"
+    },
+    "unit": {
+      "minutes": "Minutes",
+      "ayahs": "Ayahs",
+      "pages": "Pages",
+      "juz": "Juz"
+    },
+    "sheet": {
+      "hintAyahs": "With ayah timings, each ayah counts. With no timings, a surah counts when it plays to the end.",
+      "range": "From {{min}} to {{max}}.",
+      "replace": "You have this goal. Save to change its amount.",
+      "start": "Start goal",
+      "save": "Save goal",
+      "delete": "Delete goal"
+    },
+    "sync": {
+      "title": "Quran Foundation sync",
+      "rowOn": "On · synced {{when}}",
+      "rowIdle": "On",
+      "rowOffline": "On · syncs when you are online",
+      "rowOff": "Off · your goals stay on this phone",
+      "rowReauth": "Sign in again to turn on sync",
+      "rowError": "Could not sync · your goals are safe",
+      "body": "Your reading activity syncs with your Quran Foundation account.",
+      "items": {
+        "goals": "Goals",
+        "read": "Reading activity",
+        "listen": "Listening activity",
+        "qfGoal": "Quran.com reading goal"
+      },
+      "synced": "Synced",
+      "notSynced": "Not synced",
+      "notChanged": "Not changed",
+      "phoneOnly": "On this phone only",
+      "note": "What you read in {{appName}} also counts for your Quran.com streak.",
+      "now": "Sync now",
+      "offTitle": "Count your reading on Quran.com",
+      "offBody": "Your goals work on this phone with no account. Sign in with your Quran Foundation account to send your reading activity to Quran.com.",
+      "reauthTitle": "Sign in again to sync your reading",
+      "reauthBody": "Goal sync needs one new permission from Quran Foundation. Sign in one more time to turn it on.",
+      "errorBody": "{{appName}} could not reach Quran Foundation. Your goals and your progress are safe on this phone.",
+      "last": "Last synced {{when}}",
+      "never": "Not synced yet",
+      "retry": "Try again"
+    },
+    "settings": {
+      "desc": "Set daily goals for listening and reading"
+    },
+    "a11y": {
+      "card": "Today's goals",
+      "cardGoal": "{{kind}}: {{value}} of {{target}}",
+      "cardGoalMet": "{{kind}}: {{value}} of {{target}}, goal met",
+      "cardHint": "Opens Goals",
+      "hideCard": "Hide this card",
+      "goalCard": "{{goal}} each day. {{value}} of {{target}} today.",
+      "goalCardMet": "{{goal}} each day. {{value}} of {{target}} today, goal met.",
+      "editHint": "Edit goal",
+      "kind": "Kind",
+      "unit": "Unit",
+      "amount": "Amount",
+      "decrease": "Decrease",
+      "increase": "Increase",
+      "readerPill": "Read goal: {{value}} of {{target}} today"
+    }
+  },
   "countries": {
     "DZ": "Algeria",
     "AU": "Australia",

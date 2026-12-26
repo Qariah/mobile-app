@@ -128,6 +128,8 @@ describe('AnalyticsService (Qariah)', () => {
       qariahAnalytics.trackSplashStalled({
         elapsed_ms: 12000,
         platform: 'android',
+        launch_state: 'active',
+        app_state: 'active',
       });
       qariahAnalytics.trackBootRiskEnrolled({reason: 'splash_stalled'});
 

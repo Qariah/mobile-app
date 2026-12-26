@@ -199,6 +199,10 @@ jest.mock('@/services/mushaf/MushafPreloadService', () => {
 jest.mock('@/utils/bootSplash', () => ({
   whenSplashHidden: () => mockSplash.hidden,
 }));
+// The same promise in the app: bootSplash hides through this module (#1745).
+jest.mock('@/utils/splashHidden', () => ({
+  whenSplashHidden: () => mockSplash.hidden,
+}));
 const mockLite = {on: false};
 jest.mock('@/services/lite/liteMode', () => ({
   isLiteMode: () => mockLite.on,
@@ -214,6 +218,15 @@ jest.mock('@/services/mushaf/QulDataService', () => ({
 }));
 jest.mock('@/services/translation/TranslationDbService', () => ({
   translationDbService: {initialize: mockAsync('translationDb.initialize')},
+}));
+// @ai #1745: the selected translation, applied after the splash.
+jest.mock('@/store/translationStore', () => ({
+  useTranslationStore: mockStore({
+    loadDownloadedMeta: mockAsync('translationStore.loadDownloadedMeta'),
+  }),
+}));
+jest.mock('@/services/translation/selectedTranslation', () => ({
+  followSelectedTranslation: mockSync('selectedTranslation.follow'),
 }));
 jest.mock('@/services/tafseer/TafseerDbService', () => ({
   tafseerDbService: {
@@ -484,8 +497,30 @@ describe('Qariah boot (characterization, shipping flags)', () => {
       'splash.hidden',
       'mushafPreload.initialize',
       'fonts.loadAsync',
+      // #1745: the translation names, then the selected translation.
+      'translationStore.loadDownloadedMeta',
+      'selectedTranslation.follow',
     ]);
   });
+
+  // #1745: `lazyOpenFeatureDbs` skips upstream's 'Translation DB' service, the
+  // only other place that applies the selected translation at startup.
+  it.each([true, false])(
+    'applies the selected translation once, after the splash hides (lazyOpenFeatureDbs %s)',
+    async lazy => {
+      mockFlagOverrides.lazyOpenFeatureDbs = lazy;
+      await freshBoot()();
+      await settle();
+      expect(mockCalls).not.toContain('selectedTranslation.follow');
+      mockSplash.hide();
+      await settle();
+      const follows = mockCalls.filter(c => c === 'selectedTranslation.follow');
+      expect(follows).toHaveLength(1);
+      expect(
+        mockCalls.indexOf('translationStore.loadDownloadedMeta'),
+      ).toBeLessThan(mockCalls.indexOf('selectedTranslation.follow'));
+    },
+  );
 
   it('calls qariahBootStarted() before the first await', () => {
     const boot = freshBoot()();
@@ -676,6 +711,9 @@ describe('the slow-cold-start watchdog', () => {
             scope: 'cold-start',
             boot_step: 'catalog-ready',
             slow_init_service: 'Timestamps',
+            // #1871: the AppState at JS start and now (none in Jest).
+            launch_state: 'unknown',
+            app_state: 'unknown',
           },
           extra: {
             init_in_flight: ['Timestamps'],
@@ -737,6 +775,8 @@ describe('a throw in a Qariah hook', () => {
     ['qariahAfterCatalogReady', 'catalogPoll.init'],
     ['qariahAfterCatalogReady', 'notifications.start'],
     ['qariahBootCompleted', 'sentinel.completed'],
+    ['qariahBootCompleted', 'translationStore.loadDownloadedMeta'],
+    ['qariahBootCompleted', 'selectedTranslation.follow'],
   ])(
     'in %s (%s) does not stop the boot',
     async (_hook: string, boundary: string) => {

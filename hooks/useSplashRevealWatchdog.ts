@@ -1,15 +1,25 @@
 // @ai Qariah (TECH_DEBT #243) — the splash TTI watchdog and the #53
-// force-reveal, moved out of `app/_layout.tsx` (an upstream file) without a
-// behaviour change. RootLayout calls this hook once, at the place where the
-// code used to be, so the effect order in RootLayout is the same as before.
-// It must stay in RootLayout (not in a child component): RootLayout renders
-// nothing until the boot finishes, and this watchdog must arm at its mount.
+// force-reveal, moved out of `app/_layout.tsx` (an upstream file). RootLayout
+// calls this hook once, at the place where the code used to be, so the effect
+// order in RootLayout is the same as before. It must stay in RootLayout (not
+// in a child component): RootLayout renders nothing until the boot finishes,
+// and this watchdog must arm at its mount.
+//
+// The budget counts only the time that the app is in front (#1871). iOS runs
+// whole boots in the background for the catalog task; the old timer ran from JS
+// start, so it reported (and force-revealed) splashes that nobody saw.
 
 import {useCallback, useEffect, useRef, useState} from 'react';
-import {Platform} from 'react-native';
+import {AppState, Platform} from 'react-native';
 import * as Sentry from '@sentry/react-native';
 import {qariahAnalytics} from '@/services/analytics/qariahEvents';
 import {bootSplashModeProp, enrolBootRisk} from '@/services/bootSplash';
+import {
+  currentAppState,
+  isInFront,
+  launchStateProps,
+  readNativeAppState,
+} from '@/services/diagnostics/launchState';
 
 /** The splash-hide gate flags of RootLayout, read live by the watchdog. */
 export interface SplashGateFlags {
@@ -25,6 +35,13 @@ export interface SplashGateFlags {
 // than the inner bootApp() 8s watchdog so the two don't double-fire on the same
 // slow-but-fine boot.
 const SPLASH_TTI_BUDGET_MS = 12000;
+
+// @ai The safety net of the #53 escape (#1871). While React Native says
+// `background`, the watchdog asks the platform itself this often, so a change
+// that React Native did not report delays the reveal by about 3 s. When three
+// questions get no answer, it counts the app as in front (at 12 s).
+const FRONT_CHECK_MS = 3000;
+const FRONT_CHECK_MAX_SILENT = 3;
 
 /**
  * Arms the splash TTI watchdog on mount and returns the #53 force-reveal flag
@@ -57,12 +74,16 @@ export function useSplashRevealWatchdog({
   // force-reveals (#53, below).
   const jsStartRef = useRef(Date.now());
   const splashHiddenRef = useRef(false);
+  // Ends the watchdog; the effect below sets it.
+  const stopWatchdogRef = useRef<() => void>(() => undefined);
   const recordSplashHidden = useCallback(() => {
     if (splashHiddenRef.current) return;
     splashHiddenRef.current = true;
+    stopWatchdogRef.current();
     qariahAnalytics.trackSplashHidden({
       tti_ms: Date.now() - jsStartRef.current,
       platform: Platform.OS,
+      ...launchStateProps(),
     });
   }, []);
 
@@ -90,19 +111,41 @@ export function useSplashRevealWatchdog({
   ]);
 
   // @ai REPORT-ONLY TTI watchdog timer (§3). Arm once on mount. If the splash
-  // hasn't actually hidden within the 12s budget, fire ONE Sentry warning
+  // is still up after 12 s in front, fire ONE Sentry warning
   // (`splash-hide-timeout`) + PostHog `splash_stalled` naming which gate flag was
   // still false — then flush (a hang may get the app OS-killed), then
   // force-reveal (#53).
+  //
+  // The 12 s are a sum of the times in front (#1871): a person who leaves after
+  // 8 s and comes back to the splash waits 4 s more. The clock stops in the
+  // background and starts again at the return.
   useEffect(() => {
-    const t = setTimeout(() => {
-      if (splashHiddenRef.current) return; // splash hid in time — no-op
-      const elapsed = Date.now() - jsStartRef.current;
+    let state = currentAppState();
+    let frontSince: number | null = null; // null = not in front now
+    let frontBeforeMs = 0; // the earlier times in front
+    let budgetTimer: ReturnType<typeof setTimeout> | undefined;
+    let frontCheck: ReturnType<typeof setInterval> | undefined;
+    let ended = false;
+
+    const stop = () => {
+      ended = true;
+      clearTimeout(budgetTimer);
+      clearInterval(frontCheck);
+      subscription.remove();
+      stopWatchdogRef.current = () => undefined;
+    };
+
+    const onStall = () => {
+      const now = Date.now();
+      const elapsed = frontBeforeMs + (now - (frontSince ?? now));
+      stop();
+      const states = launchStateProps(state);
       Sentry.captureMessage('splash-hide-timeout', {
         level: 'warning',
-        tags: {scope: 'cold-start', boot_step: 'splash-gate'},
+        tags: {scope: 'cold-start', boot_step: 'splash-gate', ...states},
         extra: {
           elapsed_ms: elapsed,
+          since_js_start_ms: now - jsStartRef.current,
           app_is_ready: appIsReadyRef.current,
           fonts_loaded: fontsLoadedRef.current,
           player_ready: isPlayerReadyRef.current,
@@ -116,6 +159,7 @@ export function useSplashRevealWatchdog({
       qariahAnalytics.trackSplashStalled({
         elapsed_ms: elapsed,
         platform: Platform.OS,
+        ...states,
         ...(stalledMode ? {boot_splash_mode: stalledMode} : {}),
       });
       // @ai ANR hotfix v2 — JS was not ready within the budget: enrol.
@@ -125,8 +169,55 @@ export function useSplashRevealWatchdog({
       // their stores, and a wedged one costs its feature, not the whole app.
       // The event above still fires first, so observability is preserved.
       setForceReveal(true);
-    }, SPLASH_TTI_BUDGET_MS);
-    return () => clearTimeout(t);
+    };
+
+    const startClock = (since: number) => {
+      clearInterval(frontCheck);
+      frontSince = since;
+      budgetTimer = setTimeout(
+        onStall,
+        Math.max(
+          0,
+          SPLASH_TTI_BUDGET_MS - frontBeforeMs - (Date.now() - since),
+        ),
+      );
+    };
+
+    const startFrontCheck = () => {
+      let silent = 0;
+      frontCheck = setInterval(() => {
+        if (silent >= FRONT_CHECK_MAX_SILENT) {
+          onState('unknown');
+          return;
+        }
+        silent += 1;
+        readNativeAppState(answer => {
+          silent = 0;
+          // A late answer must not stop a clock that already runs.
+          if (frontSince === null) onState(answer);
+        });
+      }, FRONT_CHECK_MS);
+    };
+
+    const onState = (next: string) => {
+      if (ended) return;
+      state = next;
+      if (isInFront(next)) {
+        if (frontSince === null) startClock(Date.now());
+      } else if (frontSince !== null) {
+        clearTimeout(budgetTimer);
+        frontBeforeMs += Date.now() - frontSince;
+        frontSince = null;
+        startFrontCheck();
+      }
+    };
+
+    const subscription = AppState.addEventListener('change', onState);
+    stopWatchdogRef.current = stop;
+    // In front at mount: the clock runs from JS start, as it always did.
+    if (isInFront(state)) startClock(jsStartRef.current);
+    else startFrontCheck();
+    return stop;
   }, []);
 
   return {forceReveal, recordSplashHidden};

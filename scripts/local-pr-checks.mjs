@@ -15,9 +15,9 @@
 //   - any other failed check → not green.
 // The PR must also be MERGEABLE against its base.
 //
-// (From 2026-09-21 to the end of the GitHub billing outage this script also ran
-// billing-blocked gate checks locally, `adopt.localChecksFallback`. That
-// fallback is removed: CI runs on GitHub-hosted runners again.)
+// A check that a GitHub billing stop ended counts as passed when the head commit has the
+// `local-ci` status of `ci-local.mjs --attest` (owner, 2026-12-21: "Make local ci a perm
+// backup"; the rule: scripts/lib/local-ci-backup.mjs).
 //
 // Usage:
 //   node scripts/local-pr-checks.mjs --pr=463 [--pr=456] [--json]
@@ -28,6 +28,11 @@ import {readFileSync, readdirSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
 import {readPolicy} from './lib/auto-sprint-policy.mjs';
+import {
+  billingReason,
+  checkRunId,
+  withLocalCi,
+} from './lib/local-ci-backup.mjs';
 /* global SharedArrayBuffer, Atomics -- Node globals; the shared ESLint env is the RN app's */
 
 const REPO = 'omar-zarka/qariah-v2';
@@ -226,25 +231,54 @@ export function newestChecks(rollup) {
 
 /** Classify one check-rollup entry. */
 export function classifyCheck(check, advisory) {
-  const wf = check.workflowName || check.name;
+  const name = check.name || check.context;
+  const wf = check.workflowName || name;
   const concl = String(check.conclusion || check.state || '').toUpperCase();
-  if (OK_CONCLUSIONS.has(concl)) return {wf, name: check.name, verdict: 'ok'};
+  if (OK_CONCLUSIONS.has(concl))
+    return {wf, name, verdict: check.localCi ? 'local-ci' : 'ok'};
+  if (check.billing && !advisory.has(wf)) return {wf, name, verdict: 'billing'};
   if (
     !concl ||
     concl === 'PENDING' ||
     concl === 'IN_PROGRESS' ||
     concl === 'QUEUED'
   )
-    return {wf, name: check.name, verdict: 'pending'};
+    return {wf, name, verdict: 'pending'};
   return {
     wf,
-    name: check.name,
+    name,
     verdict: advisory.has(wf) ? 'advisory-fail' : 'fail',
   };
 }
 
+// @ai The file list of an upstream sync holds each patch: #1900 (916 files) passes Node's
+// 1 MiB default, and the script then stopped with ENOBUFS (#1744).
+export const GH_MAX_BUFFER = 256 * 1024 * 1024;
+
 function gh(args) {
-  return execFileSync('gh', args, {encoding: 'utf8'});
+  return execFileSync('gh', args, {
+    encoding: 'utf8',
+    maxBuffer: GH_MAX_BUFFER,
+  });
+}
+
+/**
+ * @ai The annotation text of a check. `api(path)` gives the parsed JSON of a REST path. A
+ * read error gives '': the check then stays failed.
+ */
+export function readAnnotation(
+  check,
+  api = path => JSON.parse(gh(['api', path])),
+) {
+  const id = checkRunId(check);
+  if (!id) return '';
+  try {
+    return api(`repos/${REPO}/check-runs/${id}/annotations`)
+      .map(a => a.message)
+      .join('\n');
+  } catch {
+    return '';
+  }
 }
 
 /**
@@ -325,6 +359,8 @@ export function judgePr(pr, policy, opts = {}) {
   }
   for (const c of checks) {
     if (c.verdict === 'fail') reasons.push(`${c.wf} / ${c.name}: failed`);
+    if (c.verdict === 'billing')
+      reasons.push(`${c.wf} / ${c.name}: ${billingReason(c.wf)}`);
     if (c.verdict === 'pending')
       reasons.push(`${c.wf} / ${c.name}: still running`);
   }
@@ -340,7 +376,12 @@ export function judgePr(pr, policy, opts = {}) {
 }
 
 export function checkPr(n, policy) {
-  return judgePr(readPr(n), policy);
+  const pr = readPr(n);
+  pr.statusCheckRollup = withLocalCi(
+    newestChecks(pr.statusCheckRollup),
+    readAnnotation,
+  );
+  return judgePr(pr, policy);
 }
 
 function main() {

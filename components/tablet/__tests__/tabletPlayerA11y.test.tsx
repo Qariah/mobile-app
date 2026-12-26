@@ -299,6 +299,8 @@ jest.mock('@react-native-community/slider', () => {
   return {__esModule: true, default: Slider};
 });
 
+// Upstream: surahOptions now imports the download-failed toast (burnt, ESM).
+jest.mock('burnt', () => ({toast: jest.fn(), alert: jest.fn()}));
 jest.mock('@/i18n/qariahIosLanguage', () => ({
   invertLtrNativeSlider: false,
 }));

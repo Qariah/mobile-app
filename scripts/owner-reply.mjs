@@ -29,11 +29,16 @@
 //   node scripts/owner-reply.mjs promotion verify [--artifact=<abs path>]
 //   node scripts/owner-reply.mjs promotion due [--mark] [--json]
 //
-// Auto public beta (owner, 2026-12-08, D5 A): with `promotion.publicBetaAuto` on (read from
-// origin/qariah-main), a READY public beta with no owner hold is approved 4 hours after its
-// READY line, and the file says `mode: auto`. `due` is the Dispatcher's check, every 30
-// minutes: exit 0 when a public beta is approved now (an owner `go`, or the hold window
-// ended) and no start was triggered for it in the last TRIGGER_HOURS hours; exit 3 when not.
+// Auto public beta (owner, 2026-12-08, D5 A; soak, owner 2026-12-12, D2): with
+// `promotion.publicBetaAuto` on (read from origin/qariah-main), a READY public beta is approved
+// when it finished its 24-hour soak on the internal beta clean: no owner hold, no NOT READY line,
+// and no open `anomaly` or `incident:*` issue opened since its READY line. The file then says
+// `mode: auto`. `next`, `start`, `verify` and `due` all run the issue check (autoSoakFailure).
+// `due` is the Dispatcher's check, every 30 minutes: exit 0 when a public beta is approved now
+// (an owner `go`, or the soak ended clean) and no start was triggered for it in the last
+// TRIGGER_HOURS hours; exit 3 when not. It also answers 3, and marks nothing, while another run
+// holds the Mac (.claude/.autonomous-run): the Promoter would only skip, and the trigger would
+// be used up for TRIGGER_HOURS (#1757).
 // `--mark` records the trigger in <main checkout>/.claude/.promoter-trigger.
 // Build once (D4 A): `verify --artifact=<path>` also checks that the file is the store file
 // that the READY comment names (`### Artifacts`: the path and the sha256). The publish guard
@@ -72,6 +77,7 @@ import {
   weeklyCandidate,
 } from './lib/promotion-approval.mjs';
 import {
+  autoSoakFailure,
   readAutoRule,
   readCardEvents,
   readWeeklyRule,
@@ -82,6 +88,8 @@ import {
   parseArtifacts,
   sha256File,
 } from './lib/release-artifacts.mjs';
+import {readPolicy} from './lib/auto-sprint-policy.mjs';
+import {macHeld, readMarker} from './lib/pipeline-watchdog.mjs';
 import {readOpenHolds} from './lib/evidence-holds.mjs';
 import {promotionHoldRefusal} from './lib/release-audit.mjs';
 import {
@@ -169,6 +177,12 @@ function weeklyDirty(w, ctx) {
   }).failure;
 }
 
+// The soak check of an auto public beta (D2): '' = clean. An owner `go` needs no soak.
+function autoDirty(next) {
+  if (!next || next.mode !== 'auto') return '';
+  return autoSoakFailure({tree: TREE, ready: next.ready});
+}
+
 function promotion() {
   const weekly = readWeekly();
   const auto = readAuto();
@@ -225,6 +239,13 @@ function promotion() {
         process.exit(3);
       }
     }
+    const unstable = autoDirty(next);
+    if (unstable) {
+      console.error(
+        `auto public-beta ${next.build} is not stable: ${unstable}`,
+      );
+      process.exit(3);
+    }
     const file = {
       ...(next.mode === 'weekly' || next.mode === 'auto'
         ? {mode: next.mode}
@@ -266,6 +287,35 @@ function promotion() {
     if (next.mode === 'weekly') {
       const dirty = weeklyDirty(next, ctx);
       if (dirty) throw new Error(`weekly ${file.build} is not clean: ${dirty}`);
+    }
+    const unstable = autoDirty(next);
+    if (unstable)
+      throw new Error(
+        `auto public-beta ${file.build} is not stable: ${unstable}`,
+      );
+    // Play must be able to take the audited AAB (#1763). 5686 and 6297 failed at the upload,
+    // after the point of no return. Production uses the bundle that Play already holds.
+    if (file.action === 'public-beta') {
+      const ready = ctx.comments.find(c => c.id === file.readyId);
+      const aab = parseArtifacts(ready && ready.body).items['android-aab'];
+      try {
+        execFileSync(
+          'node',
+          [
+            join(TREE, 'scripts', 'play-version-code.mjs'),
+            'check',
+            `--version-code=${file.build}`,
+            ...(aab ? [`--sha256=${aab.sha256}`] : []),
+          ],
+          {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']},
+        );
+      } catch (e) {
+        throw new Error(
+          `public-beta ${file.build} did not start: ${String(
+            e.stderr || e.message,
+          ).trim()}`,
+        );
+      }
     }
     const posted = ghApi(`repos/${GH_REPO}/issues/${issue.number}/comments`, {
       method: 'POST',
@@ -343,6 +393,18 @@ function promotion() {
         process.exit(1);
       }
     }
+    if (file.mode === 'auto') {
+      const unstable = autoSoakFailure({
+        tree: TREE,
+        ready: events.find(e => e.kind === 'ready' && e.id === file.readyId),
+      });
+      if (unstable) {
+        console.error(
+          `auto public-beta ${file.build} is not stable: ${unstable}`,
+        );
+        process.exit(1);
+      }
+    }
     console.log(`${r.action} ${r.build} ${r.sha}`);
   } else if (sub === 'due') {
     // The Dispatcher's check (D5 A). Read only, except --mark.
@@ -358,6 +420,25 @@ function promotion() {
           : waiting
           ? `not due: public-beta ${waiting.build} ${waiting.reason}`
           : 'not due: no approved public beta',
+      );
+      process.exit(3);
+    }
+    const unstable = autoDirty(next);
+    if (unstable) {
+      console.log(
+        flags.json
+          ? 'null'
+          : `not due: public-beta ${next.build} is not stable: ${unstable}`,
+      );
+      process.exit(3);
+    }
+    const marker = readMarker(dirname(dirname(approvalPath())));
+    const {staleMarkerHours} = readPolicy().runLimits || {};
+    if (macHeld(marker, {now: Date.now(), staleHours: staleMarkerHours})) {
+      console.log(
+        flags.json
+          ? 'null'
+          : `not due: the ${marker.task} run holds the Mac; public-beta ${next.build} waits for its end`,
       );
       process.exit(3);
     }

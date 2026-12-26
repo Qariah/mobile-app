@@ -76,7 +76,11 @@ function hasNodeSqlite(): boolean {
   }
 }
 
-const DB_NAME = 'timestamps_v4.db';
+// Upstream 2efcd1c15 (2026-11-25 sync) renamed the cache to timestamps_v5.db
+// and deletes timestamps_v4.db, so an older build's v4 cache is dropped, not
+// migrated. The "older build" caches below are written to the v5 file in the
+// older schema: they hold the column migration, which still runs on open.
+const DB_NAME = 'timestamps_v5.db';
 const REWAYAT_ID = 'fixture-word-times-rewayat';
 
 function fileUrl(surah: number, query: string): string {

@@ -14,7 +14,12 @@ import {
   AUTO_CLOSE_RE,
   RULES,
   autoCloseNote,
+  caseIdsOf,
   closesByItself,
+  isFixedInCandidate,
+  planFixedInClose,
+  prNamesIssue,
+  trainBuildOf,
   dispatchIssueOf,
   freshDoneNote,
   isFresh,
@@ -25,7 +30,7 @@ import {
   staleFixedIn,
   wasReopened,
 } from '../lib/auto-close.mjs';
-import {sweep} from '../auto-close.mjs';
+import {pipelinePrefixes, sweep, sweepFixedIn} from '../auto-close.mjs';
 import {
   adoptedCloseLine,
   changesAppPaths,
@@ -357,6 +362,273 @@ describe('the sweep', () => {
       close: () => assert.fail('no close'),
     });
     assert.equal(rows[0].close, false);
+  });
+});
+
+// 2026-12-12 (#1607): nine bugs with a fixed-in label stayed open. The Steward had removed
+// `owner-queue` (so the queue rules did not see them), their fix PRs named other work orders or
+// changed app files (so work-merged kept them), and prod-close waits for production.
+describe('the fixed-in close: a pipeline or info bug closes when its fix is done', () => {
+  const PREFIXES = pipelinePrefixes({});
+  const bug = (o = {}) => ({
+    number: 1067,
+    title: 'Audit 4962: the sample reads the before-versionCode',
+    state: 'open',
+    closedAt: null,
+    labels: [{name: 'bug'}, {name: 'info'}, {name: 'fixed-in:5004'}],
+    ...o,
+  });
+  const pr = (o = {}) => ({
+    number: 1111,
+    title: 'fix: read the after block (refs #1067)',
+    state: 'closed',
+    merged: true,
+    mergedAt: '2026-11-25T01:00:36Z',
+    base: 'qariah-main',
+    paths: ['scripts/lib/release-audit.mjs'],
+    ...o,
+  });
+  const train = (o = {}) => ({
+    number: 1590,
+    build: 5562,
+    mergedAt: '2026-12-12T03:00:00Z',
+    cases: [
+      {id: 'QP-05', device: 'ios-sim-iphone17', status: 'PASS'},
+      {id: 'QP-05', device: 'pixel3', status: 'PASS'},
+    ],
+    ...o,
+  });
+
+  it('reads the build, the case ids, the train build and the PR link', () => {
+    assert.equal(isFixedInCandidate(bug()), true);
+    assert.equal(
+      isFixedInCandidate(
+        bug({
+          labels: [{name: 'bug'}, {name: 'owner-queue'}, {name: 'fixed-in:1'}],
+        }),
+      ),
+      false,
+    );
+    assert.equal(
+      isFixedInCandidate(
+        bug({labels: [{name: 'fixed-in:1'}, {name: 'behind-flag:x'}]}),
+      ),
+      false,
+    );
+    assert.equal(isFixedInCandidate(bug({labels: [{name: 'bug'}]})), false);
+    assert.deepEqual(caseIdsOf('QP-05 flow fails at hideKeyboard (QP-05)'), [
+      'QP-05',
+    ]);
+    assert.deepEqual(caseIdsOf('List view (RFL-02, TECH_DEBT #388)'), [
+      'RFL-02',
+    ]);
+    assert.equal(
+      trainBuildOf('Train 2026-12-09: head x + batch #1 (build 5503)'),
+      5503,
+    );
+    assert.equal(
+      trainBuildOf('Train 2026-12-11: ship 5549 + batch #1 (5562)'),
+      5562,
+    );
+    assert.equal(trainBuildOf('fix: something (#1458)'), null);
+    assert.equal(
+      prNamesIssue({title: 'fix (refs #1239 #1277 #1278)'}, 1277),
+      true,
+    );
+    assert.equal(prNamesIssue({title: 'fix (refs #12770)'}, 1277), false);
+    assert.equal(
+      prNamesIssue({title: 'test(stb05)', workOrder: 1343}, 1343),
+      true,
+    );
+  });
+
+  it('a fix in pipeline paths only closes on the merge (#1067)', () => {
+    const plan = planFixedInClose(bug(), {prs: [pr()], prefixes: PREFIXES});
+    assert.equal(plan.close, true);
+    assert.equal(plan.rule, 'pipeline-fix-merged');
+    assert.match(plan.checked, /PR #1111 merged into qariah-main/);
+    assert.match(autoCloseNote(plan), /rule=pipeline-fix-merged/);
+  });
+
+  it('a pipeline fix closes also without the info label', () => {
+    const plan = planFixedInClose(
+      bug({labels: [{name: 'bug'}, {name: 'fixed-in:5004'}]}),
+      {prs: [pr()], prefixes: PREFIXES},
+    );
+    assert.equal(plan.close, true);
+  });
+
+  it('an app bug that is not info waits for production (#1316)', () => {
+    const plan = planFixedInClose(
+      bug({labels: [{name: 'bug'}, {name: 'fixed-in:5459'}]}),
+      {
+        prs: [pr({paths: ['components/x.tsx']})],
+        trains: [train()],
+        prefixes: PREFIXES,
+      },
+    );
+    assert.equal(plan.close, false);
+    assert.match(plan.why, /production carries build 5459/);
+  });
+
+  it('an info item with an app fix closes when a later train passed its case (#1458)', () => {
+    const issue = bug({
+      number: 1458,
+      title: 'QP-05 flow fails at hideKeyboard on the iOS simulator',
+      labels: [{name: 'bug'}, {name: 'info'}, {name: 'fixed-in:5503'}],
+    });
+    const fix = pr({
+      number: 1476,
+      title: 'fix(maestro): close the search keyboard (refs #1458)',
+      mergedAt: '2026-12-10T02:51:10Z',
+      paths: ['.maestro/flows/regression/player/play-pause.yaml'],
+    });
+    const plan = planFixedInClose(issue, {
+      prs: [fix],
+      trains: [train()],
+      prefixes: PREFIXES,
+    });
+    assert.equal(plan.close, true);
+    assert.equal(plan.rule, 'beta-case-passed');
+    assert.match(plan.checked, /train PR #1590 \(build 5562/);
+    assert.match(plan.checked, /QP-05 ios-sim-iphone17 PASS/);
+    // The train of the fix itself merged before the fix PR: its head build has no fix.
+    const same = planFixedInClose(issue, {
+      prs: [fix],
+      trains: [
+        train({number: 1540, build: 5503, mergedAt: '2026-12-10T02:51:08Z'}),
+      ],
+      prefixes: PREFIXES,
+    });
+    assert.equal(same.close, false);
+    // A build below the fixed-in build, a FAIL, or no row of the case: it stays open.
+    for (const t of [
+      train({build: 5500}),
+      train({
+        cases: [
+          {id: 'QP-05', device: 'a', status: 'PASS'},
+          {id: 'QP-05', device: 'b', status: 'FAIL'},
+        ],
+      }),
+      train({cases: [{id: 'QP-07', device: 'a', status: 'PASS'}]}),
+    ])
+      assert.equal(
+        planFixedInClose(issue, {prs: [fix], trains: [t], prefixes: PREFIXES})
+          .close,
+        false,
+      );
+  });
+
+  it('an info item with an app fix and no case in its title stays for the Steward (#1239)', () => {
+    const plan = planFixedInClose(
+      bug({title: 'Audit 5159 F3: the update card cannot show'}),
+      {
+        prs: [pr({paths: ['config/qariahLabUxPreview.ts', 'scripts/x.sh']})],
+        trains: [train()],
+        prefixes: PREFIXES,
+      },
+    );
+    assert.equal(plan.close, false);
+    assert.match(plan.why, /names no test case/);
+  });
+
+  it('an open PR that names the issue keeps it open (#1393)', () => {
+    const plan = planFixedInClose(bug(), {
+      prs: [
+        pr(),
+        pr({
+          number: 1549,
+          state: 'open',
+          merged: false,
+          mergedAt: null,
+          paths: null,
+        }),
+      ],
+      prefixes: PREFIXES,
+    });
+    assert.equal(plan.close, false);
+    assert.match(plan.why, /PR #1549 names this issue and is not merged/);
+  });
+
+  it('no merged fix, unread files, or a fix from before the reopen: it stays open', () => {
+    assert.equal(
+      planFixedInClose(bug(), {prs: [], prefixes: PREFIXES}).close,
+      false,
+    );
+    assert.equal(
+      planFixedInClose(bug(), {
+        prs: [pr({state: 'closed', merged: false})],
+        prefixes: PREFIXES,
+      }).close,
+      false,
+    );
+    assert.equal(
+      planFixedInClose(bug(), {
+        prs: [pr({base: 'release/x'})],
+        prefixes: PREFIXES,
+      }).close,
+      false,
+    );
+    assert.match(
+      planFixedInClose(bug(), {prs: [pr({paths: null})], prefixes: PREFIXES})
+        .why,
+      /not read/,
+    );
+    const reopened = bug({closedAt: '2026-12-01T00:00:00Z'});
+    const plan = planFixedInClose(reopened, {prs: [pr()], prefixes: PREFIXES});
+    assert.equal(plan.close, false);
+    assert.match(plan.why, /after the reopen/);
+  });
+
+  it('the sweep closes only what passes, skips queue items, and a dry run closes nothing', async () => {
+    const issues = () => [
+      bug(),
+      bug({
+        number: 2,
+        labels: [{name: 'bug'}, {name: 'owner-queue'}, {name: 'fixed-in:1'}],
+      }),
+      bug({number: 3, labels: [{name: 'bug'}]}),
+    ];
+    const reads = {fixPrs: () => [pr()], trains: () => []};
+    const closed = [];
+    const rows = await sweepFixedIn({
+      issues,
+      reads,
+      close: (n, t) => closed.push([n, t]),
+      now: () => Date.parse('2026-12-12T06:00:00Z'),
+      prefixes: PREFIXES,
+    });
+    assert.deepEqual(
+      rows.map(r => [r.number, r.close]),
+      [[1067, true]],
+    );
+    assert.equal(closed[0][0], 1067);
+    assert.match(
+      closed[0][1],
+      /rule=pipeline-fix-merged at=2026-12-12T06:00:00Z/,
+    );
+    const none = [];
+    await sweepFixedIn({
+      issues,
+      reads,
+      close: n => none.push(n),
+      dry: true,
+      prefixes: PREFIXES,
+    });
+    assert.deepEqual(none, []);
+    const failed = await sweepFixedIn({
+      issues: () => [bug()],
+      reads: {
+        fixPrs: () => {
+          throw new Error('HTTP 502');
+        },
+        trains: () => [],
+      },
+      close: () => assert.fail('no close'),
+      prefixes: PREFIXES,
+    });
+    assert.equal(failed[0].close, false);
+    assert.match(failed[0].why, /read failed: HTTP 502/);
   });
 });
 

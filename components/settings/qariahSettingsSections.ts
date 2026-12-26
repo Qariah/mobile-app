@@ -42,12 +42,14 @@ import {
   getNotificationsSettingsItems,
   useNotificationsHoldout,
 } from '@/components/settings/notificationsSettingsItem';
+import {getGoalsSettingsItems} from '@/components/settings/goalsSettingsItem';
 import branding from '@/config/branding';
 import {openExternalUrl} from '@/utils/openExternalUrl';
 import {openSupportEmail} from '@/utils/openSupportEmail';
 
 /** The upstream rows that the Qariah rows follow. */
 export const QARIAH_ROW_ANCHORS = {
+  quran: 'translations', // Goals (#1839): the last row of the Quran section
   audio: 'reciterChoice',
   appData: 'language',
 } as const;
@@ -88,6 +90,11 @@ export function addQariahSettingsSections(
 ): SettingsSection[] {
   let result = insertAfter(
     sections,
+    QARIAH_ROW_ANCHORS.quran,
+    getGoalsSettingsItems(t),
+  );
+  result = insertAfter(
+    result,
     QARIAH_ROW_ANCHORS.audio,
     getBackgroundPlaybackSettingsItems(t),
   );

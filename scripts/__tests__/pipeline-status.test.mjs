@@ -19,7 +19,7 @@ import {
   runOutcome,
 } from '../lib/pipeline-status.mjs';
 import {encodeKey, putSignalsJson, signV4} from '../signals/lib/sigv4.mjs';
-import {parseArgs} from '../pipeline-status.mjs';
+import {parseArgs, readOpenIssues} from '../pipeline-status.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIXTURE = join(HERE, 'fixtures', 'pipeline-status', 'sources.json');
@@ -710,6 +710,34 @@ test('putSignalsJson: one signed PUT; a missing key throws before any request', 
     /answered 403/,
   );
   assert.equal(calls.length, 1);
+});
+
+test('readOpenIssues: a list without the Daily card gets one more read (#1881)', () => {
+  const card = {number: 510, title: 'Daily card', labels: [{name: 'ops'}]};
+  const other = {number: 1, title: 'Other', labels: []};
+  const reader = lists => {
+    const calls = {reads: 0, waits: 0};
+    const go = () =>
+      readOpenIssues(
+        () => lists[calls.reads++],
+        () => calls.waits++,
+      );
+    return {calls, go};
+  };
+
+  const first = reader([[other, card]]);
+  assert.equal(first.go().card.number, 510);
+  assert.deepEqual(first.calls, {reads: 1, waits: 0});
+
+  const second = reader([[other], [other, card]]);
+  const got = second.go();
+  assert.equal(got.card.number, 510);
+  assert.equal(got.all.length, 2);
+  assert.deepEqual(second.calls, {reads: 2, waits: 1});
+
+  const never = reader([[other], [other]]);
+  assert.throws(never.go, /no open issue "Daily card" with the label ops/);
+  assert.equal(never.calls.reads, 2);
 });
 
 test('parseArgs: --upload does not take a fixture; unknown arguments fail', () => {

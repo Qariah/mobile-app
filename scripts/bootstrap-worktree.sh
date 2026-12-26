@@ -11,7 +11,10 @@
 #   - ios/ExportOptions.beta.plist is gitignored (carries the team id) → absent
 #     in fresh worktrees → scripts/ios-archive.sh --upload hard-aborts pre-flight
 #     (Sprint 39, re-stated 2026-06-30).
-#   - .env.local must be copied into each worktree (Sprint 17/28).
+#   - .env.local is NOT copied since secrets phase 3 (work order #1652). The
+#     scripts take a value from the environment, then from the 1Password vault
+#     (qariah-run), then from the main checkout's .env.local (scripts/lib/env.*).
+#     A copy in a worktree went stale and spread the secrets (Sprint 17/28 copied it).
 #   - adb is not on PATH in worktrees — it lives at
 #     ~/Library/Android/sdk/platform-tools/adb; a bare `adb`-not-found once got
 #     misread as "no device" (Sprint 36).
@@ -58,12 +61,20 @@ copy_if_missing() {
 }
 
 # --- Gitignored files a worktree needs ---------------------------------------
-# .env.local                   — app endpoints + secrets (Sprint 17/28).
 # ios/ExportOptions.beta.plist — carries the team id; ios-archive.sh --upload
 #                                aborts pre-flight without it (Sprint 39).
 if [[ "$MAIN" != "$HERE" ]]; then
-  copy_if_missing ".env.local"
   copy_if_missing "ios/ExportOptions.beta.plist"
+fi
+
+# .env.local: no copy (secrets phase 3). A dev run (npm run android / ios)
+# reads only this checkout's .env.local, so start it through qariah-run.
+if [[ "$MAIN" != "$HERE" ]]; then
+  if [[ -e "$HERE/.env.local" ]]; then
+    echo "  ! .env.local is in this worktree. The scripts do not need it: delete it (rm \"$HERE/.env.local\")"
+  else
+    echo "  · .env.local: not copied. For a dev run: ~/.claude/bin/qariah-run -C \"$HERE\" npm run android"
+  fi
 fi
 
 # --- Widget fonts (Sprint 51): git-ignored copies of fonts that are in git

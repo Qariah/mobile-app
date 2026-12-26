@@ -12,9 +12,12 @@
 //       the last NOT READY: the same commit with --rerun, or a later commit that changed only
 //       the audit tools), or rebuild (an app change after a NOT READY: build head, run
 //       `gates` = 1-4, 7 and the failed gates). Owner, 2026-12-08, D3 A.
+//       A build whose version code Play holds with another file is never the candidate: head
+//       is, when it has a free code (#1763).
 //   node scripts/release-audit.mjs artifacts --build=<n> --ipa=<path> --aab=<path> [--out=<f>]
-//       the Gate 2 store files (D4 A): each must be under ~/qariah-releases/. Prints (or
-//       writes) the `### Artifacts` section with the sha256 of each, for the report.
+//       the Gate 2 store files (D4 A): each must be under ~/qariah-releases/, and the AAB must
+//       have the version code <n>. Prints (or writes) the `### Artifacts` section with the
+//       sha256 of each, for the report.
 //   node scripts/release-audit.mjs sample --kind=artifacts|cases [--since=YYYY-MM-DD] [--n=5]
 //       reads ~/qariah-releases/evidence/*/results.ndjson since the last audit verdict
 //       (READY or NOT READY; before 2026-12-08: the last public beta, D1 A),
@@ -23,6 +26,12 @@
 //       (scripts/android-evidence-install.sh), or MISSING when it is absent.
 //       A claim prints its note and its "PASS (…)" text. A PASS whose result or note
 //       says that a step or data did not run is PARTIAL, and is not sampled (#1342).
+//   node scripts/release-audit.mjs logos [--json]
+//       Gate 2 (thread retro 2026-12-13, lesson 24): fetches the logo URL of each QF OAuth
+//       client (`promotion.qfClientLogos` of docs/operations/auto-sprint-policy.json), follows
+//       the redirects, and needs HTTP 2xx with Content-Type image/*. Exit 0 = each logo is an
+//       image (PASS); 3 = a logo is not an image (FAIL); 1 = a logo URL did not answer, or the
+//       policy names none (NOT RUN). FAIL and NOT RUN both make the verdict NOT READY.
 //   node scripts/release-audit.mjs holds [--json]
 //       the cases that a train put on hold (owner, 2026-11-30, D1 A: a HOLD line in a
 //       results.ndjson) and that have no PASS on the held build or a later one. A hold does
@@ -35,7 +44,9 @@
 //       posts the verdict on the Daily card. A NOT READY line names the failed gates of the
 //       report table (`gates=5a,9`), for the partial re-audit (D3 A). A READY needs the
 //       `### Artifacts` section (D4 A).
-//       READY is refused when the commit is not on qariah-main, when App Store
+//       READY is refused when Play holds the version code with another file, or when Play does
+//       not answer (#1763), when a QF client logo URL does not answer with an image (the
+//       `logos` check), when the commit is not on qariah-main, when App Store
 //       Connect already has a build at or above this number, or when Apple has
 //       closed the TestFlight train of this version (a new tag is the fix).
 //
@@ -65,21 +76,33 @@ import {
 } from './lib/promotion-approval.mjs';
 import {ascJwt} from './lib/asc-client.mjs';
 import {
+  checkLogos,
   claimsFrom,
   installDirs,
   decideCandidate,
   failedGates,
   holdRefusals,
+  internalBetaFlags,
+  internalBetaRefusals,
   lastVerdict,
+  logoRefusals,
+  logoTargets,
   notReadyMeta,
   readyReportProblems,
 } from './lib/release-audit.mjs';
 import {
   artifactPathProblems,
+  parseArtifacts,
   renderArtifacts,
   sha256File,
 } from './lib/release-artifacts.mjs';
-import {readOpenHolds} from './lib/evidence-holds.mjs';
+import {VERSION_SCRIPT, parseVersionCodeOffset} from './lib/build-lines.mjs';
+import {
+  aabVersionCode,
+  listPlayBundles,
+  playCodeRefusal,
+} from './lib/play-version-code.mjs';
+import {evidenceFiles, readOpenHolds} from './lib/evidence-holds.mjs';
 import {GH_REPO, commentOnIssue, ghApi} from './lib/triage-common.mjs';
 import {latestBuildNumber, trainState} from './testflight-public-beta.mjs';
 
@@ -103,7 +126,7 @@ const [cmd] = argv.filter(a => !a.startsWith('--'));
 function usage(msg) {
   console.error(`❌ ${msg}`);
   console.error(
-    'usage: release-audit.mjs candidate --action=<a> [--rerun] | artifacts --build=<n> --ipa=<f> --aab=<f> [--out=<f>] | sample --kind=<artifacts|cases> [--since=<date>] [--n=5] | holds [--json] | what-to-test --build=<n> --out=<f> | post --verdict=<v> --action=<a> --build=<n> --commit=<sha> --version=<x.y.z> --report-file=<f> [--dry-run]',
+    'usage: release-audit.mjs candidate --action=<a> [--rerun] | artifacts --build=<n> --ipa=<f> --aab=<f> [--out=<f>] | sample --kind=<artifacts|cases> [--since=<date>] [--n=5] | logos [--json] | holds [--json] | what-to-test --build=<n> --out=<f> | post --verdict=<v> --action=<a> --build=<n> --commit=<sha> --version=<x.y.z> --report-file=<f> [--dry-run]',
   );
   process.exit(2);
 }
@@ -176,6 +199,39 @@ function policy() {
   return p.promotion || {};
 }
 
+/** The build number that generate-version.js derives at a commit. */
+const buildAt = sha =>
+  Number(git('rev-list', '--count', sha)) +
+  parseVersionCodeOffset(git('show', `${sha}:${VERSION_SCRIPT}`));
+
+/**
+ * Does Play already hold the version code of a candidate with another file (#1763)? Here a
+ * Play error is a warning only: `post --verdict=READY` and `promotion start` check again.
+ */
+async function spentCodes(head, last) {
+  try {
+    const bundles = await listPlayBundles();
+    return {
+      head: playCodeRefusal({versionCode: buildAt(head), bundles}),
+      last:
+        last && last.build
+          ? playCodeRefusal({
+              versionCode: last.build,
+              sha256: last.aab,
+              bundles,
+            })
+          : null,
+    };
+  } catch (e) {
+    console.error(
+      `⚠️  Play did not answer, so the version codes are not checked: ${String(
+        e.message || e,
+      ).slice(0, 200)}`,
+    );
+    return {};
+  }
+}
+
 async function main() {
   if (cmd === 'candidate') {
     if (!ACTIONS.includes(flags.action)) usage('--action is required');
@@ -192,9 +248,11 @@ async function main() {
     // failed gates, and the paths from its commit to head (D3 A).
     let last = lastVerdict(events, flags.action);
     if (last && last.kind === 'not-ready') {
-      const meta = notReadyMeta(
-        (comments.find(c => c.id === last.id) || {}).body,
-      );
+      const {body} = comments.find(c => c.id === last.id) || {};
+      const meta = {
+        ...notReadyMeta(body),
+        aab: parseArtifacts(body).items['android-aab']?.sha256,
+      };
       let since = null;
       try {
         if (meta.sha) since = diff(meta.sha);
@@ -210,7 +268,8 @@ async function main() {
       events,
       last,
       rerun: Boolean(flags.rerun),
-      everyDays: policy().publicBetaEveryDays ?? 2,
+      spent: await spentCodes(head, last),
+      everyDays: policy().publicBetaEveryDays ?? 1,
     });
     console.log(
       flags.json
@@ -279,12 +338,35 @@ async function main() {
       if (p.length) problems.push(...p);
       else items[kind] = {sha256: sha256File(real), path: real};
     }
+    // The AAB must have the number of the build: the Promoter and the weekly production start
+    // find it on Play by that number (#1763).
+    if (items['android-aab']) {
+      const code = aabVersionCode(items['android-aab'].path);
+      if (code !== Number(flags.build))
+        problems.push(
+          `the AAB has version code ${code}, not ${flags.build}. Build it with \`android-archive.sh --bundle --prod\` and no BUILD_NUMBER`,
+        );
+    }
     if (problems.length) throw new Error(`refused: ${problems.join('; ')}`);
     const text = `${renderArtifacts(items)}\n`;
     if (typeof flags.out === 'string') {
       writeFileSync(flags.out, text);
       console.log(`✓ ${flags.out}`);
     } else process.stdout.write(text);
+  } else if (cmd === 'logos') {
+    // Gate 2: the QF sign-in screen shows these logos (lesson 24). @ai
+    const results = await checkLogos(logoTargets(policy()));
+    const word = {ok: 'PASS', fail: 'FAIL', 'not-run': 'NOT RUN'};
+    if (flags.json) console.log(JSON.stringify({results}));
+    else if (!results.length)
+      console.log(`NOT RUN ${logoRefusals(results)[0]}`);
+    else for (const r of results) console.log(`${word[r.state]} ${r.line}`);
+    const code = results.some(r => r.state === 'fail')
+      ? 3
+      : !results.length || results.some(r => r.state === 'not-run')
+        ? 1
+        : 0;
+    process.exit(code);
   } else if (cmd === 'holds') {
     const open = readOpenHolds();
     if (flags.json) console.log(JSON.stringify({open}));
@@ -329,6 +411,30 @@ async function main() {
       // A case that a train put on hold stays required for a public beta (D1 A).
       const held = holdRefusals(readOpenHolds());
       if (held.length) throw new Error(`refused: ${held.join('; ')}`);
+      // Gate 2b: a feature that soaks in the internal beta is hidden on the candidate
+      // (#1839). The flags come from this tree, the candidate commit. @ai
+      const soaking = internalBetaRefusals(
+        internalBetaFlags(
+          readFileSync(
+            join(here, '..', 'config', 'qariahFeatureFlags.ts'),
+            'utf8',
+          ),
+        ),
+        evidenceFiles(),
+        build,
+      );
+      if (soaking.length) throw new Error(`refused: ${soaking.join('; ')}`);
+      // Play must be able to take the audited AAB (#1763). Play that does not answer refuses
+      // too: 5686 and 6297 failed only at the upload, after the 24-hour soak. @ai
+      const code = playCodeRefusal({
+        versionCode: build,
+        sha256: parseArtifacts(report).items['android-aab'].sha256,
+        bundles: await listPlayBundles(),
+      });
+      if (code) throw new Error(`refused: ${code}.`);
+      // Gate 2: each QF client logo answers with an image (lesson 24). @ai
+      const logos = logoRefusals(await checkLogos(logoTargets(policy())));
+      if (logos.length) throw new Error(`refused: ${logos.join('; ')}`);
       git('fetch', '-q', 'origin', 'qariah-main');
       try {
         git('merge-base', '--is-ancestor', commit, 'origin/qariah-main');
@@ -361,7 +467,7 @@ async function main() {
       verdict === 'READY'
         ? `\n\n---\n\n**To publish at once, add this exact comment on this issue:**\n\n\`\`\`\n${approvalReply(
             {action, build},
-          )}\n\`\`\`\n\nWith no reply, this public beta goes out by itself 4 hours after this comment (owner, 2026-12-08, D5 A). The reply above publishes it at once. To stop it: \`hold public-beta ${build}\`. The Dispatcher starts the Promoter within 30 minutes.`
+          )}\n\`\`\`\n\nWith no reply, this public beta goes out by itself 24 hours after this comment, when nothing marked it unstable in that time: no NOT READY line, no hold, and no open \`anomaly\` or \`incident:*\` issue (owner, 2026-12-12, D2). The reply above publishes it at once. To stop it: \`hold public-beta ${build}\`. The Dispatcher starts the Promoter within 30 minutes.`
         : '';
     const body = `${first}\n\n${report}${ask}`;
     if (flags['dry-run']) {

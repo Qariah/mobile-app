@@ -22,6 +22,17 @@ import type {TFunction} from 'i18next';
 
 let mockAuthStatus = 'unauthenticated';
 const mockSignOut = jest.fn().mockResolvedValue(undefined);
+// @ai Qariah (#1839): Goals is on only in an internal-beta build
+// (config/qariahInternalBeta.ts). These tests run as one.
+jest.mock('@/config/qariahFeatureFlags', () => {
+  const actual = jest.requireActual('@/config/qariahFeatureFlags');
+  const flags = {...actual.qariahFeatureFlags, goals: true, goalsSync: true};
+  return {
+    ...actual,
+    qariahFeatureFlags: flags,
+    isQariahFeatureEnabled: (flag: keyof typeof flags) => flags[flag],
+  };
+});
 jest.mock('@/services/auth/AuthContext', () => ({
   useAuthStatus: () => mockAuthStatus,
 }));
@@ -165,7 +176,7 @@ describe('the Settings list of the phone and the iPad (one source)', () => {
     const {types} = await sectionTypes();
     expect(types).toEqual([
       [true, ['signIn']],
-      [false, ['mushafSettings', 'translations']],
+      [false, ['mushafSettings', 'translations', 'goals']],
       [false, ['defaultReciter', 'reciterChoice']],
       [false, ['language', 'notifications', 'storage']],
       ...UPSTREAM_REST,
@@ -191,7 +202,7 @@ describe('the Settings list of the phone and the iPad (one source)', () => {
     const {types} = await sectionTypes();
     expect(types).toEqual([
       [true, ['signIn']],
-      [false, ['mushafSettings', 'translations']],
+      [false, ['mushafSettings', 'translations', 'goals']],
       [false, ['defaultReciter', 'reciterChoice', 'backgroundPlayback']],
       [false, ['language', 'notifications', 'liteMode', 'storage']],
       ...UPSTREAM_REST,

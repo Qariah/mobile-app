@@ -5,14 +5,8 @@
  * quick-select shortcuts, and a "Play Audio" CTA into a single sheet.
  */
 
-import React, {useCallback, useEffect, useMemo, useState} from 'react';
-import {
-  View,
-  Text,
-  Pressable,
-  ScrollView as RNScrollView,
-  StyleSheet,
-} from 'react-native';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react'; // @ai
+import {View, Text, Pressable, StyleSheet} from 'react-native';
 import {ScaledSheet, moderateScale as ms} from '@/utils/scale';
 import {Ionicons} from '@expo/vector-icons';
 import Animated, {
@@ -21,10 +15,16 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
+import {useResponsive} from '@/hooks/useResponsive'; // @ai
 import {useTheme} from '@/hooks/useTheme';
 import {Theme} from '@/utils/themeUtils';
-import {SheetProps, SheetManager, ScrollView} from 'react-native-actions-sheet';
+import {SheetProps, SheetManager} from 'react-native-actions-sheet';
 import ActionSheet from '@/components/sheets/AdaptiveActionSheet';
+import {
+  SheetFooter,
+  SheetNestedScrollView, // @ai
+  SheetScrollView,
+} from './SheetGestures';
 import {
   useMushafPlayerStore,
   AvailableReciter,
@@ -72,6 +72,17 @@ function getRepeatLabel(value: number): string {
 }
 // @ai-end
 
+// @ai-start
+// The dimmed area that stays free on a phone between the status bar and the
+// sheet. A tap there closes the sheet, so it is a full touch target (48dp).
+const DIMMED_STRIP = 48;
+// The parts of the sheet around its scroll view, without the bottom insets:
+// - the drag handle: 2.5 high, and react-native-actions-sheet adds 5 above
+//   and 5 below;
+// - the paddings of `sheetContainer` and `stickyFooter`, and the Play button.
+const SHEET_FRAME_HEIGHT = 12.5 + ms(8) + ms(12) + ms(42) + ms(4);
+// @ai-end
+
 type AccordionSection = 'startVerse' | 'endVerse' | null; // @ai
 type VersePick = 'surahList' | 'ayahGrid';
 
@@ -116,16 +127,16 @@ const AnimatedChevron: React.FC<{expanded: boolean; color: string}> = ({
 // ---------------------------------------------------------------------------
 const ACCORDION_MAX_HEIGHT = ms(240);
 
+// A list that scrolls inside the sheet's own scroll view. Its touches never
+// drag the sheet, so it scrolls in either direction.
 const AccordionScrollList: React.FC<{children: React.ReactNode}> = ({
   children,
 }) => (
-  <RNScrollView
+  <SheetNestedScrollView // @ai
     style={{maxHeight: ACCORDION_MAX_HEIGHT}}
-    nestedScrollEnabled
-    showsVerticalScrollIndicator={false}
-    bounces={false}>
+    showsVerticalScrollIndicator={false}>
     {children}
-  </RNScrollView>
+  </SheetNestedScrollView>
 );
 
 // ---------------------------------------------------------------------------
@@ -141,6 +152,21 @@ export const MushafPlayerOptionsSheet = (
   const {t} = useTranslation('sheets');
   const {t: tReader} = useTranslation('reader'); // @ai
   const insets = useSafeAreaInsets();
+  // @ai-start
+  // react-native-actions-sheet replaces a `maxHeight` of the container with
+  // the window height minus the top inset. With a range picker open, the sheet
+  // then reached the status bar and left no dimmed area to tap. So the limit
+  // is on the scroll view. The bottom inset counts twice: the library and the
+  // footer each add it. The iPad card limits its own height.
+  const {height: windowHeight, isTablet} = useResponsive();
+  const scrollMaxHeight = isTablet
+    ? undefined
+    : windowHeight -
+      insets.top -
+      2 * insets.bottom -
+      SHEET_FRAME_HEIGHT -
+      DIMMED_STRIP;
+  // @ai-end
 
   const currentPage = props.payload?.currentPage ?? 1;
 
@@ -148,8 +174,13 @@ export const MushafPlayerOptionsSheet = (
   const storeRewayatId = useMushafPlayerStore(s => s.rewayatId);
   const storeReciterName = useMushafPlayerStore(s => s.reciterName);
   const storeRate = useMushafPlayerStore(s => s.rate);
-  const storeVerseRepeat = useMushafPlayerStore(s => s.verseRepeatCount);
-  const storeRangeRepeat = useMushafPlayerStore(s => s.rangeRepeatCount);
+  // @ai-start
+  // The counts last chosen here, not those of the playback going on: a
+  // verse's one-off Repeat used to leave "Loop" selected for every later
+  // Play.
+  const storeVerseRepeat = useMushafPlayerStore(s => s.savedVerseRepeatCount);
+  const storeRangeRepeat = useMushafPlayerStore(s => s.savedRangeRepeatCount);
+  // @ai-end
   const availableReciters = useMushafPlayerStore(s => s.availableReciters);
 
   // Compute defaults for this page, falling back to store range if available
@@ -363,6 +394,20 @@ export const MushafPlayerOptionsSheet = (
   // Play Audio
   const canPlay = !!selectedRewayatId && reciterCoversStart; // @ai
 
+  // @ai-start
+  // Closed without Play: forget the verse the sheet was opened for (Play on a
+  // verse before a reciter was chosen). Left in the store, it became the
+  // start of the next Play on any page. A range still set while nothing
+  // plays belongs to a start that failed and is given up here too.
+  const startedRef = useRef(false);
+  const handleBeforeClose = useCallback(() => {
+    if (startedRef.current) return;
+    const store = useMushafPlayerStore.getState();
+    store.setPendingStart(null);
+    if (store.playbackState === 'idle') store.clearRange();
+  }, []);
+  // @ai-end
+
   const handlePlayAudio = useCallback(() => {
     if (!selectedRewayatId || !selectedReciterName) return;
 
@@ -370,6 +415,7 @@ export const MushafPlayerOptionsSheet = (
     const selection = pickerSelection(numbering, startVerseKey, endVerseKey);
     if (!selection) return;
 
+    startedRef.current = true; // @ai
     const store = useMushafPlayerStore.getState();
     store.stop();
 
@@ -388,6 +434,8 @@ export const MushafPlayerOptionsSheet = (
     // commit it here (and committing a stale local copy was the bug).
     store.setVerseRepeatCount(verseRepeat);
     store.setRangeRepeatCount(rangeRepeat);
+    // ...and they are what the sheet opens on next time. @ai
+    store.saveRepeatCounts(verseRepeat, rangeRepeat); // @ai
 
     store.startPlayback(
       currentPage,
@@ -474,16 +522,16 @@ export const MushafPlayerOptionsSheet = (
       id={props.sheetId}
       containerStyle={styles.sheetContainer}
       indicatorStyle={styles.indicator}
-      // Disable the sheet's drag-to-dismiss pan while an accordion is open
-      // so vertical scrolling inside the accordion's inner ScrollView isn't
-      // intercepted by the sheet's gesture handler. Re-enable when nothing
-      // is expanded so the user can still swipe the sheet away.
-      gestureEnabled={expandedSection === null}>
-      <ScrollView
-        style={styles.scrollView}
+      // Also on while a range picker is open (@ai): the picker's list is a
+      // SheetNestedScrollView, so a scroll of the list does not move the
+      // sheet. On iOS, a swipe down at the top of the list does, as in the
+      // other sheets.
+      gestureEnabled={true}
+      onBeforeClose={handleBeforeClose /* @ai */}>
+      <SheetScrollView
+        style={[styles.scrollView, {maxHeight: scrollMaxHeight}] /* @ai */}
         contentContainerStyle={styles.container}
-        showsVerticalScrollIndicator={false}
-        bounces={true}>
+        showsVerticalScrollIndicator={false}>
         {/* Title */}
         <Text style={styles.title}>{t('mushafPlayer.title')}</Text>
 
@@ -689,10 +737,11 @@ export const MushafPlayerOptionsSheet = (
             })}
           </View>
         </View>
-      </ScrollView>
+      </SheetScrollView>
 
-      {/* Sticky Play Audio CTA — pinned outside scroll */}
-      <View
+      {/* Sticky Play Audio CTA — pinned outside scroll. A tap on it never
+          drags the sheet. */}
+      <SheetFooter
         style={[styles.stickyFooter, {paddingBottom: insets.bottom + ms(4)}]}>
         <Pressable
           style={[styles.playButton, !canPlay && styles.playButtonDisabled]}
@@ -715,7 +764,7 @@ export const MushafPlayerOptionsSheet = (
             {t('mushafPlayer.play')}
           </Text>
         </Pressable>
-      </View>
+      </SheetFooter>
     </ActionSheet>
   );
 };
@@ -732,7 +781,6 @@ const createStyles = (theme: Theme) =>
       borderTopLeftRadius: ms(20),
       borderTopRightRadius: ms(20),
       paddingTop: ms(8),
-      maxHeight: '85%',
       borderTopWidth: StyleSheet.hairlineWidth,
       borderLeftWidth: StyleSheet.hairlineWidth,
       borderRightWidth: StyleSheet.hairlineWidth,

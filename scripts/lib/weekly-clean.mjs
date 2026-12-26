@@ -67,6 +67,10 @@ export function triageDays(comments, {owner, since}) {
  *   triage          the dates of the triage run-health lines since betaAt (triageDays)
  *   readFile(rel)   a file of origin/qariah-main
  *   issuesSince(iso) the issues, open AND closed, updated since iso (GitHub REST)
+ *   phase           'start' (default) or 'notice'. At the notice (D2: up to 48 hours before
+ *                   the slot) the triage days cannot exist yet, so that check reports ok and
+ *                   says that the start checks it. `promotion next`, `start` and `verify` run
+ *                   the full checks, so no ramp starts without them.
  */
 export function cleanChecks({
   build,
@@ -77,6 +81,7 @@ export function cleanChecks({
   triage,
   readFile,
   issuesSince,
+  phase = 'start',
 }) {
   const out = [];
   const fail = (check, detail) => out.push({check, ok: false, detail});
@@ -84,15 +89,18 @@ export function cleanChecks({
     fail('inputs', 'no build or no public-beta DONE time');
     return out;
   }
-  // 1. Seven days of data, not seven calendar days: a day with no triage run saw nothing.
+  // 1. cleanDays days of data, not calendar days: a day with no triage run saw nothing.
   const days = triage || [];
+  const enough = Number.isFinite(cleanDays) && days.length >= cleanDays;
   out.push({
     check: `${cleanDays} days of triage data since the public beta`,
-    ok: Number.isFinite(cleanDays) && days.length >= cleanDays,
+    ok: enough || phase === 'notice',
     detail: `${days.length} triage DONE days since ${String(betaAt).slice(
       0,
       10,
-    )}${days.length ? ` (${days[0]} to ${days[days.length - 1]})` : ''}`,
+    )}${days.length ? ` (${days[0]} to ${days[days.length - 1]})` : ''}${
+      !enough && phase === 'notice' ? '; the start checks it again' : ''
+    }`,
   });
   // 2. The rollout record.
   let rollout = null;
@@ -187,6 +195,39 @@ export function cleanChecks({
         ).slice(0, 10)}`,
   });
   return out;
+}
+
+/**
+ * The auto public-beta soak (owner, 2026-12-12, D2): an OPEN issue with a label of `labels` or
+ * a prefix of `prefixes` (`anomaly`, `incident:*`), opened at or after the READY line, marks the
+ * internal beta unstable. The issue need not name the build: in the first day an anomaly is
+ * not yet tied to one. Fails closed: no labels, or a failed read, is a failure.
+ * → '' when clean, else the reason.
+ */
+export function soakIssueFailure({readyAt, labels, prefixes, issuesSince}) {
+  const ls = new Set(labels || []);
+  const ps = prefixes || [];
+  if (!readyAt) return 'no READY time for the soak';
+  if (ls.size === 0 && ps.length === 0)
+    return 'publicBetaAuto has no unstableIssueLabels and no unstableIssueLabelPrefixes';
+  let issues;
+  try {
+    issues = issuesSince(readyAt);
+  } catch (e) {
+    return `cannot read the issues: ${e.message}`;
+  }
+  const bad = (issues || []).filter(
+    i =>
+      !i.pull_request &&
+      i.state !== 'closed' &&
+      (i.created_at || '') >= readyAt &&
+      labelNames(i).some(n => ls.has(n) || ps.some(p => n.startsWith(p))),
+  );
+  if (!bad.length) return '';
+  return `an open anomaly or incident since the READY line: ${bad
+    .slice(0, 5)
+    .map(i => `#${i.number}`)
+    .join(', ')}${bad.length > 5 ? ` and ${bad.length - 5} more` : ''}`;
 }
 
 /** The failed checks, as one line, or '' when every check passed. */

@@ -186,6 +186,24 @@ if [ ! -f "$AAB_PATH" ]; then
     exit 1
 fi
 
+# @ai Qariah (#1839): an internal-beta AAB goes to the internal track only. It has the
+# features that soak in the internal beta (config/qariahInternalBeta.ts, Goals), and
+# those must not reach the open tracks. android-archive.sh names its archived copy
+# "-internal" and writes a mark file beside the tree's AAB.
+if [ "$TRACK" != "internal" ]; then
+    case "$AAB_PATH" in
+        *-internal.aab)
+            echo -e "${RED}❌ $AAB_PATH is an internal-beta build. It goes to the internal track only, not to $TRACK.${NC}"
+            exit 1
+            ;;
+    esac
+    if [ -f "$AAB_PATH.internal-beta" ]; then
+        echo -e "${RED}❌ $AAB_PATH is an internal-beta build ($AAB_PATH.internal-beta). It goes to the internal track only, not to $TRACK.${NC}"
+        echo -e "${RED}   Build the store AAB without --internal-beta and --upload=internal.${NC}"
+        exit 1
+    fi
+fi
+
 # Refuse an AAB that has the widget module but not its fonts (Sprint 51). The
 # widgets then show no Quran text, as in the builds 3490 and 3506. An AAB from
 # before the widgets (for example hotfix/3.2.0-anr-splash) has no widget assets,
@@ -246,18 +264,10 @@ for cmd in node jq curl; do
     fi
 done
 
-# ── Read AAB versionCode (for audit + reporting) ─────────────────────────────
-# Prefer aapt2 / aapt if installed; otherwise fall back to bundletool's
-# dump-manifest if present; otherwise grep the build.gradle versionCode.
-VERSION_CODE=""
-if command -v aapt >/dev/null 2>&1; then
-    VERSION_CODE=$(aapt dump badging "$AAB_PATH" 2>/dev/null | grep -oE "versionCode='[0-9]+'" | head -1 | grep -oE '[0-9]+' || true)
-fi
-if [ -z "$VERSION_CODE" ]; then
-    # Fallback: derive from build.gradle versionCode (what the AAB would have
-    # been built with, assuming no env-var override).
-    VERSION_CODE=$(grep -E '^\s*versionCode\s+[0-9]+' "$REPO_ROOT/android/app/build.gradle" 2>/dev/null | head -1 | grep -oE '[0-9]+' || true)
-fi
+# ── Read AAB versionCode (for reporting) ─────────────────────────────────────
+# From the manifest in the AAB (#1763). `aapt dump badging` cannot read an AAB, and the
+# number in build.gradle is a committed literal: the script printed 3367 for each build.
+VERSION_CODE=$(node "$SCRIPT_DIR/play-version-code.mjs" of "$AAB_PATH" 2>/dev/null || true)
 if [ -z "$VERSION_CODE" ]; then
     echo -e "${YELLOW}⚠️  Could not determine versionCode automatically; proceeding without it in the track release.${NC}"
 fi

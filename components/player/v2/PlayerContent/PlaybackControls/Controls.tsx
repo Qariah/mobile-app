@@ -15,7 +15,6 @@ import {
 // @ai-start
 import {localizeDigits} from '@/i18n/format';
 import {forceLTR} from '@/utils/rtl';
-import {useTranslation} from 'react-i18next'; // Qariah: the control labels
 import {usePlayerA11y} from '@/hooks/usePlayerA11y'; // @ai
 // Qariah: no UI change from the playback state while the app is in the background (#917).
 import {
@@ -23,6 +22,8 @@ import {
   selectForegroundQueue,
   selectForegroundTrackLoading,
 } from '@/services/player/store/foregroundPlayerState';
+import {isActivelyPlaying} from '@/services/player/utils/isActivelyPlaying';
+import {seekBy} from '@/components/player/v2/seekBy';
 // @ai-end
 
 const SEEK_INTERVAL = 15; // seconds
@@ -30,9 +31,8 @@ const SEEK_INTERVAL = 15; // seconds
 // @ai-start
 export const Controls = () => {
   const {theme} = useTheme();
-  const {t} = useTranslation(['common', 'qariah']); // @ai Qariah: the control labels
   const a11y = usePlayerA11y(); // @ai
-  const {play, pause, skipToNext, skipToPrevious, seekTo} = usePlayerActions();
+  const {play, pause, skipToNext, skipToPrevious} = usePlayerActions();
   // @ai Qariah: the held values while the app is in the background (#917).
   const playbackState = usePlayerStore(selectForegroundPlaybackState);
   const currentIndex = usePlayerStore(
@@ -42,10 +42,18 @@ export const Controls = () => {
     s => selectForegroundQueue(s).tracks.length,
   );
   const trackLoading = usePlayerStore(selectForegroundTrackLoading);
+  const repeatMode = usePlayerStore(s => s.settings.repeatMode);
+  // Next has nowhere to go from the last track, unless Repeat All takes it
+  // round to the first one, as the end of a track and Previous already do.
+  // It used to be greyed out on the last track with Repeat All on.
+  const nextDisabled =
+    trackLoading ||
+    (currentIndex === tracksLength - 1 && repeatMode !== 'queue');
 
-  // Optimistic state for play/pause
-  const [optimisticIsPlaying, setOptimisticIsPlaying] = useState(
-    () => playbackState === 'playing',
+  // Optimistic state for play/pause. A stalled stream ('buffering') still
+  // counts as playing, so the button shows Pause and the first tap pauses.
+  const [optimisticIsPlaying, setOptimisticIsPlaying] = useState(() =>
+    isActivelyPlaying(playbackState),
   );
 
   const handlePlayPause = useCallback(async () => {
@@ -75,7 +83,7 @@ export const Controls = () => {
 
   // Update optimistic state when actual state changes
   React.useEffect(() => {
-    setOptimisticIsPlaying(playbackState === 'playing');
+    setOptimisticIsPlaying(isActivelyPlaying(playbackState));
   }, [playbackState]);
 
   const handlePrevious = useCallback(async () => {
@@ -84,24 +92,24 @@ export const Controls = () => {
   }, [trackLoading, skipToPrevious]);
 
   const handleNext = useCallback(async () => {
-    if (trackLoading || currentIndex === tracksLength - 1) return;
+    if (nextDisabled) return;
     await skipToNext();
-  }, [trackLoading, currentIndex, tracksLength, skipToNext]);
+  }, [nextDisabled, skipToNext]);
 
+  // @ai-start
+  // seekBy() jumps from where the audio really is; the store's position can
+  // be two seconds old. The position is read at the press, so the controls
+  // do not render on every position tick.
   const handleSeekBackward = useCallback(async () => {
     if (trackLoading) return;
-    // @ai Qariah: read at the press, so that the position does not re-render every control.
-    const {position} = usePlayerStore.getState().playback;
-    await seekTo(Math.max(0, position - SEEK_INTERVAL));
-  }, [trackLoading, seekTo]);
+    await seekBy(-SEEK_INTERVAL);
+  }, [trackLoading]);
 
   const handleSeekForward = useCallback(async () => {
     if (trackLoading) return;
-    await seekTo(usePlayerStore.getState().playback.position + SEEK_INTERVAL);
-  }, [trackLoading, seekTo]);
-
-  const isLastTrack = currentIndex === tracksLength - 1;
-  const seekSeconds = localizeDigits(SEEK_INTERVAL); // @ai
+    await seekBy(SEEK_INTERVAL);
+  }, [trackLoading]);
+  // @ai-end
 
   return (
     <View style={[styles.container, forceLTR]}>
@@ -109,10 +117,6 @@ export const Controls = () => {
         onPress={handleSeekBackward}
         {...a11y.skipBack(SEEK_INTERVAL, trackLoading)}
         disabled={trackLoading}
-        accessibilityRole="button" // @ai
-        accessibilityLabel={t('qariah:a11y.player.skipBack', {
-          seconds: seekSeconds,
-        })} // @ai
         testID="player-skip-back" // @ai
         style={trackLoading && styles.disabledButton}>
         <View style={styles.seekBackwardContainer}>
@@ -140,8 +144,6 @@ export const Controls = () => {
           onPress={handlePrevious}
           {...a11y.previous(trackLoading)}
           style={[styles.sideButton, trackLoading && styles.disabledButton]}
-          accessibilityRole="button" // @ai
-          accessibilityLabel={t('qariah:a11y.player.previous')} // @ai
           testID="player-previous" // @ai
           disabled={trackLoading}>
           <PreviousIcon
@@ -156,10 +158,6 @@ export const Controls = () => {
             onPress={handlePlayPause}
             {...a11y.playPause(optimisticIsPlaying, trackLoading)}
             disabled={trackLoading}
-            accessibilityRole="button" // @ai
-            accessibilityLabel={
-              optimisticIsPlaying ? t('actions.pause') : t('actions.play')
-            } // @ai the label follows the icon
             testID="player-play-pause" // @ai
             style={styles.playPauseButton}>
             {optimisticIsPlaying ? (
@@ -171,14 +169,14 @@ export const Controls = () => {
         </View>
         <Pressable
           onPress={handleNext}
-          {...a11y.next(isLastTrack || trackLoading)}
-          style={[styles.sideButton, isLastTrack && styles.disabledButton]}
-          accessibilityRole="button" // @ai
-          accessibilityLabel={t('actions.next')} // @ai
+          {...a11y.next(nextDisabled)}
+          style={[styles.sideButton, nextDisabled && styles.disabledButton]}
           testID="player-next" // @ai
-          disabled={isLastTrack || trackLoading}>
+          disabled={nextDisabled}>
           <NextIcon
-            color={isLastTrack ? theme.colors.textSecondary : theme.colors.text}
+            color={
+              nextDisabled ? theme.colors.textSecondary : theme.colors.text
+            }
             size={moderateScale(16)}
           />
         </Pressable>
@@ -187,10 +185,6 @@ export const Controls = () => {
         onPress={handleSeekForward}
         {...a11y.skipForward(SEEK_INTERVAL, trackLoading)}
         disabled={trackLoading}
-        accessibilityRole="button" // @ai
-        accessibilityLabel={t('qariah:a11y.player.skipForward', {
-          seconds: seekSeconds,
-        })} // @ai
         testID="player-skip-forward" // @ai
         style={trackLoading && styles.disabledButton}>
         <View style={styles.seekForwardContainer}>

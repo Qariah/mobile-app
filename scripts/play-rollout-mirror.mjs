@@ -17,7 +17,9 @@
 // `mirror` sets the Android fraction to the iOS rung (a dry run without
 // --apply). `promote` puts a version code from another track on production as
 // a staged rollout (a dry run without --apply); Play reviews it before it
-// serves it. `halt` stops the staged rollout of the version code (a dry run
+// serves it. When a newer version code replaced it on that track (a newer
+// public beta), `promote` takes it from the app's bundle library, with the
+// notes of --notes-file (#1837; the rule is promoteSource in the lib). `halt` stops the staged rollout of the version code (a dry run
 // without --apply): Play serves the completed release to every new install, the
 // users who have the build keep it, and the mirror never changes a halted
 // release. A halted release cannot resume; a new version code replaces it.
@@ -44,7 +46,7 @@
 //   - Stop Android at once: `halt --apply` here, or halt the release in the
 //     Play Console. The mirror never changes a halted release.
 //
-// Env (from .env.local): APP_STORE_CONNECT_API_KEY_ID, _ISSUER_ID (not in
+// Env (qariah-run loads it from the vault or .env.local): APP_STORE_CONNECT_API_KEY_ID, _ISSUER_ID (not in
 // calendar mode) and
 // ~/.appstoreconnect/private_keys/AuthKey_<KID>.p8; a Play key with the
 // "Release manager" role (scripts/lib/google-play-auth.mjs finds it). The
@@ -66,6 +68,7 @@ import {
   pct,
   planAndroid,
   resolveDay1,
+  promoteSource,
   promoteTrack,
   supersededBy,
   trackForPlan,
@@ -136,7 +139,7 @@ function ascHeaders() {
   const ISS = process.env.APP_STORE_CONNECT_ISSUER_ID;
   if (!KID || !ISS)
     usage(
-      'APP_STORE_CONNECT_API_KEY_ID / _ISSUER_ID not set (source .env.local)',
+      'APP_STORE_CONNECT_API_KEY_ID / _ISSUER_ID not set (run it through ~/.claude/bin/qariah-run)',
     );
   const key = readFileSync(
     `${process.env.HOME}/.appstoreconnect/private_keys/AuthKey_${KID}.p8`,
@@ -214,6 +217,11 @@ async function play() {
     put: (name, body) => call('PUT', `edits/${edit.id}/tracks/${name}`, body),
     // The review state of each release (no edit: what Google Play serves).
     releases: name => call('GET', `tracks/${name}/releases`),
+    // The version codes of every bundle that the app has on Play (#1837).
+    bundles: async () =>
+      ((await call('GET', `edits/${edit.id}/bundles`))?.bundles ?? []).map(b =>
+        Number(b.versionCode),
+      ),
     // A plain commit: Play sends a new production release for review by itself,
     // and a fraction change needs no review. If Play asks for
     // changesNotSentForReview, the change would wait for a person, so stop.
@@ -266,13 +274,25 @@ if (cmd === 'promote') {
       p.track('production'),
       p.track(from),
     ]);
+    // A newer public beta can have replaced the version code on the source
+    // track: then read the bundle library (#1837, rule in promoteSource).
+    const library = findRelease(source, versionCode)
+      ? undefined
+      : await p.bundles();
+    const src = promoteSource({source, versionCode, library, notes});
     const body = promoteTrack({
       production,
       source,
       versionCode,
       fraction,
       notes,
+      library,
     });
+    console.log(
+      src.from === 'library'
+        ? `source: vc ${versionCode} from the bundle library (vc ${src.replacedBy} replaced it on the ${from} track)`
+        : `source: vc ${versionCode} on the ${from} track`,
+    );
     console.log(
       `production now: ${(production.releases ?? []).map(describe).join('; ') || 'empty'}`,
     );

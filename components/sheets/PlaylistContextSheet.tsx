@@ -14,8 +14,15 @@ import {SheetProps, SheetManager} from 'react-native-actions-sheet';
 import ActionSheet from '@/components/sheets/AdaptiveActionSheet';
 import {useTheme} from '@/hooks/useTheme';
 import {usePlaylistsStore} from '@/store/playlistsStore';
-import {downloadSurah} from '@/services/downloadService';
-import {useDownloadStore} from '@/services/player/store/downloadStore';
+// @ai-start
+import {downloadFailureReason, downloadSurah} from '@/services/downloadService';
+import {useNetworkStore} from '@/store/networkStore';
+// @ai-end
+import {
+  deferPlaylistDownloadProgress, // @ai
+  useDownloadStore,
+} from '@/services/player/store/downloadStore';
+import {useShallow} from 'zustand/react/shallow'; // @ai
 import {CheckIcon} from '@/components/Icons';
 import {Ionicons} from '@expo/vector-icons';
 import {useCollectionDownloadState} from '@/hooks/useCollectionDownloadState';
@@ -25,6 +32,8 @@ import {useTranslation} from 'react-i18next';
 // @ai-end
 
 // @ai-start
+const EMPTY_PLAYLIST_PROGRESS = {current: 0, total: 0, percentage: 0};
+
 export const PlaylistContextSheet = (props: SheetProps<'playlist-context'>) => {
   const {theme} = useTheme();
   const {t} = useTranslation(['sheets', 'common']);
@@ -45,7 +54,21 @@ export const PlaylistContextSheet = (props: SheetProps<'playlist-context'>) => {
     isDownloading,
     isDownloadingWithRewayat,
     setPlaylistDownloadProgress,
-  } = useDownloadStore();
+  } = useDownloadStore(
+    // @ai Select the actions only. A whole-store subscription re-rendered the
+    // sheet for each track progress tick of each download.
+    useShallow(state => ({
+      addDownload: state.addDownload,
+      setDownloading: state.setDownloading,
+      clearDownloading: state.clearDownloading,
+      setDownloadProgress: state.setDownloadProgress,
+      isDownloaded: state.isDownloaded,
+      isDownloadedWithRewayat: state.isDownloadedWithRewayat,
+      isDownloading: state.isDownloading,
+      isDownloadingWithRewayat: state.isDownloadingWithRewayat,
+      setPlaylistDownloadProgress: state.setPlaylistDownloadProgress,
+    })),
+  );
 
   const isMountedRef = useRef(true);
   const downloadCancelledRef = useRef(false);
@@ -59,17 +82,9 @@ export const PlaylistContextSheet = (props: SheetProps<'playlist-context'>) => {
     state => state.playlistDownloads[playlistId] !== undefined,
   );
 
-  const [downloadProgress, setDownloadProgressState] = useState(
-    playlistProgress || {current: 0, total: 0, percentage: 0},
-  );
-
-  useEffect(() => {
-    if (playlistProgress) {
-      setDownloadProgressState(playlistProgress);
-    } else {
-      setDownloadProgressState({current: 0, total: 0, percentage: 0});
-    }
-  }, [playlistProgress]);
+  // @ai Render the store value. An effect that copied it into local state
+  // added a second, nested update for each store write (Sentry QARIAHV2-65).
+  const downloadProgress = playlistProgress ?? EMPTY_PLAYLIST_PROGRESS;
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -86,6 +101,7 @@ export const PlaylistContextSheet = (props: SheetProps<'playlist-context'>) => {
         reciterId: string;
         surahId: string;
         rewayatId?: string;
+        userRecitationId?: string;
       };
     }>
   >([]);
@@ -101,6 +117,7 @@ export const PlaylistContextSheet = (props: SheetProps<'playlist-context'>) => {
           reciterId: item.reciterId,
           surahId: item.surahId,
           rewayatId: item.rewayatId,
+          userRecitationId: item.userRecitationId,
         },
       }));
       setPlaylistData(transformedData);
@@ -152,7 +169,6 @@ export const PlaylistContextSheet = (props: SheetProps<'playlist-context'>) => {
         percentage: 0,
       };
       setPlaylistDownloadProgress(playlistId, initialProgress);
-      setDownloadProgressState(initialProgress);
 
       const playlistItems = await getPlaylistItems(playlistId);
 
@@ -168,6 +184,10 @@ export const PlaylistContextSheet = (props: SheetProps<'playlist-context'>) => {
       }
 
       const itemsToDownload = playlistItems.filter(item => {
+        // The user's own uploads are already on the device. Downloading
+        // "their" surah fetched the tagged reciter's catalogue recording
+        // instead, a file the playlist never plays.
+        if (item.userRecitationId) return false;
         if (item.rewayatId) {
           return !isDownloadedWithRewayat(
             item.reciterId,
@@ -195,9 +215,10 @@ export const PlaylistContextSheet = (props: SheetProps<'playlist-context'>) => {
         percentage: 0,
       };
       setPlaylistDownloadProgress(playlistId, progress);
-      if (isMountedRef.current) {
-        setDownloadProgressState(progress);
-      }
+
+      let downloadedCount = 0;
+      let failedCount = 0;
+      let lastFailure: unknown;
 
       const downloadItem = async (
         item: (typeof itemsToDownload)[0],
@@ -217,6 +238,19 @@ export const PlaylistContextSheet = (props: SheetProps<'playlist-context'>) => {
           : isDownloading(item.reciterId, item.surahId);
 
         if (isCurrentlyDownloading) {
+          return;
+        }
+
+        // A playlist can hold the same recitation twice. Its first copy has
+        // just been downloaded; do not fetch the file again for the second.
+        const alreadyDownloaded = item.rewayatId
+          ? isDownloadedWithRewayat(
+              item.reciterId,
+              item.surahId,
+              item.rewayatId,
+            )
+          : isDownloaded(item.reciterId, item.surahId);
+        if (alreadyDownloaded) {
           return;
         }
 
@@ -249,9 +283,8 @@ export const PlaylistContextSheet = (props: SheetProps<'playlist-context'>) => {
                 percentage: Math.min(overallProgress * 100, 99),
               };
 
-              setTimeout(() => {
-                setPlaylistDownloadProgress(playlistId, newProgress);
-              }, 0);
+              // @ai One coalesced write (see deferPlaylistDownloadProgress).
+              deferPlaylistDownloadProgress(playlistId, newProgress);
             },
           );
 
@@ -269,6 +302,7 @@ export const PlaylistContextSheet = (props: SheetProps<'playlist-context'>) => {
             downloadDate: Date.now(),
             status: 'completed',
           });
+          downloadedCount += 1;
 
           clearDownloading(downloadId);
 
@@ -278,12 +312,13 @@ export const PlaylistContextSheet = (props: SheetProps<'playlist-context'>) => {
             percentage: ((index + 1) / itemsToDownload.length) * 100,
           };
 
-          setTimeout(() => {
-            setPlaylistDownloadProgress(playlistId, newProgress);
-          }, 0);
+          // @ai One coalesced write (see deferPlaylistDownloadProgress).
+          deferPlaylistDownloadProgress(playlistId, newProgress);
         } catch (error) {
           console.error(`Failed to download surah ${surahId}:`, error);
           clearDownloading(downloadId);
+          failedCount += 1;
+          lastFailure = error;
         }
       };
 
@@ -303,25 +338,45 @@ export const PlaylistContextSheet = (props: SheetProps<'playlist-context'>) => {
           percentage: 100,
         };
 
-        setTimeout(() => {
-          setPlaylistDownloadProgress(playlistId, finalProgress);
-        }, 0);
+        // @ai One coalesced write (see deferPlaylistDownloadProgress).
+        deferPlaylistDownloadProgress(playlistId, finalProgress);
 
         setTimeout(() => {
           setPlaylistDownloadProgress(playlistId, null);
           if (isMountedRef.current) {
-            setDownloadProgressState({
-              current: 0,
-              total: 0,
-              percentage: 0,
-            });
-            Alert.alert(
-              t('playlistContext.completeTitle'),
-              t('playlistContext.completeMessage', {
-                count: itemsToDownload.length,
-                name: playlistName,
-              }),
-            );
+            // Say what really happened. This used to announce "Successfully
+            // downloaded N items" whatever the outcome, also when every
+            // item had failed (for instance offline).
+            if (failedCount === 0) {
+              if (downloadedCount > 0) {
+                Alert.alert(
+                  t('playlistContext.completeTitle'),
+                  t('playlistContext.completeMessage', {
+                    count: downloadedCount,
+                    name: playlistName,
+                  }),
+                );
+              }
+            } else if (downloadedCount > 0) {
+              Alert.alert(
+                t('playlistContext.partialTitle'),
+                t('playlistContext.partialMessage', {
+                  downloaded: downloadedCount,
+                  total: downloadedCount + failedCount,
+                  name: playlistName,
+                }),
+              );
+            } else {
+              const offline =
+                downloadFailureReason(lastFailure) === 'offline' ||
+                !useNetworkStore.getState().isOnline;
+              Alert.alert(
+                t('playlistContext.failedTitle'),
+                offline
+                  ? t('options.downloadOfflineHint')
+                  : t('playlistContext.failedMessage'),
+              );
+            }
           }
         }, 500);
       } else {
@@ -331,11 +386,6 @@ export const PlaylistContextSheet = (props: SheetProps<'playlist-context'>) => {
       console.error('Failed to download playlist:', error);
       setPlaylistDownloadProgress(playlistId, null);
       if (isMountedRef.current) {
-        setDownloadProgressState({
-          current: 0,
-          total: 0,
-          percentage: 0,
-        });
         Alert.alert(
           t('playlistContext.failedTitle'),
           t('playlistContext.failedMessage'),

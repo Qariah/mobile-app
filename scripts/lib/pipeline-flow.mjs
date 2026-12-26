@@ -10,6 +10,8 @@
 // functions; it keeps the verdicts. No I/O here:
 // scripts/__tests__/pipeline-flow.test.mjs covers every rule.
 
+import {isInternalCodeOf} from './play-version-code.mjs';
+
 const HOUR = 36e5;
 const DAY = 864e5;
 const TZ = 'America/Los_Angeles';
@@ -391,8 +393,16 @@ export function storeBuilds(store, {lines = [], events = []} = {}) {
     }
     for (const r of track || []) {
       if (!r.status || r.status === 'draft') continue;
+      // The internal AAB of build N has the Play code N + 1 (#1763): show one build. The iOS
+      // beta or the run line names N. A code with no such pair keeps its own row.
       for (const vc of r.versionCodes || [])
-        get(vc).android = PLAY_STATUS[r.status] || r.status;
+        get(
+          track === store?.android?.internal &&
+            !by.has(String(vc)) &&
+            isInternalCodeOf(vc, [...by.keys(), ...auto])
+            ? Number(vc) - 1
+            : vc,
+        ).android = PLAY_STATUS[r.status] || r.status;
     }
     return [...by.values()].sort((a, b) => Number(b.build) - Number(a.build));
   };

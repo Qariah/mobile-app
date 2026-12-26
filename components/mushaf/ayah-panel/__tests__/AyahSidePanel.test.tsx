@@ -108,6 +108,11 @@ jest.mock('../AyahPanelNotesTab', () => {
   };
 });
 
+// The Reflections tab scrolls on the sheet's SheetScrollView (upstream, since
+// the 2026-11 sync), which needs the native gesture handler: use the plain
+// views of its test mock.
+jest.mock('@/components/sheets/verse-actions/sheetGestures');
+
 jest.mock('@/services/userState/communityReflectionsProvider', () => ({
   qariahCommunityReflectionsProvider: () => mockReflections(),
 }));

@@ -138,6 +138,7 @@ class BayaanLibraryService : MediaLibraryService() {
     player?.detach()
     player?.release()
     session?.release()
+    MediaButtonRepick.afterCarSessionReleased(this)
     session = null
     player = null
     super.onDestroy()

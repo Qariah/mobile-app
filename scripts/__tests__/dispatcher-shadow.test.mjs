@@ -465,7 +465,7 @@ test('heartbeat: the largest gap, the tail gap to now, and the 10-minute limit',
 // --- the install script and the launcher -------------------------------------------------
 
 function installEnv(base, tasks) {
-  return {
+  const env = {
     ...process.env,
     HOME: join(base, 'home'),
     QARIAH_LAUNCH_AGENTS_DIR: join(base, 'agents'),
@@ -473,6 +473,10 @@ function installEnv(base, tasks) {
     QARIAH_DISPATCHER_LOG: join(base, 'logs', 'dispatcher.log'),
     QARIAH_TASKS_TREE: tasks,
   };
+  // A worker that the live Dispatcher starts has QARIAH_DISPATCHER_MODE=live in its
+  // environment. These tests check the shadow default, so they must not inherit it.
+  delete env.QARIAH_DISPATCHER_MODE;
+  return env;
 }
 
 test('install-dispatcher-shadow.sh: a valid plist every 120 s from the task tree, --uninstall', () =>

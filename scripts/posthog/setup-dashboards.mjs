@@ -13,7 +13,7 @@
  * by deleting + recreating insights with matching short_id-prefixed names.
  *
  * Usage:
- *   set -a && source .env.local && set +a
+ *   settings: put ~/.claude/bin/qariah-run -C <this checkout> before each command
  *   node scripts/posthog/setup-dashboards.mjs
  *
  * Region: US (us.posthog.com). Doc historically said EU; corrected here.
@@ -26,7 +26,7 @@ const PROJECT = process.env.POSTHOG_PROJECT_ID;
 if (!TOKEN || !PROJECT) {
   console.error(
     'Missing POSTHOG_PERSONAL_API_TOKEN or POSTHOG_PROJECT_ID env. ' +
-      'Run: set -a && source .env.local && set +a',
+      'Run: ~/.claude/bin/qariah-run -C <this checkout> node scripts/posthog/setup-dashboards.mjs',
   );
   process.exit(1);
 }

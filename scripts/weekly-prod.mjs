@@ -1,15 +1,19 @@
 #!/usr/bin/env node
 // @ai
 //
-// scripts/weekly-prod.mjs — weekly production (Graph v2, D5 A; owner 2026-11-26).
+// scripts/weekly-prod.mjs — weekly production (Graph v2, D5 A; owner 2026-11-26; soak and
+// slot, owner 2026-12-12, D2).
 //
 //   node scripts/weekly-prod.mjs status [--json]
 //   node scripts/weekly-prod.mjs plan [--apply] [--json]
 //   node scripts/weekly-prod.mjs notes --ios-out=<file> --play-out=<file> [--sha=<commit>]
 //
-// Each week the last public beta with a READY audit and seven clean days starts the 7-day
-// production ramp, unless the owner replied `hold prod`. The Daily-card rule (READY, the
-// public-beta DONE line, the hold, the notice, one start a week) is evaluateWeekly in
+// Each week, at the slot (`weeklyProduction.slot`: Tuesday 10:00 America/Los_Angeles, open
+// 8 hours), the latest public beta with a READY audit and 48 clean hours on the public track
+// (cleanDays 2) starts the 7-day production ramp, unless the owner replied `hold prod`. The
+// notice goes out in the notice window: from 48 hours to 12 hours (noticeHours) before the
+// slot. The Daily-card rule (READY, the public-beta DONE line, the hold, the notice, the slot,
+// one start a slot) is evaluateWeekly in
 // scripts/lib/promotion-approval.mjs. This script adds the checks that need more than the
 // Daily card ("clean"):
 //   - no production ramp is in flight: docs/operations/active-rollout.json (from
@@ -20,8 +24,10 @@
 //     the title or the body, or a label `build:<n>`) was opened since the public beta.
 //
 // `status` prints the verdict. Exit 0 = there is work (notice-due: run `plan --apply`;
-// approved: the Promoter may start), 3 = nothing to do this firing, 4 = held or not clean
-// (the line says why), 1 = an error.
+// approved: the Promoter may start), 3 = nothing to do this firing (soaking, `slot` = wait for
+// the notice window or the slot), 4 = held or not clean (the line says why), 1 = an error.
+// At notice-due the triage-days check reports ok (the days cannot exist yet); the start runs
+// the full clean checks.
 // `plan` (a dry run without --apply) posts `promotion: PLANNED prod <build> commit=<sha>` on
 // the Daily card and files ONE owner-queue decision item that says when the ramp starts and
 // gives the reply `hold prod`. It only acts on notice-due and a clean build.
@@ -108,6 +114,7 @@ function verdict() {
     reason: w.reason,
     sha: w.ready && w.ready.sha,
     betaAt: w.beta && w.beta.at,
+    slot: w.slot || null,
   };
   if (['notice-due', 'notice', 'approved'].includes(w.state)) {
     const {checks, failure} = weeklyClean({
@@ -117,6 +124,7 @@ function verdict() {
       owner: ctx.owner,
       events,
       block,
+      phase: w.state === 'notice-due' ? 'notice' : 'start',
     });
     if (failure)
       return {
@@ -126,11 +134,8 @@ function verdict() {
         exit: 4,
         reason: `not clean: ${failure}`,
       };
-    const startAt = w.approval
-      ? new Date(
-          Date.parse(w.approval.at) + rule.noticeHours * 36e5,
-        ).toISOString()
-      : null;
+    // D2: the ramp starts at the slot (the notice window ends noticeHours before it).
+    const startAt = w.slot || null;
     return {
       ...base,
       checks,
@@ -199,15 +204,18 @@ function plan(v) {
     console.log('weekly-prod: nothing to plan');
     process.exit(v.exit === 0 ? 3 : v.exit);
   }
-  const startAt = new Date(
-    Date.now() + v.rule.noticeHours * 36e5,
-  ).toISOString();
+  const startAt = v.slot;
+  if (!startAt) throw new Error('the verdict has no slot');
   const line = `promotion: PLANNED prod ${v.build} commit=${v.sha}`;
   const body = [
     line,
     '',
-    `Weekly production (Graph v2, D5 A): public beta ${v.build} has a READY audit and ${v.rule.cleanDays} clean days.`,
-    `The Promoter starts its 7-day production ramp at the first firing after ${startAt}.`,
+    `Weekly production (Graph v2, D5 A; D2 2026-12-12): public beta ${
+      v.build
+    } has a READY audit and will have at least ${
+      v.rule.cleanDays * 24
+    } hours on the public track at the slot.`,
+    `The Promoter starts its 7-day production ramp at the weekly slot, ${startAt} (${v.rule.slot.weekday} ${v.rule.slot.time} ${v.rule.slot.timeZone}), if it is still clean then.`,
     'Reply `hold prod` (or `hold prod ' +
       v.build +
       '`) here on the Daily card, or on the owner-queue item, to stop it.',

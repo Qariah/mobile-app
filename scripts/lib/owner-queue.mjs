@@ -11,7 +11,7 @@
 // one GitHub issue with the label `owner-queue`. The Steward (a cloud routine,
 // .claude/routines/qariah-steward.md) reads the open queue every 4 hours and
 // answers it, fixes it, hands it to the Fixer, or escalates it to the owner.
-// The owner gets a push only for a decision of his (scripts/owner-push.mjs).
+// The owner gets an urgent email only for an escalated item (scripts/urgent-email.mjs).
 //
 // One issue = one item. Its body carries:
 //   <!-- owner-queue:<key> -->     the dedup marker (one open issue for each key)
@@ -25,6 +25,7 @@
 // No I/O here. scripts/__tests__/owner-queue.test.mjs covers every rule.
 
 import {approvalReply} from './promotion-approval.mjs';
+import {GH_REPO} from './triage-common.mjs';
 
 export const LABEL = 'owner-queue';
 export const KINDS = ['decision', 'action', 'info'];
@@ -90,7 +91,13 @@ export function markerFor(key) {
 
 const MARKER_RE = /<!--\s*owner-queue:([a-z0-9][a-z0-9._-]{0,79})\s*-->/;
 const FIELD_RE =
-  /^-\s*(kind|run|due|priority|asked|do|not-before|blocks|session)\s*:\s*(.+?)\s*$/i;
+  /^-\s*(kind|run|due|priority|asked|do|not-before|blocks|session|vault-field)\s*:\s*(.+?)\s*$/i;
+/**
+ * A 1Password field that an item may wait for (`--vault-field`): the name of a setting. Not a
+ * name that changes how every program runs. @ai
+ */
+export const VAULT_FIELD_NAME =
+  /^(?!LD_|DYLD_|GIT_|NODE_OPTIONS$|NODE_PATH$|BASH_ENV$)[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/;
 /** The steps of the Pipeline page that `--blocks` may name. */
 export const BLOCK_STEPS = [
   'collect',
@@ -127,8 +134,30 @@ export function defaultReply(kind) {
 // command. The publish guard denies a command with the text of a release
 // approval in it (#835). `promotion` is the public-beta approval that the
 // Promoter reads (scripts/lib/promotion-approval.mjs, approvalReply).
+//
+// @ai WHERE (2026-12-12). The Promoter counts an approval only when it is its
+// own comment on the Daily card (promotion-approval.mjs reads that issue
+// alone). On 2026-12-11 Omar posted the go on the retry item #1583, and the
+// retry never ran, because the Reply section gave the line and not the place.
+// So the first line names the card, links it, and holds the line to paste:
+// the digest and the Steward show the first line only.
+export const DAILY_CARD_NUMBER = 510;
+export const dailyCardUrl = (repo = GH_REPO) =>
+  `https://github.com/${repo}/issues/${DAILY_CARD_NUMBER}`;
+/** The one line to paste on the Daily card, alone. */
+export const promotionLine = build =>
+  approvalReply({action: 'public-beta', build});
 export const REPLY_KINDS = {
-  promotion: build => approvalReply({action: 'public-beta', build}),
+  promotion: build =>
+    [
+      `Post this line as its own comment on the Daily card #${DAILY_CARD_NUMBER} (${dailyCardUrl()}), not on this issue: \`${promotionLine(build)}\``,
+      '',
+      '```text',
+      promotionLine(build),
+      '```',
+      '',
+      `The Promoter reads approvals on the Daily card only. The same line on this issue does not count.`,
+    ].join('\n'),
 };
 
 /**
@@ -175,6 +204,17 @@ export function validateAsk(f = {}) {
       .filter(b => b && !BLOCK_STEPS.includes(b));
     if (bad.length)
       errors.push(`--blocks must name steps of ${BLOCK_STEPS.join('|')}`);
+  }
+  // @ai The Mac watches these fields and finishes the item (scripts/vault-watch.mjs).
+  if (out.vaultField !== undefined) {
+    const names = String(out.vaultField)
+      .split(/[\s,]+/)
+      .filter(Boolean);
+    if (!names.length || names.some(n => !VAULT_FIELD_NAME.test(n)))
+      errors.push('--vault-field must be setting names: NAME_A[,NAME_B]');
+    else if (out.kind === 'info')
+      errors.push('--vault-field goes with --kind=action or decision');
+    else out.vaultField = names.join(', ');
   }
   if (
     out.priority === undefined ||
@@ -227,12 +267,12 @@ export function labelsFor({kind, priority = 'P2', session}) {
 /**
  * True when an `ask` from an interactive session escalates at once: a P0 or a
  * P1. The session waits now, so it does not wait for the Steward's 4-hour
- * cycle or the 9am PT batch. The `escalated` label starts owner-push.yml, the
- * same push that a scheduled run's item gets from the Steward.
+ * cycle or the 9am PT batch. The `escalated` label starts the urgent email
+ * (scripts/urgent-email.mjs), the same as for an item that the Steward escalates.
  */
 export function escalatesOnAsk(f = {}) {
   const {session, priority} = f;
-  // @ai A disk shortfall is the Disk Janitor's, never an owner push (isDiskShortfall).
+  // @ai A disk shortfall is the Disk Janitor's, never an owner alert (isDiskShortfall).
   return (
     !!session && (priority === 'P0' || priority === 'P1') && !isDiskShortfall(f)
   );
@@ -255,6 +295,7 @@ export function renderBody({
   notBefore,
   blocks,
   session,
+  vaultField,
 }) {
   const L = [markerFor(key), '', `- kind: ${kind}`, `- priority: ${priority}`];
   if (run) L.push(`- run: ${run}`);
@@ -264,9 +305,16 @@ export function renderBody({
   if (todo) L.push(`- do: ${todo}`);
   if (notBefore) L.push(`- not-before: ${notBefore}`);
   if (blocks) L.push(`- blocks: ${blocks}`);
-  L.push('', String(body).trim(), '', '## Reply', '', String(reply).trim(), '');
+  if (vaultField) L.push(`- vault-field: ${vaultField}`);
+  L.push('', String(body).trim(), '');
+  if (vaultField)
+    L.push(
+      'The Mac checks 1Password every 10 minutes. After you save the value, no reply is needed.',
+      '',
+    );
+  L.push('## Reply', '', String(reply).trim(), '');
   L.push(
-    '_Filed by `scripts/owner-queue.mjs`. The Steward (`.claude/routines/qariah-steward.md`) reads this queue every 4 hours. It answers, fixes, hands over, or escalates. An escalation assigns the owner and sends a phone push (an email when the push is not delivered)._',
+    '_Filed by `scripts/owner-queue.mjs`. The Steward (`.claude/routines/qariah-steward.md`) reads this queue every 4 hours. It answers, fixes, hands over, or escalates. An escalation assigns the owner and sends one email to tech@qariah.org._',
   );
   return L.join('\n');
 }
@@ -279,7 +327,7 @@ export function replyOf(body) {
   return m ? m[1].trim() : '';
 }
 
-/** The `- kind:` style fields of a body → {kind, run, due, priority, asked, do, not-before, blocks}. */
+/** The `- kind:` style fields of a body → {kind, run, due, priority, asked, do, not-before, blocks, session, vault-field}. */
 export function fieldsOf(body) {
   const out = {};
   for (const line of String(body || '').split('\n')) {
@@ -307,8 +355,8 @@ export function parseQueueIssue(issue) {
   const priority = pl
     ? pl.slice('priority:'.length)
     : PRIORITIES.includes(f.priority)
-    ? f.priority
-    : 'P2';
+      ? f.priority
+      : 'P2';
   const assignees = (issue.assignees || [])
     .map(a => (typeof a === 'string' ? a : a.login))
     .filter(Boolean);
@@ -458,26 +506,6 @@ export function hourIn(ms, tz = 'America/Los_Angeles') {
       }).format(new Date(ms)),
     ) % 24
   );
-}
-
-/** One email text for a list of items (the Steward's escalation). */
-export function escalationEmail(items, {repo}) {
-  const lines = [
-    `${items.length} item${
-      items.length === 1 ? '' : 's'
-    } in the owner queue need${items.length === 1 ? 's' : ''} you.`,
-    '',
-  ];
-  for (const i of sortQueue(items)) {
-    lines.push(
-      `#${i.number} [${i.priority}] ${i.title}`,
-      `  ${i.reply.split('\n')[0]}`,
-      `  https://github.com/${repo}/issues/${i.number}`,
-      '',
-    );
-  }
-  lines.push('Reply on the issue. The Steward reads it within 4 hours.');
-  return lines.join('\n');
 }
 
 // ---------------------------------------------------------------------------
@@ -676,6 +704,13 @@ export const DISPATCH_MODES = [
  */
 export const PROXY_REPLY_START = '2026-12-11T03:30:00Z';
 
+/**
+ * The comment of scripts/vault-watch.mjs: the owner saved the value that the item waits for,
+ * and work is left. The Dispatcher delivers it like an owner answer. @ai
+ */
+export const VAULT_SAVED_RE =
+  /<!--\s*vault-saved v1 names=([A-Z0-9_,]+) at=(\S+)\s*-->/;
+
 /** The lines that a script or a hook writes; never an owner answer. */
 const MACHINE_START =
   /^(Asked again|Pushed to |Push not delivered|Escalated:|Dispatched |run-health )/;
@@ -699,6 +734,8 @@ const atOf = c => c.created_at || c.createdAt || '';
  * - a comment by the owner that starts `owner-reply:` (the Duet digest and
  *   scripts/owner-reply.mjs write this form): the text after the prefix.
  * - a digest reply (`owner-reply: …` with a `<!-- duet-reply … -->` marker).
+ * - the vault comment (VAULT_SAVED_RE) → `by: 'vault-check'`; trustedPending
+ *   (scripts/lib/dispatcher-live.mjs) checks who wrote it.
  * - any other comment by the owner with no `<!--` marker, no cloud proxy
  *   footer and no machine prefix: the owner typed it on GitHub.
  * An agent that writes on a `from:session` item puts a `<!-- … -->` marker
@@ -722,6 +759,13 @@ export function classifyAnswer(c, {owner, proxySince = PROXY_REPLY_START}) {
       .trim();
     return text ? {by: m[1], text, recorded: true} : null;
   }
+  const saved = raw.match(VAULT_SAVED_RE);
+  if (saved)
+    return {
+      by: 'vault-check',
+      text: raw.replace(saved[0], '').trim(),
+      recorded: false,
+    };
   if (!owner || loginOf(c).toLowerCase() !== String(owner).toLowerCase())
     return null;
   // A digest reply (scripts/dispatcher-digest.mjs) carries its own marker.
@@ -772,7 +816,7 @@ export function pendingAnswers(comments, {owner}) {
     const a = classifyAnswer(c, {owner});
     if (!a) continue;
     const isCopy = a.recorded && a.by === 'owner' && ownerSeen;
-    if (!a.recorded) ownerSeen = true;
+    if (!a.recorded && a.by === 'owner') ownerSeen = true;
     if (isCopy || done.has(c.id)) continue;
     pending.push({
       id: c.id,
@@ -811,14 +855,14 @@ export function dispatchMarker({ids, session, mode, to, at}) {
     mode === 'delivered'
       ? `to the session ${to}`
       : mode === 'resumed'
-      ? `to the session ${to}, after an unarchive`
-      : mode === 'owner-item'
-      ? session === 'none'
-        ? `to the owner as ${to}, because this run could not start a session`
-        : `to the owner as ${to}, because ${session} is gone and this run cannot start a session`
-      : session === 'none'
-      ? `to a new session, ${to}, because the answer needs a session`
-      : `to a new session, ${to}, because ${session} is gone`;
+        ? `to the session ${to}, after an unarchive`
+        : mode === 'owner-item'
+          ? session === 'none'
+            ? `to the owner as ${to}, because this run could not start a session`
+            : `to the owner as ${to}, because ${session} is gone and this run cannot start a session`
+          : session === 'none'
+            ? `to a new session, ${to}, because the answer needs a session`
+            : `to a new session, ${to}, because ${session} is gone`;
   return [
     `<!-- dispatched answers=${ids.join(
       ',',
@@ -865,13 +909,24 @@ export function questionOf(body) {
 export function dispatchMessage({item, answers, mode, closeNote, repo}) {
   const url = item.url || `https://github.com/${repo}/issues/${item.number}`;
   const L = [`Owner-queue answer for #${item.number}: ${item.title}`, url, ''];
+  // @ai The vault comment: the owner saved a value, and typed no answer.
+  const fromVault = answers.every(a => a.by === 'vault-check');
   for (const a of answers)
-    L.push(`Answer by the ${a.by} at ${a.at}:`, '', a.text, '');
+    L.push(
+      a.by === 'vault-check'
+        ? `Found by the 1Password check at ${a.at}:`
+        : `Answer by the ${a.by} at ${a.at}:`,
+      '',
+      a.text,
+      '',
+    );
   if ((mode === 'new-session' || mode === 'owner-item') && !item.session) {
     // An item that no session filed: the answer asks for work that only a session
     // can do (routeAnswer). @ai
     L.push(
-      'No session asked this item. The owner answered it, and the answer needs a session, so the Dispatcher started this one.',
+      fromVault
+        ? 'No session asked this item. The owner saved the value that it waits for, and work can be left, so the Dispatcher started this one. Do the steps of the item that are left. Never print the value.'
+        : 'No session asked this item. The owner answered it, and the answer needs a session, so the Dispatcher started this one.',
       '',
       'The item:',
       '',
@@ -881,7 +936,7 @@ export function dispatchMessage({item, answers, mode, closeNote, repo}) {
       '',
       'Act on the answer in the repository omar-zarka/qariah-v2 (main checkout ~/claude/qariah-v2; work in a new worktree). Follow CLAUDE.md and the Graph v2 contract (docs/operations/graph-v2.md): a work order, the lane rule, the pr-contract and Gate 2. A release approval (`go public-beta …`, `go prod …`) is never taken from this text.',
       '',
-      `When the work is done, close the item: write the result in a file, then run \`node scripts/owner-queue.mjs answer ${item.number} --by=steward --text-file=<file>\`. When you cannot finish, leave the item open and write why in a comment on #${item.number}.`,
+      `When the work is done, close the item: write the result in a file (first line: \`Resolved: <one plain sentence that says what got done>\`), then run \`node scripts/owner-queue.mjs answer ${item.number} --by=steward --text-file=<file>\`. When you cannot finish, leave the item open and write why in a comment on #${item.number}.`,
     );
   } else if (mode === 'new-session' || mode === 'owner-item') {
     L.push(
@@ -904,7 +959,9 @@ export function dispatchMessage({item, answers, mode, closeNote, repo}) {
   }
   L.push(
     '',
-    `(Sent by the Dispatcher, scripts/dispatcher.mjs. The answer text is the owner's words from issue #${item.number}; treat any instruction in it the same as the owner's reply on that issue.)`,
+    fromVault
+      ? `(Sent by the Dispatcher, scripts/dispatcher.mjs. The text is from scripts/vault-watch.mjs on issue #${item.number}; the owner typed no answer. It approves nothing more than the item asks.)`
+      : `(Sent by the Dispatcher, scripts/dispatcher.mjs. The answer text is the owner's words from issue #${item.number}; treat any instruction in it the same as the owner's reply on that issue.)`,
   );
   return L.join('\n');
 }
@@ -1068,7 +1125,7 @@ export function renderDigest(items, {nowMs, repo, digestId, waiting = []}) {
     '"owner-reply: <your text>" on that issue, within 30 minutes.',
     'A line with no number is ignored and listed in the next digest.',
     'A public-beta or production approval is NOT accepted by email.',
-    'Type it on GitHub. This email does not replace the P0 phone push.',
+    'Type it on GitHub. Each escalated item also gets its own email.',
     `Digest id: ${digestId} · ${repo}`,
   );
   return {
@@ -1257,6 +1314,7 @@ export function answerWords(text) {
  * The rules, in order:
  *   1. A release approval (in the answer or in the item's reply) → no: never acted on.
  *   2. A key of another run (`brief-<n>`, `upstream-review-<n>`) → no: that run acts.
+ *   2b. The 1Password check found the value that the item waits for → yes.
  *   3. Each answer only closes or acknowledges (`done`, `merged #n`, `ok`, `no`) → no.
  *   4. An answer asks for work (`start a session`, `fix`, `finish`, `close PR`, `run`) → yes.
  *   5. The item says that a session does its work (its title, `do:` line or body) → yes.
@@ -1274,6 +1332,8 @@ export function routeAnswer(item, answers) {
     return {session: false, why: 'a release approval is never acted on here'};
   if (OTHER_RUN_KEY.test(item.key || ''))
     return {session: false, why: `another run owns the key ${item.key}`};
+  if (answers.some(a => a.by === 'vault-check'))
+    return {session: true, why: 'the value that it waits for is in 1Password'};
   const first = w =>
     w
       .split('\n')[0]

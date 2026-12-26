@@ -35,6 +35,7 @@ jest.mock('@/components/mushaf/RecitationMicButton', () => ({
   }),
 }));
 let mockParams: Record<string, string> = {};
+const mockRoute = {params: {}}; // @ai
 jest.mock('expo-router', () => {
   const Toolbar = Object.assign(() => null, {
     Button: () => null,
@@ -43,8 +44,7 @@ jest.mock('expo-router', () => {
   return {
     Stack: {Toolbar},
     useLocalSearchParams: () => mockParams,
-    // @ai Qariah (#281): the reader reads its route (hooks/useReaderLinkPage.ts).
-    useRoute: () => ({params: mockParams}),
+    useRoute: () => mockRoute, // @ai a stable route: no link comes
   };
 });
 
@@ -139,6 +139,9 @@ jest.mock('react-native-actions-sheet', () => ({
 }));
 const mockSelectVerse = jest.fn();
 jest.mock('@/store/mushafVerseSelectionStore', () => ({
+  // The reader's verse flash ends through flashedSelectionClearer.
+  SELECTION_FLASH_MS: 3000,
+  flashedSelectionClearer: () => () => undefined,
   useMushafVerseSelectionStore: {
     getState: () => ({
       selectVerse: mockSelectVerse,

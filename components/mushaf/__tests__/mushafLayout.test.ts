@@ -10,6 +10,7 @@
 import {
   calculateLineYPositions,
   getMushafLayout,
+  clearLabelOfHeader,
   getPageLabelOffsets,
   minLabelGutter,
   PAGE_NUMBER_LABEL_OFFSET,
@@ -529,5 +530,46 @@ describe('getPageLabelOffsets — labels stay on the page', () => {
     // The page already scrolls, so the extra gutter costs nothing.
     expect(m.screenHeight).toBeGreaterThan(H);
     expect(m.scrollContainerHeight).toBe(H);
+  });
+});
+
+// Issue #1759: the fixed portrait gutter puts the labels at 130 - 30 = 100.
+describe('clearLabelOfHeader — the header does not cut the page labels', () => {
+  it('moves the labels below the header (Galaxy A10s: it ends at 108)', () => {
+    expect(clearLabelOfHeader(100, 108, 130, 1)).toBe(110);
+  });
+
+  it('keeps the labels where the header ends above them (Pixel 3)', () => {
+    expect(clearLabelOfHeader(100, 97, 130, 1)).toBe(100);
+    expect(clearLabelOfHeader(100, 0, 130, 1)).toBe(100);
+  });
+
+  it('keeps the labels where the header hides them fully', () => {
+    expect(clearLabelOfHeader(100, 134, 130, 1)).toBe(100);
+  });
+
+  it('is never cut by the header, off the page or on the text', () => {
+    for (const [labelTop, paddingTop] of [
+      [100, 130],
+      [65, 95], // a compact phone
+    ]) {
+      for (const fontScale of [1, 1.15, 1.3, 2]) {
+        const line = Math.ceil(17 * fontScale);
+        for (let header = 0; header <= 160; header++) {
+          const top = clearLabelOfHeader(
+            labelTop,
+            header,
+            paddingTop,
+            fontScale,
+          );
+          const clear = top >= header;
+          const hidden = top + line <= header;
+          expect(clear || hidden).toBe(true);
+          expect(top).toBeGreaterThanOrEqual(0);
+          if (top > labelTop)
+            expect(top + line).toBeLessThanOrEqual(paddingTop);
+        }
+      }
+    }
   });
 });

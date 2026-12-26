@@ -37,6 +37,7 @@ import {
 import {
   addMemoryPressureListener,
   getHeapStats,
+  getIosFootprint,
   setMemoryProbeEnabled,
   type HeapStats,
 } from '../../modules/qariah-memory';
@@ -73,7 +74,18 @@ export async function captureMemorySnapshot(reason: string): Promise<void> {
     const heap: HeapStats = isMemoryProbeEnabled() ? getHeapStats() : {};
     // Context = last-known snapshot; it rides along on the next crash/event.
     // Always refreshed (cheap, no breadcrumb spam).
-    Sentry.setContext('app_memory', {...data, ...heap});
+    // @ai TECH_DEBT #196 — on iOS, getUsedMemory() is resident_size and the
+    // ratio above uses total device RAM. Jetsam decides on phys_footprint
+    // against a per-process limit, so add those numbers (null elsewhere).
+    const ios = getIosFootprint();
+    const iosData = ios
+      ? {
+          ios_footprint_mb: ios.footprint_mb ?? null,
+          ios_headroom_mb: ios.headroom_mb ?? null,
+          ios_limit_mb: ios.limit_mb ?? null,
+        }
+      : {};
+    Sentry.setContext('app_memory', {...data, ...heap, ...iosData});
     // Breadcrumb ONLY on memory pressure (>=85%). Routine snapshots were
     // flooding the breadcrumb buffer and burying the freeze lead-in; the context
     // above already carries the latest value onto any captured event.

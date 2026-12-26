@@ -336,6 +336,34 @@ export function parseXctraceDevices(text) {
   return out;
 }
 
+/**
+ * A paired iPhone with no active USB link sleeps on Wi-Fi: xctrace then lists it as offline,
+ * although a run can use it (#1778, a false alarm). One devicectl query wakes the link.
+ * `text` is the xctrace output. For each phone of `serials` that it lists as offline, call
+ * `wake(udid)`, then return the output of one new `read()`. Other devices stay asleep.
+ */
+export function wakeOfflineIphones({text, serials, wake, read}) {
+  if (text == null) return text;
+  const offline = parseXctraceDevices(text).offline;
+  const asleep = (serials || []).filter(u => offline.includes(u));
+  if (!asleep.length) return text;
+  for (const udid of asleep) wake(udid);
+  const again = read();
+  return again == null ? text : again;
+}
+
+/** The query that opens the link to a paired iPhone. It changes nothing on the phone. */
+export const wakeIphoneArgs = udid => [
+  'devicectl',
+  'device',
+  'info',
+  'details',
+  '--device',
+  udid,
+  '--timeout',
+  '20',
+];
+
 /** Parse `xcrun simctl list devices available -j`. Returns [{name, udid, state}]. */
 export function parseSimctlDevices(json) {
   const out = [];

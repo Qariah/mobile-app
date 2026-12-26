@@ -25,6 +25,8 @@ import {
   sameChangeSet,
   bisectNext,
   buildVerdict,
+  TIER1_CASE,
+  isTier1Row,
   caseRunner,
   gapLines,
   bisectStep,
@@ -46,7 +48,39 @@ const policy = JSON.parse(
     'utf8',
   ),
 );
-const ctx = {adopt: policy.adopt, train: policy.train};
+// The adoption rules before D1 A: every kind of adoptOrder. The live policy adopts only an
+// upstream sync since 2026-12-12 (train.adoptKinds); its own test is below.
+const trainAllKinds = {...policy.train, adoptKinds: undefined};
+const ctx = {adopt: policy.adopt, train: trainAllKinds};
+
+test('D1 A: the nightly build adopts only an upstream sync (2026-12-12)', () => {
+  assert.deepEqual(policy.train.adoptKinds, ['upstream-sync']);
+  const c = [
+    {number: 5, kind: 'loop-draft', green: true, mergeable: true},
+    {number: 6, kind: 'lane-train', green: true, mergeable: true},
+    {number: 9, kind: 'upstream-sync', green: true, mergeable: true},
+  ];
+  const {take, wait} = pickChangeSets(c, {
+    adopt: policy.adopt,
+    train: policy.train,
+  });
+  assert.deepEqual(
+    take.map(x => x.number),
+    [9],
+  );
+  for (const n of [5, 6])
+    assert.match(wait.find(w => w.number === n).why, /merges on green CI/);
+  const none = pickChangeSets(c.slice(0, 2), {
+    adopt: policy.adopt,
+    train: policy.train,
+  });
+  assert.deepEqual(none.take, []);
+  assert.ok(
+    policy.train.audit &&
+      /release-audit\.mjs post/.test(policy.train.audit.post),
+  );
+  assert.match(policy.train.red.revert, /Lane: session/);
+});
 
 test('the policy has the train and workers blocks', () => {
   assert.ok(policy.train.branch.includes('{YYYY-MM-DD}'));
@@ -762,6 +796,7 @@ test('train-plan.mjs verdict: exit 0 for gaps only, 4 for a FAIL; it appends the
     writeFileSync(
       results,
       [
+        {case: 'Tier 1 ci-local', device: 'mac', result: 'PASS'},
         {case: 'QP-05', device: 'pixel3', result: 'PASS'},
         {
           case: 'EDG-20',
@@ -769,6 +804,7 @@ test('train-plan.mjs verdict: exit 0 for gaps only, 4 for a FAIL; it appends the
           result: 'NOT RUN',
           note: 'no window drag',
         },
+        {case: 'Tier 1 ci-local', device: 'mac', result: 'PASS', changeSet: 7},
         {case: 'QP-05', device: 'a10s', result: 'FAIL', changeSet: 7},
       ]
         .map(r => JSON.stringify(r))
@@ -982,7 +1018,19 @@ test('train-plan.mjs verdict: --change-set=batch reads the batch rows; a bad lab
       [
         {case: 'QP-05', device: 'pixel3', result: 'PASS'},
         {case: 'QP-05', device: 'a10s', result: 'FAIL', changeSet: 'batch'},
+        {
+          case: 'Tier 1 ci-local',
+          device: 'mac',
+          result: 'PASS',
+          changeSet: 'batch',
+        },
         {case: 'QP-05', device: 'a10s', result: 'PASS', changeSet: 'batch-2'},
+        {
+          case: 'Tier 1 ci-local',
+          device: 'mac',
+          result: 'PASS',
+          changeSet: 'batch-2',
+        },
       ]
         .map(r => JSON.stringify(r))
         .join('\n') + '\n',
@@ -1003,6 +1051,87 @@ test('train-plan.mjs verdict: --change-set=batch reads the batch rows; a bad lab
     assert.equal(green.status, 0, green.stderr);
     assert.match(green.stdout, /verdict batch-2: GREEN/);
     assert.equal(run('cs7').status, 2);
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+// Owner, 2026-12-19 (#1827, #1843): "every build must get one full test run. Make sure the
+// nightly build tests the exact code it builds". Train mode step 4 runs
+// `node scripts/ci-local.mjs` on the commit of the build and writes a Tier 1 row; the verdict
+// of each build needs it.
+test('buildVerdict requireTier1: no Tier 1 row is red; only a PASS counts; a rerun replaces the first try', () => {
+  const device = {case: 'QP-05', device: 'pixel3', result: 'PASS'};
+  assert.equal(TIER1_CASE, 'Tier 1 ci-local');
+  // The library default keeps the old rule (no Tier 1 row needed).
+  assert.equal(buildVerdict([device]).verdict, 'green');
+  const none = buildVerdict([device], {requireTier1: true});
+  assert.equal(none.verdict, 'red');
+  assert.match(none.why, /Tier 1 ci-local .*no Tier 1 row/);
+  const pass = buildVerdict(
+    [device, {case: TIER1_CASE, device: 'mac', result: 'PASS'}],
+    {requireTier1: true},
+  );
+  assert.equal(pass.verdict, 'green', pass.why);
+  assert.equal(pass.passed, 2);
+  // A FAIL, and a NOT RUN with a reason: Tier 1 is never a gap.
+  for (const row of [
+    {case: TIER1_CASE, device: 'mac', result: 'FAIL', step: 'Jest'},
+    {case: TIER1_CASE, device: 'mac', result: 'NOT RUN', note: 'no time'},
+  ]) {
+    const v = buildVerdict([device, row], {requireTier1: true});
+    assert.equal(v.verdict, 'red', JSON.stringify(row));
+    assert.equal(v.gaps.length, 0);
+  }
+  const jestFail = {
+    case: TIER1_CASE,
+    device: 'mac',
+    result: 'FAIL',
+    step: 'Jest',
+  };
+  assert.match(
+    buildVerdict([device, jestFail], {requireTier1: true}).why,
+    /Tier 1 FAIL: Jest/,
+  );
+  // A FAIL of the first run, then a PASS of the step alone (the rerun of step 4): green.
+  const rerun = buildVerdict(
+    [
+      device,
+      {case: TIER1_CASE, device: 'mac', result: 'FAIL', step: 'Jest'},
+      {case: `${TIER1_CASE} rerun`, device: 'mac', result: 'PASS'},
+    ],
+    {requireTier1: true},
+  );
+  assert.equal(rerun.verdict, 'green', rerun.why);
+  // The Tier 1 row of the head does not count for a change set, and the other way round.
+  const rows = [
+    device,
+    {case: TIER1_CASE, device: 'mac', result: 'PASS'},
+    {case: 'QP-05', device: 'pixel3', result: 'PASS', changeSet: 'batch'},
+  ];
+  assert.equal(buildVerdict(rows, {requireTier1: true}).verdict, 'green');
+  assert.equal(
+    buildVerdict(rows, {changeSet: 'batch', requireTier1: true}).verdict,
+    'red',
+  );
+  assert.ok(isTier1Row({case: 'tier-1 ci-local'}));
+  assert.ok(!isTier1Row({case: 'QP-01/UPG-06 smoke 00-launch'}));
+});
+
+test('train-plan.mjs verdict: a build with no Tier 1 row is red', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'train-verdict-tier1-'));
+  try {
+    const results = join(dir, 'results.ndjson');
+    writeFileSync(
+      results,
+      JSON.stringify({case: 'QP-05', device: 'pixel3', result: 'PASS'}) + '\n',
+    );
+    const script = fileURLToPath(new URL('../train-plan.mjs', import.meta.url));
+    const r = spawnSync('node', [script, 'verdict', `--results=${results}`], {
+      encoding: 'utf8',
+    });
+    assert.equal(r.status, 4, r.stderr);
+    assert.match(r.stdout, /verdict head: RED .*no Tier 1 row/);
   } finally {
     rmSync(dir, {recursive: true, force: true});
   }

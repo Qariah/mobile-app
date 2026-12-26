@@ -33,6 +33,11 @@ jest.mock('react-native-actions-sheet', () => {
     SheetManager: {show: jest.fn(), hide: jest.fn()},
   };
 });
+// Upstream's sheet scroll view links to the sheet's drag gesture; the height
+// is the container's, so a plain ScrollView stands in for it here.
+jest.mock('@/components/sheets/SheetGestures', () => ({
+  SheetScrollView: jest.requireActual('react-native').ScrollView,
+}));
 jest.mock('@/hooks/useTheme', () => ({
   useTheme: () => ({
     theme: {

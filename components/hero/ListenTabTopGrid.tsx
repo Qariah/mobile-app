@@ -55,6 +55,7 @@ import {SESSION_SEED, pickHeroTheme} from '@/components/hero/heroThemes';
 import {useTranslation} from 'react-i18next';
 import {getReciterDisplayName, getSurahDisplayName} from '@/i18n/format';
 import {latinLetterSpacing} from '@/utils/rtl';
+import {GoalsTodayCard} from '@/components/goals/GoalsTodayCard'; // Goals MVP (#1839)
 import {showToast} from '@/utils/toastUtils'; // @ai TECH_DEBT #220: the cross-platform toast (burnt)
 
 const RECITERS_ACCENT = '#2f5059'; // Sage/Teal — Qariah brand
@@ -279,6 +280,8 @@ export function ListenTabTopGrid() {
           />
         </View>
       </View>
+      {/* Goals MVP (#1839): the Today card, above "Continue Listening". */}
+      <GoalsTodayCard />
     </View>
   );
 }

@@ -22,10 +22,11 @@
 // To sign in again: ~/.claude/bin/google-qariah-mcp.sh --auth
 //
 // It reads with GET (messages.list, messages.get). It has ONE write call,
-// sendMessage (messages.send, scope gmail.send, which the token has). Only the
-// suggested-reply phase calls it, and support-reply.mjs checks the recipient
-// against supportMail.forwarders before it builds the message. It never prints
-// a token or a secret.
+// sendMessage (messages.send, scope gmail.send, which the token has). Two
+// callers use it. The suggested-reply phase: support-reply.mjs checks the
+// recipient against supportMail.forwarders before it builds the message. The
+// urgent email (scripts/urgent-email.mjs): it sends only to tech@ itself. It
+// never prints a token or a secret.
 
 import {execFileSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
@@ -33,6 +34,7 @@ import {homedir} from 'node:os';
 import {join} from 'node:path';
 // One copy of the token endpoint (scripts/__tests__/script-helper-guard.test.mjs).
 import {TOKEN_URL as DEFAULT_TOKEN_URI} from './google-play-auth.mjs';
+import {redactSecrets} from './redact.mjs';
 
 export const DEFAULT_MAILBOX = 'tech@qariah.org';
 const API = 'https://gmail.googleapis.com/gmail/v1/users/me';
@@ -95,9 +97,10 @@ export function makeGmailClient(o = {}) {
     try {
       j = JSON.parse(readFile(p));
     } catch (e) {
+      // A JSON error quotes part of the file, which holds the tokens. @ai
       throw new GmailError(
         `cannot read the Gmail token file ${p} (${
-          e.code || e.message
+          e.code || redactSecrets(e.message)
         }). Run ~/.claude/bin/google-qariah-mcp.sh --auth`,
         0,
       );
@@ -172,7 +175,12 @@ export function makeGmailClient(o = {}) {
         });
       } catch (e) {
         if (e instanceof GmailError) throw e;
-        last = new GmailError(`Gmail ${method} ${path}: ${e.message}`, 0);
+        last = new GmailError(
+          `Gmail ${method} ${path}: ${redactSecrets(e.message, {
+            values: [access],
+          })}`,
+          0,
+        ); // @ai
         continue;
       }
       if (res.ok) return res.json();

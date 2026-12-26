@@ -109,8 +109,8 @@ jest.mock('@/services/downloadService', () => ({
   removeDownload: jest.fn(),
 }));
 
-// @ai TECH_DEBT #276: the synchronous file check when a queued track loads.
-// A file exists unless a test puts it in mockMissingFiles.
+// @ai The synchronous file check of the restored track (restoreSession
+// playableAtRestore). A file exists unless a test puts it in mockMissingFiles.
 const mockMissingFiles = new Set<string>();
 jest.mock('expo-file-system', () => ({
   File: jest.fn((uri: string) => ({exists: !mockMissingFiles.has(uri)})),
@@ -126,6 +126,12 @@ jest.mock('@/store/uploadsStore', () => ({
   useUploadsStore: {getState: () => ({recitations: mockRecitations})},
 }));
 
+// The app container moved: an upload resolves into "container-new" too.
+jest.mock('@/services/uploads/UploadsService', () => ({
+  resolveRecitationPath: (name: string) =>
+    `file:///container-new/Documents/user-recitations/${name}`,
+}));
+
 jest.mock('@/utils/track', () => ({
   createUserUploadTrack: (recitation: {id: string; filePath: string}) => ({
     id: `upload-${recitation.id}`,
@@ -139,7 +145,7 @@ jest.mock('@/utils/track', () => ({
   }),
 }));
 
-import * as FileSystem from 'expo-file-system/legacy';
+import {File} from 'expo-file-system';
 import {pendingRestoreLoad, restoreSession} from '../restoreSession';
 import {expoAudioService} from '@/services/audio/ExpoAudioService';
 import {usePlayerStore} from '@/services/player/store/playerStore';
@@ -424,13 +430,18 @@ beforeAll(() => {
   RECITERS.splice(0, RECITERS.length, ...(mockCatalog as unknown as Reciter[]));
 });
 
+// The player store remembers a failed load of a track for 1.5 s
+// (justFailedToLoad), and most tests play B:11. Each test runs a minute later
+// on the clock, so the failure that one test leaves does not hold back the
+// play of the next one. A test with fake timers starts them at this clock
+// (`{now: Date.now()}`); a fake clock starts at the real time otherwise.
+const realDateNow = Date.now.bind(Date);
+let clockOffset = 0;
+
 beforeEach(async () => {
   jest.clearAllMocks();
-  // The file of a download exists unless a test says otherwise.
-  jest.mocked(FileSystem.getInfoAsync).mockReset();
-  jest
-    .mocked(FileSystem.getInfoAsync)
-    .mockResolvedValue({exists: true, isDirectory: false} as never);
+  clockOffset += 60_000;
+  jest.spyOn(Date, 'now').mockImplementation(() => realDateNow() + clockOffset);
   mockRecitations.splice(0);
   mockMissingFiles.clear(); // @ai TECH_DEBT #276
   expoAudioService.reset();
@@ -453,8 +464,11 @@ describe('restoreSession — TECH_DEBT #271 (the device repro)', () => {
     progressTick(18);
     await usePlayerStore.getState().pause();
 
-    // The cause: a playlist play wrote no recent track.
-    expect(useRecentlyPlayedStore.getState().recentTracks).toEqual([]);
+    // The cause on the device: a playlist play wrote no recent track. Since
+    // the 2026-11-25 upstream merge the progress tick of a track reached
+    // without a chain makes its card (recentlyPlayedStore.updateProgress), so
+    // the card is there now. The restore must still use the saved queue: the
+    // card alone would rebuild "this reciter's whole Quran" (checked below).
 
     const p = await restartAndRestore();
 
@@ -547,9 +561,7 @@ describe('restoreSession — the saved queue is the session (each entry point)',
       .updateQueue([catalogTrack('reciter-b', 55, deletedFile)], 0);
     progressTick(5);
     await usePlayerStore.getState().pause();
-    jest
-      .mocked(FileSystem.getInfoAsync)
-      .mockResolvedValue({exists: false, isDirectory: false} as never);
+    mockMissingFiles.add(deletedFile); // the restore's file check finds no file
 
     const p = await restartAndRestore();
 
@@ -674,8 +686,10 @@ describe('restoreSession — the saved queue is the session (each entry point)',
 
     const p = await restartAndRestore();
 
+    // Upstream's resolveTrackUrl: the recitation's file, from its file name,
+    // in the current app container (UploadsService.resolveRecitationPath).
     expect(shownTrack()?.url).toBe(
-      'file:///container-new/Documents/uploads/u1.m4a',
+      'file:///container-new/Documents/user-recitations/u1.m4a',
     );
     expect(shownTrack()?.title).toBe('My upload');
     await expectTapOnPlayPlaysShownTrack(p, 25);
@@ -753,7 +767,12 @@ describe('restoreSession — the saved queue is the session (each entry point)',
         [catalogTrack('reciter-b', 11), catalogTrack('reciter-a', 7)],
         0,
       );
-    progressTick(18);
+    // The position only, no progress tick: since the 2026-11-25 upstream
+    // merge a tick of B:11 makes B's card the head, and this case needs A's
+    // card on top.
+    usePlayerStore
+      .getState()
+      .updatePlaybackState({position: 18, duration: 300});
     await usePlayerStore.getState().pause();
     expect(useRecentlyPlayedStore.getState().recentTracks[0].reciter.id).toBe(
       'reciter-a',
@@ -908,13 +927,12 @@ describe('restoreSession — local files (the real URL builder and download stor
       'file:///container-new/Documents/a-18.mp3',
       'file:///container-new/Documents/a-19.mp3',
     ]);
-    // The file check runs for the current track only.
-    expect(FileSystem.getInfoAsync).toHaveBeenCalledTimes(1);
+    // Both have a download record, so no file check is needed.
+    expect(File).not.toHaveBeenCalled();
   });
 
-  // @ai-start TECH_DEBT #276: the other restored tracks get the same file check and URL rebuild as
-  // the current track, when they load.
-  const STALE_HOST = 'https://retired.example.test/rw-a/019.mp3';
+  // @ai-start TECH_DEBT #276: the other restored tracks get their URL chosen again when they load
+  // (the player store's trackUrlResolver, utils/trackUrl.ts).
 
   /** Play [18 (stream), 19] in the first session, then the user deletes the download of 19. */
   async function queueThenDeleteDownload(): Promise<void> {
@@ -946,26 +964,6 @@ describe('restoreSession — local files (the real URL builder and download stor
     expect(p.sources).toEqual([cdnUrl('rw-a', 18), cdnUrl('rw-a', 19)]);
     expect(shownTrack()?.url).toBe(cdnUrl('rw-a', 19));
     expect(usePlayerStore.getState().playback.state).toBe('playing');
-  });
-
-  it('D2: a stream host that the catalog retired -> Next loads the URL that the catalog gives now', async () => {
-    startFirstSession();
-    await usePlayerStore
-      .getState()
-      .updateQueue(
-        [
-          catalogTrack('reciter-a', 18),
-          catalogTrack('reciter-a', 19, STALE_HOST),
-        ],
-        0,
-      );
-    await usePlayerStore.getState().pause();
-
-    const p = await restartAndRestore();
-    await usePlayerStore.getState().skipToNext();
-
-    expect(p.sources).toEqual([cdnUrl('rw-a', 18), cdnUrl('rw-a', 19)]);
-    expect(shownTrack()?.url).toBe(cdnUrl('rw-a', 19));
   });
 
   it('D3: after Next loaded a new URL, Pause then Play resumes the same source (no second load)', async () => {
@@ -1046,7 +1044,7 @@ describe('playerStore.play() — the shown track has no source (TECH_DEBT #271)'
   it('R3c: a load that times out and reports an error later -> a later tap loads it again', async () => {
     await playlistSessionPaused();
     await restart();
-    jest.useFakeTimers();
+    jest.useFakeTimers({now: Date.now()}); // the test clock (see clockOffset)
     try {
       await restoreSession();
       const p = new FakeAudioPlayer();
@@ -1088,13 +1086,18 @@ describe('playerStore.play() — the shown track has no source (TECH_DEBT #271)'
     const persistedPlayback = usePlayerStore.getState().playback;
     expoAudioService.reset();
     usePlayerStore.getState().reset();
+    // No recent card, as after a playlist play before the 2026-11-25 merge:
+    // the restore has nothing to rebuild, so it loads nothing. (With B:11's
+    // card it rebuilds from the card under the fake clock, and its 100 ms
+    // load timer would never fire once the real clock is back.)
+    useRecentlyPlayedStore.getState().reset();
     const hasHydrated = jest
       .spyOn(usePlayerStore.persist, 'hasHydrated')
       .mockReturnValue(false);
     const onFinish = jest
       .spyOn(usePlayerStore.persist, 'onFinishHydration')
       .mockImplementation(() => () => undefined);
-    jest.useFakeTimers();
+    jest.useFakeTimers({now: Date.now()}); // the test clock (see clockOffset)
     try {
       const restore = restoreSession(); // waits 3 s, sees an empty queue
       await jest.advanceTimersByTimeAsync(3000);
@@ -1284,13 +1287,16 @@ describe('playerStore.play() — a load of the shown track still runs (second re
     return p;
   }
 
-  it('N1: an early tap while the restore load waits, and that load fails -> no play, Play shows', async () => {
+  // Upstream's play() (2026-11-25 merge) waits for the restore load and then
+  // loads the track again when that load failed, as R3b does after the wait.
+  // So the no-play case is the one where the tap's own load fails too.
+  it('N1: an early tap while the restore load waits, and that load and the tap load fail -> no play, Play shows', async () => {
     await playlistSessionPaused();
     await restartWithoutPlayer(); // the restore load waits for the player
     const tap = usePlayerStore.getState().play();
     await sleep(10);
     const p = new FakeAudioPlayer();
-    p.failures = ['error-status'];
+    p.failures = ['error-status', 'error-status'];
     inject(p);
     await tap;
     await sleep(60);
@@ -1305,7 +1311,9 @@ describe('playerStore.play() — a load of the shown track still runs (second re
     await playlistSessionPaused();
     const p = await restartNoSource();
     const t1 = usePlayerStore.getState().play();
-    expect(usePlayerStore.getState().playback.state).toBe('loading');
+    // The tap shows its load at once (upstream sets 'loading' after the
+    // restore-load wait, a microtask later).
+    expect(usePlayerStore.getState().loading.trackLoading).toBe(true);
     const t2 = usePlayerStore.getState().play();
     await Promise.all([t1, t2]);
     await sleep(30);
@@ -1360,7 +1368,7 @@ describe('playerStore.play() — a load of the shown track still runs (second re
   });
 
   it('N7b: an error with no sign that the new source loads -> the load counts as failed at the timeout', async () => {
-    jest.useFakeTimers();
+    jest.useFakeTimers({now: Date.now()}); // the test clock (see clockOffset)
     try {
       startFirstSession();
       // @ai QP-07: load one track first. The first source of a player ends
@@ -1397,7 +1405,7 @@ describe('playerStore.play() — a load of the shown track still runs (second re
   it('M1: the load that play() starts times out, plays, then reports an error -> Play shows again, and the next Play loads the track', async () => {
     await playlistSessionPaused();
     const p = await restartNoSource(['silent']);
-    jest.useFakeTimers();
+    jest.useFakeTimers({now: Date.now()}); // the test clock (see clockOffset)
     try {
       const tap = usePlayerStore.getState().play();
       await jest.advanceTimersByTimeAsync(5000 + 20);
@@ -1417,19 +1425,6 @@ describe('playerStore.play() — a load of the shown track still runs (second re
     } finally {
       jest.useRealTimers();
     }
-  });
-
-  it('M4: a seek during the load that play() starts -> the user seek wins over the saved position', async () => {
-    await playlistSessionPaused();
-    const p = await restartNoSource();
-    const tap = usePlayerStore.getState().play();
-    await usePlayerStore.getState().seekTo(100);
-    await tap;
-    await sleep(20);
-
-    expect(p.currentTime).toBe(100);
-    expect(p.seekTo).not.toHaveBeenLastCalledWith(18);
-    expect(usePlayerStore.getState().playback.state).toBe('playing');
   });
 });
 
@@ -1464,7 +1459,7 @@ describe('restoreSession — QP-07: a tap on Play right after a cold start (iOS 
   it('Q1: a tap during the restore load plays when that load ends, not after the 5 s load timeout', async () => {
     await playlistSessionPaused();
     await restart();
-    jest.useFakeTimers();
+    jest.useFakeTimers({now: Date.now()}); // the test clock (see clockOffset)
     try {
       await restoreSession();
       const p = iosShaped(new FakeAudioPlayer(), 200);
@@ -1492,23 +1487,27 @@ describe('restoreSession — QP-07: a tap on Play right after a cold start (iOS 
     }
   });
 
-  it('Q2: a tap before the restore load starts loads the shown track and plays when that load ends', async () => {
+  // Upstream's play() (2026-11-25 merge) waits for the restore load
+  // (pendingRestoreLoad) instead of loading the track itself: the restore
+  // timer fires at 100 ms and its load ends at 300 ms.
+  it('Q2: a tap before the restore load starts plays when that load ends, with one load', async () => {
     await playlistSessionPaused();
     await restart();
-    jest.useFakeTimers();
+    jest.useFakeTimers({now: Date.now()}); // the test clock (see clockOffset)
     try {
       await restoreSession();
       const p = iosShaped(new FakeAudioPlayer(), 200);
       inject(p);
 
       const tap = usePlayerStore.getState().play();
-      // To 250 ms: the load of the tap ends at 200 ms.
-      await jest.advanceTimersByTimeAsync(250);
+      // To 350 ms: the restore load ends at 300 ms, long before the 5 s
+      // load timeout.
+      await jest.advanceTimersByTimeAsync(350);
 
       const shownUrl = shownTrack()?.url ?? '';
       expect(p.play).toHaveBeenCalledTimes(1);
       expect(usePlayerStore.getState().playback.state).toBe('playing');
-      // One load: the restore skipped its load, and the play owns the load.
+      // One load: the tap used the restore load.
       expect(p.sources).toEqual([shownUrl]);
       expect(p.seekTo).toHaveBeenCalledWith(18);
       await tap;

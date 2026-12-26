@@ -77,14 +77,7 @@ import {expoAudioService} from '@/services/audio/ExpoAudioService';
 import {notePlaybackAutoPlayLoad} from '@/services/diagnostics/playbackHealth';
 import type {Track} from '@/types/audio';
 
-const mockedAudio = expoAudioService as unknown as {
-  loadTrack: jest.Mock;
-  play: jest.Mock;
-  pause: jest.Mock;
-  seekTo: jest.Mock;
-  getDuration: jest.Mock;
-  cleanup: jest.Mock;
-};
+const mockedAudio = jest.mocked(expoAudioService); // @ai
 
 function deferred(): {promise: Promise<void>; resolve: () => void} {
   let resolve!: () => void;
@@ -101,7 +94,7 @@ function makeTrack(id: string): Track {
     reciterId: 'test-reciter',
     reciterName: 'Test Reciter',
     surahId: '1',
-  } as unknown as Track;
+  };
 }
 
 // Flush the microtask queue so awaited continuations run to completion.
@@ -151,7 +144,7 @@ describe('playerStore in-flight load race', () => {
     expect(mockedAudio.loadTrack).toHaveBeenCalledTimes(1);
     expect(mockedAudio.play).toHaveBeenCalledTimes(1);
     const state = usePlayerStore.getState();
-    expect(state.playback.state).toBe('ready');
+    expect(state.playback.state).toBe('playing');
     expect(state.queue.tracks).toHaveLength(1);
     expect(state.queue.currentIndex).toBe(0);
     expect(state.loading.trackLoading).toBe(false);
@@ -199,7 +192,7 @@ describe('playerStore in-flight load race', () => {
     expect(mockedAudio.play).toHaveBeenCalledTimes(1);
 
     const state = usePlayerStore.getState();
-    expect(state.playback.state).toBe('ready');
+    expect(state.playback.state).toBe('playing');
     expect(state.queue.tracks[0]?.id).toBe('two');
   });
 });

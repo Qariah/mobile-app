@@ -54,6 +54,7 @@ jest.mock('@/services/diagnostics/playbackHealth', () => ({
 import {usePlayerStore} from '../playerStore';
 import {expoAudioService} from '@/services/audio/ExpoAudioService';
 import type {Track} from '@/types/audio';
+import {onPlaybackFailed} from '../../utils/playbackFailure';
 
 const mockedAudio = expoAudioService as unknown as {
   loadTrack: jest.Mock;
@@ -142,7 +143,10 @@ describe('an autoplaying load after a play() wait (PR #425)', () => {
     expect(state.loading.trackLoading).toBe(false);
   });
 
-  it('no player came in time: the skip settles ready, not playing', async () => {
+  // Upstream's form (stateAfterLoad): a load that did not play settles
+  // 'paused'. Qariah's 'ready' (settledAfterAutoPlay) was dropped in the
+  // 2026-11-25 merge; both show Play, which is what this test is about.
+  it('no player came in time: the skip settles paused, not playing', async () => {
     await startQueue(['a', 'b']);
     mockedAudio.play.mockImplementationOnce(() => Promise.resolve(false));
 
@@ -150,9 +154,45 @@ describe('an autoplaying load after a play() wait (PR #425)', () => {
     await flush();
 
     const state = usePlayerStore.getState();
-    expect(state.playback.state).toBe('ready');
+    expect(state.playback.state).toBe('paused');
     expect(state.loading.trackLoading).toBe(false);
   });
+
+  // @ai-start
+  // ExpoAudioService (Qariah form) does not throw on a failed load: it
+  // records state 'error' and no source. loadTrackAtIndex turns that into a
+  // failure, so the store neither plays nor shows playing, and the user is told.
+  it('a load that ends in the service error state: no play, the failure shows', async () => {
+    await startQueue(['a', 'b']);
+    const failed = new Error('[ExpoAudioService] Load failed: b');
+    const audio = expoAudioService as unknown as {
+      getPlaybackState?: jest.Mock;
+      getLastError?: jest.Mock;
+    };
+    audio.getPlaybackState = jest.fn(() => 'error');
+    audio.getLastError = jest.fn(() => failed);
+    const told = jest.fn();
+    const stop = onPlaybackFailed(told);
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await usePlayerStore.getState().skipToNext();
+      await flush();
+    } finally {
+      stop();
+      delete audio.getPlaybackState;
+      delete audio.getLastError;
+    }
+
+    const state = usePlayerStore.getState();
+    expect(mockedAudio.loadTrack).toHaveBeenCalledTimes(1);
+    expect(mockedAudio.play).not.toHaveBeenCalled();
+    expect(state.playback.state).not.toBe('playing');
+    expect(state.playback.state).not.toBe('loading');
+    expect(state.loading.trackLoading).toBe(false);
+    expect(state.error.playback).toBe(failed);
+    expect(told).toHaveBeenCalledTimes(1);
+  });
+  // @ai-end
 
   it('a skip whose play() played still writes playing', async () => {
     await startQueue(['a', 'b']);

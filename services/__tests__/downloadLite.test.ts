@@ -23,11 +23,16 @@ jest.mock('expo-file-system/legacy', () => ({
     mockFiles.has(path) ? {exists: true, size: 5} : {exists: false},
   ),
   deleteAsync: jest.fn(async () => undefined),
+  // @ai The download lands at <file>.part and is renamed when complete.
+  moveAsync: jest.fn(async ({from, to}: {from: string; to: string}) => {
+    mockFiles.delete(from);
+    mockFiles.add(to);
+  }),
   createDownloadResumable: jest.fn((_url: string, path: string) => ({
     downloadAsync: async () => {
       const status = mockStatuses.shift() ?? 200;
       if (status === 200) mockFiles.add(path);
-      return {status, headers: {'Content-Length': '10'}};
+      return {status, headers: {'Content-Length': '5'}};
     },
   })),
 }));
@@ -55,6 +60,9 @@ jest.mock('@/services/analytics/failureTelemetry', () => ({
   DOWNLOAD_STALL_MS: 60000,
   reportDownloadFailed: jest.fn(),
   reportDownloadStalled: jest.fn(),
+  httpStatusFromText: jest.requireActual(
+    '@/services/analytics/failureTelemetry',
+  ).httpStatusFromText,
 }));
 jest.mock('@/services/player/store/playerStore', () => ({
   usePlayerStore: {getState: () => ({cleanup: jest.fn()})},
@@ -178,9 +186,9 @@ describe('Lite mode downloads (TECH_DEBT #197)', () => {
     expect(generateSmartAudioUrl(reciter, '1', 'rw-1')).toBe(
       'file:///docs/001_r-1_rw-1.mp3',
     );
-    // A new download request finds the file and does not fetch the original.
-    const again = await downloadSurah(1, 'r-1', 'rw-1');
-    expect(again.filePath).toBe('001_r-1_rw-1.mp3');
+    // The original is not fetched. (A second downloadSurah() call is no
+    // longer a check here: upstream downloads again whenever it is called,
+    // since its callers call it only for a surah with no download record.)
     expect(downloadedUrls()).toEqual([`${LITE}/001.mp3`]);
     // A surah with no download streams the original.
     expect(generateSmartAudioUrl(reciter, '2', 'rw-1')).toBe(

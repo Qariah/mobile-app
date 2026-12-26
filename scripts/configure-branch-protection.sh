@@ -30,15 +30,18 @@ BRANCH="${BRANCH:-qariah-main}"
 #   .github/workflows/test.yml                  → "Jest"
 #   Since 2026-11-15 (issue #906, TECH_DEBT #359) the duplicate-key, Qariah-owned
 #   ESLint, branding and script-test steps run in .github/workflows/qariah-checks.yml
-#   ("Qariah checks (...)"). The lint.yml job keeps its name, because it is a
-#   required check. scripts/__tests__/ci-required-checks.test.mjs checks the names.
+#   ("Qariah checks (...)").
+#   Since #1843 (owner `cut` on #1827, 2026-12-19) lint.yml and test.yml do not run
+#   on a pull request: the one job of qariah-checks.yml runs their TypeScript and
+#   Jest steps there. So that job replaces the two names. (pr-contract.yml is a gate
+#   of the pipeline, adopt.requiredWorkflows, but it is not a required check here.)
+#   scripts/__tests__/ci-required-checks.test.mjs checks the names.
 #
 # `claude-code-review.yml` ("claude-review") is NOT required: since 2026-09-27 it
 # runs only when someone adds the `claude-review` label, so most PRs never get it.
 
 CONTEXTS_JSON='[
-  "TypeScript, duplicate keys, Qariah-owned ESLint, branding (blocking); Prettier, full ESLint (advisory)",
-  "Jest"
+  "Qariah checks (duplicate keys, Qariah-owned ESLint, branding, script tests; Jest and TypeScript on a PR)"
 ]'
 
 # Build the payload. PUT /repos/{owner}/{repo}/branches/{branch}/protection

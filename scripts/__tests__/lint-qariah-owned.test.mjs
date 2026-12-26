@@ -225,5 +225,5 @@ test('the script exits 2 with a clear message when the upstream commit is missin
   });
   assert.equal(run.status, 2);
   assert.match(run.stderr, /cannot find the upstream commit/);
-  assert.match(run.stderr, /git fetch upstream develop/);
+  assert.match(run.stderr, /git fetch upstream main/);
 });

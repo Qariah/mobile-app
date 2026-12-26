@@ -9,10 +9,12 @@
 #
 # Since Pass D (Sprint 52) upstream's queue shows the playing indicator, not a ✕, on
 # the current row, so `queue-remove-0` exists only when the current row is not row 0.
-# The flow therefore makes a playlist of two surahs and plays the first one: the queue
-# has two tracks, row 0 plays, and row 1 ("Up Next") has `queue-remove-1`. It opens the
-# queue, reads "2 tracks", checks that `queue-remove-0` is NOT on screen (the current
-# row) and that `queue-remove-1` is, taps it, and reads "1 track". The count falls by
+# The flow therefore makes a playlist of two surahs and plays Hud, the first one added.
+# A playlist lists the newest surah first, and since the upstream sync of 2026-12-11
+# (upstream 938fbcd18, "Previous reaches earlier tracks") the queue holds the whole
+# playlist: the other surah is row 0 ("Played") and Hud plays at row 1. The flow opens the
+# queue, reads "2 tracks", checks that `queue-remove-1` is NOT on screen (the current
+# row) and that `queue-remove-0` is, taps it, and reads "1 track". The count falls by
 # one and the current track keeps playing (the mini player stays).
 #
 # Both platforms since Sprint 50: before it, the iOS full player sheet was one opaque
@@ -88,7 +90,7 @@ tags:
       id: 'mini-player-play-pause'
     timeout: 20000
 
-# 3. Open the full player, then the queue. Row 0 plays, so it has no ✕.
+# 3. Open the full player, then the queue. Row 1 plays, so it has no ✕.
 - tapOn:
     id: 'mini-player-expand'
 - tapOn:
@@ -97,19 +99,19 @@ tags:
     visible: '2 tracks'
     timeout: 5000
 - assertNotVisible:
-    id: 'queue-remove-0'
-- assertVisible:
     id: 'queue-remove-1'
+- assertVisible:
+    id: 'queue-remove-0'
 
 # 4. Remove the row that does not play: the count falls by one, and the
 #    current track stays (no ✕ is left, and the queue still lists one track).
 - tapOn:
-    id: 'queue-remove-1'
+    id: 'queue-remove-0'
 - extendedWaitUntil:
     visible: '1 track'
     timeout: 5000
 - assertNotVisible:
-    id: 'queue-remove-1'
+    id: 'queue-remove-0'
 - assertNotVisible: '2 tracks'
 - assertVisible:
     id: 'player-queue-button'

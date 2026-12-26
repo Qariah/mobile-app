@@ -27,6 +27,7 @@
   ],
   "exclude": [
     "node_modules",
+    "native",
     "scripts/rewayah/sources",
     "build",
     "ios/Pods",

@@ -8,7 +8,9 @@ import type {
 import type {RecitationStopReason} from '@/services/analytics/events';
 import {usePlayerStore} from '@/services/player/store/playerStore';
 import {useMushafPlayerStore} from '@/store/mushafPlayerStore';
+import {useAdhkarSessionStore} from '@/store/adhkarSessionStore'; // @ai
 import {deleteRecitationAssets} from './recitationAssets';
+import {deleteV1Assets} from './v1/assets';
 import {debugTakeAudio} from './debugTake';
 import type {
   EngineMessage,
@@ -22,6 +24,7 @@ import {
   scheduleUnload,
   setEngineListener,
   unloadRecitationModel,
+  type EngineChoice,
 } from './engineHost';
 import {
   requestMicPermission,
@@ -91,6 +94,12 @@ export interface SessionHandlers {
   onEvent: (msg: EngineMessage) => void;
   /** After the stop: the mic is closed and the engine flushed. */
   onFinish: (finish: SessionFinish) => void;
+  /**
+   * Called once when a listening session is asked to stop, before anything is
+   * released: the engine hears no more audio, but its events still arrive. A stop
+   * waits for it, at most BEFORE_STOP_MS.
+   */
+  beforeStop?: (reason: RecitationStopReason) => Promise<void>;
 }
 
 export interface SessionOptions {
@@ -104,6 +113,8 @@ export interface SessionOptions {
   expected?: ExpectedPassage | null;
   /** Correction mode: skipped-ayah and look-alike rules at the end. */
   structural?: boolean;
+  /** Which follower: 'v0' (Tilawa 0.4, the default) or 'v1' (the 1.0 preview). */
+  engine?: EngineChoice;
 }
 
 /** What configureSession can change on the running session. */
@@ -123,6 +134,8 @@ const AFTER_PAUSE_MS = 300;
 const MIC_SILENT_MS = 3000;
 // An interruption that has not ended after this long ends the session.
 export const INTERRUPTION_GIVE_UP_MS = 60 * 1000;
+// The longest a stop waits for the session's beforeStop.
+export const BEFORE_STOP_MS = 5000;
 
 interface ActiveSession {
   purpose: SessionPurpose;
@@ -134,6 +147,8 @@ interface ActiveSession {
   paused: boolean;
   /** Held by the reader (holdSession): the mic stays open, unheard. */
   held: boolean;
+  /** A stop has begun: a second one waits for it. */
+  stopping: boolean;
   lastChunkAt: number;
   appStateSub: NativeEventSubscription | null;
   watchdog: ReturnType<typeof setInterval> | null;
@@ -152,20 +167,67 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Pauses Bayaan's own Quran audio; true when something was playing. */
-function pauseQuranAudio(): boolean {
+// @ai The main player's states in which it is playing or about to.
+const MAIN_ACTIVE_STATES = ['playing', 'buffering', 'loading'];
+
+/** What pauseQuranAudio paused that can play on again. */
+interface PausedAudio {
+  /** The main player. */
+  main: boolean;
+  /** The adhkar clip, by its track token. */
+  adhkarToken: number | null;
+}
+
+/** Pauses Bayaan's own audio; null when nothing was playing. */
+function pauseQuranAudio(): PausedAudio | null {
   let paused = false;
+  const resumable: PausedAudio = {main: false, adhkarToken: null};
   const player = usePlayerStore.getState();
-  if (player.playback.state === 'playing') {
+  // @ai-start
+  // Also while it is still loading or waiting for data: left alone, it
+  // started playing into the microphone a moment after the session began.
+  // (Its ambient sound follows its state, so that stops with it.)
+  if (MAIN_ACTIVE_STATES.includes(player.playback.state)) {
+    // @ai-end
     player.pause();
     paused = true;
+    resumable.main = true;
   }
   const mushafPlayer = useMushafPlayerStore.getState();
   if (mushafPlayer.playbackState !== 'idle') {
     mushafPlayer.stop();
     paused = true;
   }
-  return paused;
+  // @ai-start
+  // Adhkar too. On iOS a playing list kept going while the mic listened,
+  // and the recogniser heard it instead of the reciter.
+  const adhkar = useAdhkarSessionStore.getState();
+  if (adhkar.session && adhkar.session.status !== 'paused') {
+    resumable.adhkarToken = adhkar.session.trackToken;
+    adhkar.dispatch({type: 'otherAudioStarted'});
+    paused = true;
+  }
+  // @ai-end
+  return paused ? resumable : null;
+}
+
+/**
+ * A start that failed before the mic opened plays again what it paused,
+ * when that is still paused where it was left: the main player and the
+ * adhkar clip. Verse audio was stopped, not paused, and stays stopped.
+ */
+function resumeQuranAudio(paused: PausedAudio | null): void {
+  if (!paused) return;
+  const player = usePlayerStore.getState();
+  if (paused.main && player.playback.state === 'paused') void player.play();
+  const {session, dispatch} = useAdhkarSessionStore.getState();
+  if (
+    paused.adhkarToken !== null &&
+    session?.status === 'paused' &&
+    session.trackToken === paused.adhkarToken
+  ) {
+    dispatch({type: 'toggle'});
+  }
 }
 
 function startWatchdog(session: ActiveSession): void {
@@ -296,6 +358,7 @@ export async function startSession(
     listening: false,
     paused: false,
     held: false,
+    stopping: false,
     lastChunkAt: 0,
     appStateSub: null,
     watchdog: null,
@@ -322,11 +385,26 @@ export async function startSession(
 
   const current = () => run === generation;
   let stage: SessionErrorStage = 'model_load';
+  // What the start paused, played again if it fails before the mic opens.
+  let pausedAudio: PausedAudio | null = null;
   try {
+    // @ai-start
+    // Bayaan's own audio stops first, before the permission prompt and the
+    // model load, which can take a while. Left playing until the mic opened,
+    // an adhkar list reached its next clip in that time, and a clip that
+    // starts ends any listening session: the mic never opened and the adhkar
+    // played on. (A surah moving on to the next one did the same.)
+    pausedAudio = pauseQuranAudio();
+    if (pausedAudio) {
+      await new Promise(resolve => setTimeout(resolve, AFTER_PAUSE_MS));
+      if (!current()) return false;
+    }
+    // @ai-end
     if (!(await requestMicPermission())) {
       if (!current()) return false;
       release(session);
       releaseEngine();
+      resumeQuranAudio(pausedAudio);
       handlers.onUpdate({
         status: 'error',
         stage: 'permission',
@@ -337,14 +415,17 @@ export async function startSession(
       return false;
     }
     if (!current()) return false;
-    const {engine, wasLoaded} = await acquireEngine({
-      onDownload: progress => {
-        if (current()) handlers.onUpdate({status: 'downloading', progress});
+    const {engine, wasLoaded} = await acquireEngine(
+      {
+        onDownload: progress => {
+          if (current()) handlers.onUpdate({status: 'downloading', progress});
+        },
+        onLoad: () => {
+          if (current()) handlers.onUpdate({status: 'loading'});
+        },
       },
-      onLoad: () => {
-        if (current()) handlers.onUpdate({status: 'loading'});
-      },
-    });
+      options.engine ?? 'v0',
+    );
     if (!current()) return abandon();
     session.engine = engine;
     if (pauseQuranAudio()) {
@@ -385,6 +466,8 @@ export async function startSession(
     if (!current()) return false;
     release(session);
     releaseEngine();
+    // A mic that failed to open leaves it paused, as it always did.
+    if (stage !== 'mic') resumeQuranAudio(pausedAudio);
     const failedStage =
       error instanceof EngineAcquireError ? error.stage : stage;
     handlers.onUpdate({
@@ -405,9 +488,39 @@ export async function startSession(
 export async function stopSession(reason: RecitationStopReason): Promise<void> {
   generation++;
   const session = active;
-  if (!session) {
+  if (!session || session.stopping) {
     if (stopping) await stopping;
     return;
+  }
+  session.stopping = true;
+  const run = stopRun(session, reason);
+  stopping = run;
+  try {
+    await run;
+  } finally {
+    if (stopping === run) stopping = null;
+  }
+}
+
+async function stopRun(
+  session: ActiveSession,
+  reason: RecitationStopReason,
+): Promise<void> {
+  const before = session.handlers.beforeStop;
+  if (session.listening && before) {
+    // No more audio for the engine; its events still reach the handlers.
+    session.held = true;
+    await new Promise<void>(resolve => {
+      const timer = setTimeout(resolve, BEFORE_STOP_MS);
+      before(reason)
+        .catch(error => {
+          console.warn('[recitation] before the stop', error);
+        })
+        .finally(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+    });
   }
   const stats = session.listening ? (session.engine?.getStats() ?? null) : null;
   release(session);
@@ -417,13 +530,7 @@ export async function stopSession(reason: RecitationStopReason): Promise<void> {
     listened: session.listening,
     stats,
   });
-  const finishing = finish(session, reason);
-  stopping = finishing;
-  try {
-    await finishing;
-  } finally {
-    if (stopping === finishing) stopping = null;
-  }
+  await finish(session, reason);
 }
 
 async function finish(
@@ -471,4 +578,5 @@ export async function removeRecitationModel(): Promise<void> {
   await stopSession('model_removed');
   await unloadRecitationModel();
   await deleteRecitationAssets();
+  await deleteV1Assets();
 }

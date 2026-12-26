@@ -47,7 +47,7 @@ export const DEFAULT_POLICY = {
   supportAddress: 'info@qariah.org',
   ownDomains: ['qariah.org'],
   forwarders: [],
-  skipSubjects: ['Qariah owner queue'],
+  skipSubjects: ['Qariah owner queue', 'Qariah urgent', 'Qariah resolved'],
   overlapDays: 2,
   firstRunDays: 30,
   // The suggested-reply emails (scripts/lib/support-reply.mjs).
