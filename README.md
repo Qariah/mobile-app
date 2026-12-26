@@ -17,12 +17,13 @@
 > is effectively **read-only** and pull requests opened here are not merged. See the
 > [Contributing & feedback](#contributing--feedback) section for where changes and bug reports go.
 >
-> Each branch holds one line of the app:
+> Each snapshot commit names the build that it is the source of:
 >
-> | Branch | Source of |
+> | Branch or tag | Source of |
 > | --- | --- |
-> | `main` | The current development line, and the betas built from it |
-> | `release/*`, `hotfix/*` | A store release built from an older line. Each snapshot commit names the build it is the source of. |
+> | `main` | The public betas. A store release is a public beta that was promoted. |
+> | `release/*`, `hotfix/*` | A store release built from an older line |
+> | `archive/*` (tags) | A `release/*` or `hotfix/*` line that is retired |
 >
 > It ships a **placeholder catalog** (a single example reciter) so the tree builds and runs. The
 > real Qariah catalog, audio, reciter photos, and biographies are **not in this repository** —
