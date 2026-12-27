@@ -1,0 +1,12 @@
+"Continue listening in ${applicationName}" = "تابع الاستماع في تطبيق ${applicationName}";
+"Resume ${applicationName}" = "استأنف تطبيق ${applicationName}";
+"Continue ${applicationName}" = "تابع تطبيق ${applicationName}";
+"Continue reading in ${applicationName}" = "تابع القراءة في تطبيق ${applicationName}";
+"Open the Mushaf in ${applicationName}" = "افتح المصحف في تطبيق ${applicationName}";
+"Search ${applicationName}" = "ابحث في تطبيق ${applicationName}";
+"Search in ${applicationName}" = "بحث في تطبيق ${applicationName}";
+"Play ${surah} in ${applicationName}" = "شغّل ${surah} في تطبيق ${applicationName}";
+"Play Surah ${surah} in ${applicationName}" = "شغّل سورة ${surah} في تطبيق ${applicationName}";
+"Play ${surah} on ${applicationName}" = "شغّل ${surah} على تطبيق ${applicationName}";
+"Pause ${applicationName}" = "أوقف تطبيق ${applicationName} مؤقتًا";
+"Stop ${applicationName}" = "أوقف تطبيق ${applicationName}";

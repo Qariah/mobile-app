@@ -136,6 +136,16 @@ fails if the patch is missing or if an xcframework appears. When upgrading
 expo-router, check whether upstream sets the router values before you
 regenerate the patch.
 
+The same patch file also changes
+`build/global-state/routingQueueContext.js` (#1986, Sentry QARIAHV2-AC).
+Android can start MainActivity again while the JS stays alive (an app shortcut
+with the flag CLEAR_TASK). The new root binds the shared `router`, then the old
+root unmounts, and upstream's cleanup sets the shared `router` back to
+"unbound". The next `router.navigate` throws, the screen goes blank and the
+audio stops. The patch resets the router only while the bridge that unmounts
+still owns it. `patches/__tests__/expo-router-imperative-router-rebind.test.tsx`
+fails if the change is missing.
+
 # @tilawa/core recitation engine
 
 `@tilawa+core+0.4.0.patch` changes the package's `dist` only. What each change is

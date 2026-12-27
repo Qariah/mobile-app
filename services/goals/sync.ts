@@ -12,11 +12,12 @@
  * Listen activity stays on the phone: QF has no listen activity type.
  * Qariah never changes the person's Quran.com reading goal (decision 6A).
  *
- * A token from before this build has no `activity_day` permission: QF answers
- * 403, and the Goals screen asks the person to sign in again.
+ * A token from an older build, or from a build without Goals sync (#1917), has
+ * no `activity_day` permission: QF answers 403, and the Goals screen asks the
+ * person to sign in again.
  */
 import {create} from 'zustand';
-import {isQariahFeatureEnabled} from '@/config/qariahFeatureFlags';
+import {isGoalsSyncOn} from './goalsSwitch';
 import {subtractRanges, toQfRanges} from './ranges';
 import {useGoalsStore} from './store';
 import type {DayActivity} from './types';
@@ -51,10 +52,7 @@ interface GoalsSyncState {
 export const OFFLINE_FAILURES_BEFORE_ERROR = 3;
 
 export const useGoalsSyncStore = create<GoalsSyncState>(() => ({
-  status:
-    isQariahFeatureEnabled('goals') && isQariahFeatureEnabled('goalsSync')
-      ? 'idle'
-      : 'off',
+  status: isGoalsSyncOn() ? 'idle' : 'off',
   syncing: false,
   lastSyncedAt: null,
   failures: 0,
@@ -120,10 +118,7 @@ export async function runGoalsSync(deps: SyncDeps): Promise<GoalsSyncStatus> {
     });
     return useGoalsSyncStore.getState().status;
   };
-  if (
-    !isQariahFeatureEnabled('goals') ||
-    !isQariahFeatureEnabled('goalsSync')
-  ) {
+  if (!isGoalsSyncOn()) {
     set('off');
     return 'off';
   }

@@ -16,6 +16,8 @@
  * API base: apis.quran.foundation / apis-prelive.quran.foundation.
  */
 
+import {isGoalsSyncOn} from '@/services/goals/goalsSwitch';
+
 export type QfEnv = 'prelive' | 'production';
 
 const ENV_CONFIG: Record<QfEnv, {authBaseUrl: string; apiBaseUrl: string}> = {
@@ -68,11 +70,6 @@ const DEFAULT_SCOPES = [
   'bookmark',
   'goal',
   'streak',
-  // @ai Goals MVP (#1839): POST /auth/v1/activity-days. Hydra accepts the bare
-  // name on prelive and production (authorize probe 2026-12-19); the child
-  // names (activity_day.create, …) get invalid_scope on prelive. A token from
-  // an older build lacks it: the Goals screen asks for one more sign-in.
-  'activity_day',
   // Sprint 18 — local notes + QF Notes sync + publish-to-QuranReflect.
   // Sprint 21 round-5.3 — swap bare `note` parent for granular children.
   // **Decisive evidence:** the round-5 instrumented build captured a
@@ -130,6 +127,17 @@ const DEFAULT_SCOPES = [
   'comment.like',
 ];
 
+/**
+ * @ai Goals MVP (#1839): POST /auth/v1/activity-days. Hydra accepts the bare
+ * name on prelive and production (authorize probe 2026-12-19); the child
+ * names (activity_day.create, …) get invalid_scope on prelive.
+ *
+ * Only a build with the `goalsSync` flag asks for it (#1917): a build without
+ * Goals sync does not use the permission. A token from such a build, or from
+ * an older build, lacks it: the Goals screen asks for one more sign-in.
+ */
+const GOALS_SYNC_SCOPE = 'activity_day';
+
 export interface QfOAuthConfig {
   env: QfEnv;
   clientId: string;
@@ -167,7 +175,9 @@ export function getQfOAuthConfig(): QfOAuthConfig {
     clientId,
     clientSecret,
     redirectUri,
-    scopes: DEFAULT_SCOPES,
+    scopes: isGoalsSyncOn()
+      ? [...DEFAULT_SCOPES, GOALS_SYNC_SCOPE]
+      : DEFAULT_SCOPES,
     endpoints: {
       authorize: `${envCfg.authBaseUrl}/oauth2/auth`,
       token: `${envCfg.authBaseUrl}/oauth2/token`,

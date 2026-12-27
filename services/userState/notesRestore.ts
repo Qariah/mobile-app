@@ -32,7 +32,7 @@ import {
   accountFlagKey,
   currentAccountFlagKey,
 } from './accountKeys';
-import {ensureAccountVerified} from './accountCleanup';
+import {ensureAccountVerified, watchForNewSignIn} from './accountCleanup';
 
 /** Base key; the flag itself is per account (`accountKeys.ts`). */
 export const NOTES_RESTORED_AT_KEY = NOTES_RESTORED_AT_BASE_KEY;
@@ -108,8 +108,14 @@ export async function getLastNotesRestoreCount(): Promise<number | null> {
  * resulting in either a duplicate REST round-trip OR the modal seeing
  * `already-done` with no count yet (the flag isn't written until the
  * round-trip completes).
+ *
+ * @ai #1940 — a caller does not join a restore from before a new sign-in: that
+ * restore stops with no result for the account that is signed in now.
  */
-let inFlightRestore: Promise<NotesRestoreResult> | null = null;
+let inFlightRestore: {
+  run: Promise<NotesRestoreResult>;
+  isStale: () => boolean;
+} | null = null;
 
 /**
  * Parse a QF range string (e.g. `"2:255-2:257"`) into ordered verse keys.
@@ -178,6 +184,12 @@ async function ingestOne(qf: QfNote): Promise<'inserted' | 'skipped'> {
   return 'inserted';
 }
 
+// @ai #1940
+const STOPPED: NotesRestoreResult = {
+  kind: 'error',
+  detail: 'a new sign-in stopped the restore',
+};
+
 /**
  * Idempotent first-sign-in restore. Safe to call after every auth
  * transition into 'authenticated' — the flag short-circuits subsequent
@@ -185,63 +197,76 @@ async function ingestOne(qf: QfNote): Promise<'inserted' | 'skipped'> {
  * `inFlightRestore`).
  */
 export async function restoreQfNotesOnce(): Promise<NotesRestoreResult> {
-  if (inFlightRestore) return inFlightRestore;
-  inFlightRestore = (async () => {
-    if (!(await Auth.isSignedIn())) {
-      return {kind: 'no-auth'} as const;
+  // @ai-start #1940
+  if (inFlightRestore && !inFlightRestore.isStale()) return inFlightRestore.run;
+  const newSignIn = watchForNewSignIn();
+  const flight = {run: runRestore(newSignIn), isStale: newSignIn};
+  inFlightRestore = flight;
+  try {
+    return await flight.run;
+  } finally {
+    if (inFlightRestore === flight) inFlightRestore = null;
+  }
+}
+
+async function runRestore(
+  newSignIn: () => boolean,
+): Promise<NotesRestoreResult> {
+  // @ai-end
+  if (!(await Auth.isSignedIn())) {
+    return {kind: 'no-auth'} as const;
+  }
+
+  // @ai-start
+  // M4 — a different account's notes must leave the device before this
+  // account's notes arrive, and the flag is per account.
+  const account = await ensureAccountVerified();
+  if (account.kind === 'no-auth') return {kind: 'no-auth'} as const;
+  if (account.kind === 'error') {
+    return {
+      kind: 'error',
+      detail: `account check (${account.stage}): ${account.detail}`,
+    } as const;
+  }
+  const flagKey = accountFlagKey(NOTES_RESTORED_AT_KEY, account.accountHash);
+  // @ai-end
+
+  const doneRaw = await AsyncStorage.getItem(flagKey);
+  const done = readFlag(doneRaw);
+  if (done) return {kind: 'already-done', count: done.count} as const;
+
+  try {
+    // @ai TECH_DEBT #255 — owner decision 2026-11-25: restore at most one
+    // page of notes. The flag is set after that page, so the restore does
+    // not list again at each launch when QF has more notes.
+    const {notes: list} = await qfNotes.listNotesPage();
+    // @ai #1940 — after a new sign-in, these notes can be a different
+    // account's: insert no more, and leave the flag unset.
+    if (newSignIn()) return STOPPED;
+    if (list.length === 0) {
+      await writeFlag(flagKey, 0);
+      return {kind: 'empty'} as const;
     }
 
-    // @ai-start
-    // M4 — a different account's notes must leave the device before this
-    // account's notes arrive, and the flag is per account.
-    const account = await ensureAccountVerified();
-    if (account.kind === 'no-auth') return {kind: 'no-auth'} as const;
-    if (account.kind === 'error') {
-      return {
-        kind: 'error',
-        detail: `account check (${account.stage}): ${account.detail}`,
-      } as const;
-    }
-    const flagKey = accountFlagKey(NOTES_RESTORED_AT_KEY, account.accountHash);
-    // @ai-end
-
-    const doneRaw = await AsyncStorage.getItem(flagKey);
-    const done = readFlag(doneRaw);
-    if (done) return {kind: 'already-done', count: done.count} as const;
-
-    try {
-      // @ai TECH_DEBT #255 — owner decision 2026-11-25: restore at most one
-      // page of notes. The flag is set after that page, so the restore does
-      // not list again at each launch when QF has more notes.
-      const {notes: list} = await qfNotes.listNotesPage();
-      if (list.length === 0) {
-        await writeFlag(flagKey, 0);
-        return {kind: 'empty'} as const;
-      }
-
-      let inserted = 0;
-      for (const qf of list) {
-        try {
-          const outcome = await ingestOne(qf);
-          if (outcome === 'inserted') inserted += 1;
-        } catch (err) {
-          // Continue on per-note error — don't let one bad row block restore.
-          if (__DEV__) {
-            console.warn('[notesRestore] ingest failed for note', qf.id, err);
-          }
+    let inserted = 0;
+    for (const qf of list) {
+      if (newSignIn()) return STOPPED; // @ai
+      try {
+        const outcome = await ingestOne(qf);
+        if (outcome === 'inserted') inserted += 1;
+      } catch (err) {
+        // Continue on per-note error — don't let one bad row block restore.
+        if (__DEV__) {
+          console.warn('[notesRestore] ingest failed for note', qf.id, err);
         }
       }
-
-      await writeFlag(flagKey, inserted);
-      return {kind: 'restored', count: inserted} as const;
-    } catch (err) {
-      const detail = err instanceof Error ? err.message : String(err);
-      return {kind: 'error', detail} as const;
     }
-  })();
-  try {
-    return await inFlightRestore;
-  } finally {
-    inFlightRestore = null;
+
+    if (newSignIn()) return STOPPED; // @ai
+    await writeFlag(flagKey, inserted);
+    return {kind: 'restored', count: inserted} as const;
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    return {kind: 'error', detail} as const;
   }
 }

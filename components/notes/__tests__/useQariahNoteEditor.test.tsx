@@ -16,12 +16,8 @@ let mockMinor = false;
 jest.mock('@/services/ageSignals/minor', () => ({useIsMinor: () => mockMinor}));
 jest.mock('@/services/userState/notesSync', () => ({
   pushLocalNoteToQf: jest.fn(async () => ({qfNoteId: null, qfPostId: null})),
-  setNotePublishState: jest.fn(async () => null),
-  pushEditOfUnlinkedNoteToQf: jest.fn(async () => undefined),
+  pushNoteEdit: jest.fn(async () => undefined),
   syncDeleteToQf: jest.fn(async () => undefined),
-}));
-jest.mock('@/services/userState/notes', () => ({
-  updateNote: jest.fn(async () => ({})),
 }));
 jest.mock('@/services/userState/postsRestore', () => ({
   syncQfPostsToLocal: jest.fn(),
@@ -45,12 +41,10 @@ jest.mock('react-native-actions-sheet', () => ({
 
 import {SheetManager} from 'react-native-actions-sheet';
 import {
-  pushEditOfUnlinkedNoteToQf,
   pushLocalNoteToQf,
-  setNotePublishState,
+  pushNoteEdit,
   syncDeleteToQf,
 } from '@/services/userState/notesSync';
-import * as qfNotes from '@/services/userState/notes';
 import {
   trackVerseNoteCreated,
   trackVerseNoteDeleted,
@@ -235,7 +229,8 @@ describe('the QF calls around the local writes', () => {
     expect(pushLocalNoteToQf).toHaveBeenCalledTimes(1);
   });
 
-  it('an edit of a synced note updates the QF body, then the publish state', async () => {
+  // What the edit sends to QF: services/userState/__tests__/notesSync.test.ts.
+  it('an edit gives the loaded note and its publish state to the QF sync', async () => {
     const loaded = note('n1', {qfNoteId: 'qf-1', qfPostId: 'post-1'});
     const {result} = renderHook(() =>
       useQariahNoteEditor({source: 'VerseNoteSheet'}),
@@ -243,39 +238,7 @@ describe('the QF calls around the local writes', () => {
     act(() => result.current.onNoteLoaded(loaded));
     act(() => result.current.onNoteUpdated('n1', 'new text'));
     await flush();
-    expect(qfNotes.updateNote).toHaveBeenCalledWith('qf-1', {
-      body: 'new text',
-    });
-    expect(setNotePublishState).toHaveBeenCalledWith(
-      {...loaded, content: 'new text'},
-      true,
-    );
-  });
-
-  it('an edit with the same text only sets the publish state', async () => {
-    const {result} = renderHook(() =>
-      useQariahNoteEditor({source: 'VerseNoteSheet'}),
-    );
-    act(() => result.current.onNoteLoaded(note('n1', {qfNoteId: 'qf-1'})));
-    act(() => result.current.onNoteUpdated('n1', 'old text'));
-    await flush();
-    expect(qfNotes.updateNote).not.toHaveBeenCalled();
-    expect(setNotePublishState).toHaveBeenCalledTimes(1);
-  });
-
-  it('an edit of an unlinked note pushes it with the stored row', async () => {
-    const loaded = note('n1', {qfPostId: 'post-9'});
-    const edited = note('n1', {qfPostId: 'post-9', content: 'new text'});
-    mockStored.set('n1', edited);
-    const {result} = renderHook(() =>
-      useQariahNoteEditor({source: 'VerseNoteSheet'}),
-    );
-    act(() => result.current.onNoteLoaded(loaded));
-    act(() => result.current.onNoteUpdated('n1', 'new text'));
-    await flush();
-    expect(pushEditOfUnlinkedNoteToQf).toHaveBeenCalledWith(loaded, edited, {
-      publish: true,
-    });
+    expect(pushNoteEdit).toHaveBeenCalledWith(loaded, {publish: true});
   });
 
   it('signed out, an edit stays local', async () => {
@@ -286,8 +249,7 @@ describe('the QF calls around the local writes', () => {
     act(() => result.current.onNoteLoaded(note('n1', {qfNoteId: 'qf-1'})));
     act(() => result.current.onNoteUpdated('n1', 'new text'));
     await flush();
-    expect(qfNotes.updateNote).not.toHaveBeenCalled();
-    expect(setNotePublishState).not.toHaveBeenCalled();
+    expect(pushNoteEdit).not.toHaveBeenCalled();
   });
 
   it('a delete goes to QF first, then sends verse_note_deleted', async () => {

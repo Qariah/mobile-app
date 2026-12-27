@@ -104,6 +104,7 @@ describe('useNotificationPrefsStore', () => {
       continue_listening: true,
       whats_new: true,
       follow_along: true,
+      goal_reminder: true,
     });
     expect(state).toMatchObject({
       ...DEFAULT_NOTIFICATION_TYPE_PREFS,
@@ -136,6 +137,7 @@ describe('useNotificationPrefsStore', () => {
         continue_listening: true,
         whats_new: true,
         follow_along: true,
+        goal_reminder: true,
         softPromptAnswered: true,
         lastNotifiedDay: '2026-10-20',
       },
@@ -182,6 +184,7 @@ describe('useNotificationPrefsStore', () => {
         continue_listening: true,
         whats_new: true,
         follow_along: true,
+        goal_reminder: true,
         softPromptAnswered: true,
         lastNotifiedDay: '2026-10-19',
       },
@@ -229,7 +232,8 @@ describe('useNotificationPrefsStore', () => {
     useNotificationPrefsStore.getState().setTypeEnabled('follow_along', false);
     await settle();
     expect(stored()).toEqual({
-      state: {...BEFORE_FOLLOW_ALONG, follow_along: false},
+      // #1997: the goal reminder comes in the same way.
+      state: {...BEFORE_FOLLOW_ALONG, follow_along: false, goal_reminder: true},
       version: 1,
     });
   });
@@ -242,9 +246,9 @@ describe('useNotificationPrefsStore', () => {
     mockHeldReads.forEach(release => release());
     await settle();
     // The guard replays the held write with zustand's merge (stored wins):
-    // the one new key is follow_along, at its default.
+    // the new keys are follow_along and goal_reminder, at their defaults.
     expect(stored()).toEqual({
-      state: {...BEFORE_FOLLOW_ALONG, follow_along: true},
+      state: {...BEFORE_FOLLOW_ALONG, follow_along: true, goal_reminder: true},
       version: 1,
     });
     expect(useNotificationPrefsStore.getState()).toMatchObject({

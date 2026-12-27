@@ -24,6 +24,13 @@
  *     language. withQariahNativeStrings.js writes it into
  *     res/values-ar/bayaan_widgets.xml at prebuild; an app resource replaces
  *     the bayaan-widgets library resource of the same name.
+ *   - i18n/native/shortcut-strings.json: the labels of the Android launcher
+ *     shortcuts, by language. withQariahAndroidShortcuts.js writes it into
+ *     res/values-b+ar/qariah_shortcuts.xml at prebuild.
+ *   - i18n/native/shortcut-phrases.json: the Siri phrases of the iOS App
+ *     Shortcuts, by language. withQariahNativeStrings.js writes them into
+ *     ios/Qariah/Supporting/ar.lproj/AppShortcuts.strings at prebuild. The
+ *     short titles and the App Intent text are in Localizable.xcstrings.
  *
  * The Arabic of a row is "Reviewer: correction" when it is filled, else
  * "Suggested Arabic". A cell with several strings separates them with " / ";
@@ -62,6 +69,12 @@ const LIBRARY_STRINGS = path.join(
   REPO_ROOT,
   'modules/bayaan-widgets/android/src/main/res/values/strings.xml',
 );
+const SHORTCUT_FILE = path.join(REPO_ROOT, 'i18n/native/shortcut-strings.json');
+const PHRASE_FILE = path.join(REPO_ROOT, 'i18n/native/shortcut-phrases.json');
+const APP_SHORTCUTS = path.join(
+  REPO_ROOT,
+  'plugins/app-shortcuts/BayaanAppShortcuts.swift',
+);
 const APP_VALUES = path.join(REPO_ROOT, 'android/app/src/main/res/values');
 const INFO_PLIST = path.join(REPO_ROOT, 'ios/Qariah/Info.plist');
 
@@ -72,6 +85,15 @@ const GENERATED_COMMENT =
   'scripts/native-strings-from-review.mjs writes it from ' +
   'planning/pass-c/arabic-review/native-strings.csv';
 
+/** The specs of a row whose parts are the phrases of one App Shortcut. */
+function phraseParts(count) {
+  return Array.from({length: count}, (_, part) => ({
+    part,
+    phrase: true,
+    placeholders: {app: '${applicationName}', surah: '${surah}'},
+  }));
+}
+
 /**
  * Where each CSV row goes. A row maps to a list of parts; `part` is the
  * index in the " / "-separated cell (0 when the cell holds one string).
@@ -81,6 +103,8 @@ const GENERATED_COMMENT =
  *   android:      app string resources that Expo `locales` writes (the
  *                 name has a default in the app's res/values/strings.xml).
  *   widget:       widget string resources (withQariahNativeStrings.js).
+ *   shortcut:     launcher shortcut labels (withQariahAndroidShortcuts.js).
+ *   phrase:       App Shortcut phrases, as AppShortcuts.strings has them.
  *   ios:          Info.plist keys (Expo `locales`).
  *   placeholders: CSV placeholder → the key's format specifier.
  *   template:     wraps the part before the comparison and the output
@@ -313,6 +337,40 @@ const ROWS = {
   // #981: the iOS microphone purpose string (react-native-audio-api links
   // the record APIs; Qariah does not record).
   47: [{ios: ['NSMicrophoneUsageDescription']}],
+  // TECH_DEBT #305 (#1884): the iOS App Shortcuts and the Android launcher
+  // shortcuts. Row 17 gives the iOS short title "Continue reading".
+  48: [
+    {
+      catalog: ['Continue listening'],
+      shortcut: ['qariah_shortcut_continue_listening_long'],
+    },
+  ],
+  49: [{shortcut: ['qariah_shortcut_continue_reading_long']}],
+  50: [
+    {part: 0, shortcut: ['qariah_shortcut_continue_listening_short']},
+    {part: 1, shortcut: ['qariah_shortcut_continue_reading_short']},
+  ],
+  51: [
+    {
+      catalog: ['Search'],
+      shortcut: ['qariah_shortcut_search_short', 'qariah_shortcut_search_long'],
+    },
+  ],
+  52: [
+    {
+      part: 0,
+      catalog: [
+        'Opens the player and plays the recitation you listened to last.',
+      ],
+    },
+    {part: 1, catalog: ['Opens the Mushaf at the page you read last.']},
+    {part: 2, catalog: ['Opens Search.']},
+  ],
+  53: phraseParts(3),
+  54: phraseParts(2),
+  55: phraseParts(2),
+  56: phraseParts(3),
+  57: phraseParts(2),
 };
 
 const CSV_PLACEHOLDER = /{(\w+)}/g;
@@ -416,6 +474,7 @@ function androidDefaults() {
     LIBRARY_STRINGS,
     path.join(APP_VALUES, 'strings.xml'),
     path.join(APP_VALUES, 'bayaan_widgets.xml'),
+    path.join(APP_VALUES, 'qariah_shortcuts.xml'),
   ];
   for (const file of files) {
     const src = readFileSync(file, 'utf8');
@@ -436,6 +495,26 @@ function infoPlistString(key) {
   );
   if (!m) fail(`${INFO_PLIST} has no ${key}`);
   return m[1];
+}
+
+/**
+ * The phrases of the App Shortcuts in the Swift file, in the form of the
+ * AppShortcuts table: \(.applicationName) is ${applicationName}, and the
+ * parameter \(\.$surah) is ${surah}.
+ */
+function appShortcutPhrases() {
+  const src = readFileSync(APP_SHORTCUTS, 'utf8');
+  const groups = [...src.matchAll(/phrases:\s*\[([\s\S]*?)\n\s*\]/g)].map(m =>
+    [...m[1].matchAll(/^\s*"(.*)",?\s*$/gm)].map(p =>
+      p[1]
+        .replaceAll('\\(.applicationName)', '${applicationName}')
+        .replace(/\\\(\\\.\$(\w+)\)/g, '${$1}'),
+    ),
+  );
+  if (groups.length === 0 || groups.some(g => g.length === 0)) {
+    fail(`${APP_SHORTCUTS}: cannot read the App Shortcut phrases`);
+  }
+  return new Set(groups.flat());
 }
 
 /** "Prefix: a, b or c." → {prefix, items, end}. */
@@ -470,7 +549,7 @@ function filterList(row, englishPart, arabicPart, current) {
   return `${ar.prefix}${keep.join(' أو ')}${ar.end}`;
 }
 
-function build(rows, catalog) {
+function build(rows, catalog, swiftPhrases) {
   const appName = rows.get(1)?.arabic;
   if (!appName) fail('row 1 (the app name) is missing');
   const android = androidDefaults();
@@ -478,6 +557,8 @@ function build(rows, catalog) {
     catalog: new Map(),
     android: new Map(),
     widget: new Map(),
+    shortcut: new Map(),
+    phrase: new Map(),
     ios: new Map(),
   };
   const sources = new Map(); // "kind:key" -> row number
@@ -487,7 +568,9 @@ function build(rows, catalog) {
     const existing = outputs[kind].get(key);
     if (existing !== undefined && existing !== value) {
       fail(
-        `rows ${sources.get(`${kind}:${key}`)} and ${rowNumber} give "${key}" different Arabic`,
+        `rows ${sources.get(
+          `${kind}:${key}`,
+        )} and ${rowNumber} give "${key}" different Arabic`,
       );
     }
     outputs[kind].set(key, value);
@@ -543,7 +626,7 @@ function build(rows, catalog) {
         }
         put('catalog', key, nativeArabic, n);
       }
-      for (const kind of ['android', 'widget']) {
+      for (const kind of ['android', 'widget', 'shortcut']) {
         for (const name of spec[kind] ?? []) {
           const current = android.get(name);
           if (current === undefined)
@@ -559,6 +642,12 @@ function build(rows, catalog) {
           put(kind, name, value, n);
         }
       }
+      if (spec.phrase) {
+        if (!swiftPhrases.has(nativeEnglish)) {
+          fail(`row ${n}: "${nativeEnglish}" is not an App Shortcut phrase`);
+        }
+        put('phrase', nativeEnglish, nativeArabic, n);
+      }
       for (const key of spec.ios ?? []) {
         const current = infoPlistString(key);
         if (current !== nativeEnglish) {
@@ -568,6 +657,11 @@ function build(rows, catalog) {
         }
         put('ios', key, nativeArabic, n);
       }
+    }
+  }
+  for (const phrase of swiftPhrases) {
+    if (!outputs.phrase.has(phrase)) {
+      fail(`the App Shortcut phrase "${phrase}" has no row in ${CSV_PATH}`);
     }
   }
   return {outputs, skipped};
@@ -619,8 +713,8 @@ function localeFile(outputs) {
   });
 }
 
-function widgetFile(outputs) {
-  return jsonFile({[LANGUAGE]: Object.fromEntries(outputs.widget)});
+function byLanguageFile(strings) {
+  return jsonFile({[LANGUAGE]: Object.fromEntries(strings)});
 }
 
 function main() {
@@ -631,12 +725,14 @@ function main() {
 
   const catalogSrc = readFileSync(CATALOG, 'utf8');
   const catalog = JSON.parse(catalogSrc);
-  const {outputs, skipped} = build(readRows(), catalog);
+  const {outputs, skipped} = build(readRows(), catalog, appShortcutPhrases());
 
   const files = [
     [CATALOG, `${xcodeJson(updateCatalog(catalog, outputs.catalog))}\n`],
     [LOCALE_FILE, localeFile(outputs)],
-    [WIDGET_FILE, widgetFile(outputs)],
+    [WIDGET_FILE, byLanguageFile(outputs.widget)],
+    [SHORTCUT_FILE, byLanguageFile(outputs.shortcut)],
+    [PHRASE_FILE, byLanguageFile(outputs.phrase)],
   ];
   const stale = [];
   for (const [file, content] of files) {
@@ -657,14 +753,17 @@ function main() {
   if (check) {
     if (stale.length > 0) {
       fail(
-        `stale: ${stale.join(', ')}. Run node scripts/native-strings-from-review.mjs`,
+        `stale: ${stale.join(
+          ', ',
+        )}. Run node scripts/native-strings-from-review.mjs`,
       );
     }
     return;
   }
   console.log(
     `${outputs.catalog.size} catalog keys, ${outputs.ios.size} Info.plist keys, ` +
-      `${outputs.android.size} app strings, ${outputs.widget.size} widget strings; ` +
+      `${outputs.android.size} app strings, ${outputs.widget.size} widget strings, ` +
+      `${outputs.shortcut.size} shortcut labels, ${outputs.phrase.size} App Shortcut phrases; ` +
       `${stale.length ? `wrote ${stale.join(', ')}` : 'no change'}`,
   );
   for (const line of skipped) console.log(`  not placed: ${line}`);

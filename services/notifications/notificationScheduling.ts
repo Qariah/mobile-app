@@ -10,8 +10,8 @@
 //   and the reciter of that track. The id `continue_listening` replaces the
 //   pending notice. A Qariah subscription; the upstream player does not
 //   change.
-// - The prefs store: the Al-Kahf switch syncs the native state
-//   (`notificationsSync.ts`); "continue listening" OFF cancels its notice and
+// - The prefs store: the Al-Kahf switch and the goal reminder switch sync the
+//   native state (`notificationsSync.ts`); "continue listening" OFF cancels its notice and
 //   removes the stored play, and ON schedules it for the last play of the
 //   process.
 // - The app state: back to `active`, a sync (the permission can have changed
@@ -63,6 +63,11 @@ import {
   readContinuePlay,
   writeContinuePlay,
 } from './continueListeningStore';
+import {
+  refreshGoalReminders,
+  scheduledInviteDays,
+  startGoalReminderWatcher,
+} from './goalReminder';
 import {isNotificationsHoldout} from './holdout';
 import {
   getHydratedNotificationPrefs,
@@ -236,6 +241,8 @@ export interface NotificationSchedulingDeps {
    * prefs store now (before a read, its defaults: Al-Kahf on).
    */
   dayRules?: () => ContinueNoticeDayRules;
+  /** Plans the goal reminders again. Default: `refreshGoalReminders`. */
+  refreshGoals?: () => Promise<void>;
 }
 
 function defaultDayRules(): ContinueNoticeDayRules {
@@ -243,6 +250,7 @@ function defaultDayRules(): ContinueNoticeDayRules {
   return {
     kahfFridayOn: prefs.kahf_friday !== false,
     lastNotifiedDay: prefs.lastNotifiedDay,
+    inviteDays: scheduledInviteDays(),
   };
 }
 
@@ -416,6 +424,9 @@ function scheduleContinueFor(
         storageOf(deps),
         (deps.now ?? Date.now)(),
       );
+      // One notice a day: this notice can take a day of the goal reminder,
+      // for example when the permission sync planned the reminders first.
+      void (deps.refreshGoals ?? refreshGoalReminders)();
     }
     if (result === 'failed' || result === 'skipped') {
       // Nothing is pending for this play: the next play start, or a sync
@@ -495,7 +506,10 @@ function handlePrefsChange(
   const deps = state.deps;
   // A holdout user has no switches and nothing scheduled: load nothing.
   if ((deps.isHoldout ?? isNotificationsHoldout)()) return;
-  if (next.kahf_friday !== previous.kahf_friday) {
+  if (
+    next.kahf_friday !== previous.kahf_friday ||
+    next.goal_reminder !== previous.goal_reminder
+  ) {
     void (deps.sync ?? defaultSync)('toggle').catch(() => undefined);
   }
   // TECH_DEBT #328: Al-Kahf ON moves a pending "continue listening" notice
@@ -601,6 +615,8 @@ export function setNotificationSchedulingReady(): void {
   if (state.ready) return;
   state.ready = true;
   state.lastForegroundSync = (state.deps.now ?? Date.now)();
+  // #1997: from now on the goal reminder follows the goals store.
+  startGoalReminderWatcher();
   const pending = state.pendingPlay;
   state.pendingPlay = null;
   if (pending) {

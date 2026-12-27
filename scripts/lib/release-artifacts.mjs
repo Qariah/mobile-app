@@ -55,6 +55,28 @@ export function parseArtifacts(text) {
   return out;
 }
 
+/**
+ * The marketing version in the name of an audited store file
+ * (`qariah-3.2.6-6900-0ba9504b8-public-beta.ipa` → `3.2.6`), or null.
+ */
+export function versionOfArtifact(path) {
+  const m = /(?:^|\/)qariah-(\d+\.\d+\.\d+)-\d+-[^/]*$/.exec(
+    String(path || ''),
+  );
+  return m ? m[1] : null;
+}
+
+/**
+ * Why a public beta cannot start on TestFlight, or null (#1977: Apple closed the 3.2.5
+ * train after the audit, and public beta 6799 failed after the point of no return).
+ * `train` = the JSON of `testflight-public-beta.mjs --train=<version>`; `found` = TestFlight
+ * already has the build (a retry after a partial publish needs no open train).
+ */
+export function closedTrainRefusal({version, train, found}) {
+  if (!train?.closed || found) return null;
+  return `TRAIN CLOSED: App Store version ${version} is ${train.state}, so TestFlight takes no more builds of it. Tag the next version and audit a new build.`;
+}
+
 /** The section text for the report. `items` = {[kind]: {sha256, path}}. */
 export function renderArtifacts(items) {
   const rows = ARTIFACT_KINDS.filter(k => items[k]).map(

@@ -39,16 +39,27 @@ const CustomHandle = (_props: BottomSheetHandleProps) => {
   );
 };
 
+const HANDLE_PADDING_TOP = 12;
+const HANDLE_PADDING_BOTTOM = 8;
+const HANDLE_HEIGHT = 5;
+const CONTENT_PADDING = moderateScale(20);
+/** The part of the sheet that is not content: the handle and the padding. */
+export const SHEET_CHROME_HEIGHT =
+  HANDLE_PADDING_TOP +
+  HANDLE_HEIGHT +
+  HANDLE_PADDING_BOTTOM +
+  2 * CONTENT_PADDING;
+
 // Separate styles for the handle to avoid theme dependency issues
 const handleStyles = ScaledSheet.create({
   container: {
-    paddingTop: 12,
-    paddingBottom: 8,
+    paddingTop: HANDLE_PADDING_TOP,
+    paddingBottom: HANDLE_PADDING_BOTTOM,
     alignItems: 'center',
   },
   handle: {
     width: 40,
-    height: 5,
+    height: HANDLE_HEIGHT,
     borderRadius: 3,
   },
 });
@@ -57,6 +68,13 @@ interface QariahBottomSheetModalProps {
   isVisible: boolean;
   onClose: () => void;
   snapPoints?: string[];
+  /**
+   * Make the phone sheet as high as its content (#2055). `snapPoints` is then
+   * only the height until the first layout. A percentage is part of the
+   * CONTAINER of the sheet, and that is shorter than the window when the
+   * screen has a header, so a percentage of the window cuts the content.
+   */
+  fitContent?: boolean;
   children: React.ReactNode;
   contentContainerStyle?: StyleProp<ViewStyle>;
 }
@@ -65,12 +83,14 @@ const QariahBottomSheetModal: React.FC<QariahBottomSheetModalProps> = ({
   isVisible,
   onClose,
   snapPoints = ['40%'],
+  fitContent = false,
   children,
   contentContainerStyle,
 }) => {
   const {theme} = useTheme();
   const {isTablet} = useResponsive();
   const bottomSheetRef = useRef<BottomSheet>(null);
+  const [contentHeight, setContentHeight] = useState<number | null>(null);
 
   // @ai TECH_DEBT #267 — the sheet is in the tree only from its first open
   // until its close animation ends. gorhom 5.2.14 starts a sheet at the window
@@ -179,7 +199,11 @@ const QariahBottomSheetModal: React.FC<QariahBottomSheetModalProps> = ({
     <BottomSheet
       ref={bottomSheetRef}
       index={isVisible ? 0 : -1}
-      snapPoints={snapPoints}
+      snapPoints={
+        fitContent && contentHeight !== null
+          ? [contentHeight + SHEET_CHROME_HEIGHT]
+          : snapPoints
+      }
       backdropComponent={renderBackdrop}
       backgroundStyle={{
         backgroundColor: theme.colors.background,
@@ -205,7 +229,18 @@ const QariahBottomSheetModal: React.FC<QariahBottomSheetModalProps> = ({
         !isVisible && {pointerEvents: 'none' as const},
       ]}>
       <View style={[styles(theme).contentContainer, contentContainerStyle]}>
-        {children}
+        {fitContent ? (
+          <View
+            accessible={false}
+            onLayout={event =>
+              setContentHeight(Math.ceil(event.nativeEvent.layout.height))
+            }
+            testID="qariah-sheet-content">
+            {children}
+          </View>
+        ) : (
+          children
+        )}
       </View>
     </BottomSheet>
   );
@@ -215,7 +250,7 @@ const styles = (theme: Theme) =>
   ScaledSheet.create({
     contentContainer: {
       flex: 1,
-      padding: moderateScale(20),
+      padding: CONTENT_PADDING,
       backgroundColor: theme.colors.background,
     },
     dialogContent: {

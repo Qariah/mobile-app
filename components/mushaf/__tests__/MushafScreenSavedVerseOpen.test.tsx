@@ -94,7 +94,7 @@ jest.mock('@/services/mushaf/DigitalKhattDataService', () => ({
     get rewayah() {
       return mockDk.rewayah;
     },
-    getSurahStartPages: () => ({1: 1, 2: 2}),
+    getSurahStartPages: () => ({1: 1, 2: 2, 112: 604, 114: 604}),
     getRewayahLoadState: () => 'loading',
     getPageForVerse: (key: string) => mockVersePages[mockDk.rewayah]?.[key],
     getPageForWord: (key: string, position: number) =>
@@ -383,6 +383,23 @@ describe('/quran link handed straight to the reader', () => {
     open({surah: '2'});
     await dataReady();
     expect(shownPage()).toBe(2);
+  });
+});
+
+// #2082: a Continue Reading card sends the page and its surah.
+describe('a Continue Reading card', () => {
+  it('names its surah on a page that starts three', async () => {
+    open({page: '604', surah: '112'});
+    await dataReady();
+    expect(shownPage()).toBe(604);
+    expect(initialSurahId()).toBe(112);
+    expect(selectedKeys()).toEqual([]);
+  });
+  it('opens a later page of its surah with the page alone', async () => {
+    open({page: '42', surah: '2'});
+    await dataReady();
+    expect(shownPage()).toBe(42);
+    expect(initialSurahId()).toBeUndefined();
   });
 });
 

@@ -45,6 +45,23 @@ export interface AuthContextValue {
   signOut: () => Promise<void>;
 }
 
+// @ai-start
+/**
+ * The account check (`accountCleanup.ts`), loaded at the first sign-in: that
+ * module imports this one, so a static import is a cycle. `require`, not
+ * `import()`: Jest cannot run a dynamic import here, so no test saw the check.
+ */
+function loadAccountCleanup():
+  | typeof import('@/services/userState/accountCleanup')
+  | null {
+  try {
+    return require('@/services/userState/accountCleanup');
+  } catch {
+    return null;
+  }
+}
+// @ai-end
+
 const Ctx = createContext<AuthContextValue | undefined>(undefined);
 
 export function AuthProvider({children}: {children: React.ReactNode}) {
@@ -94,8 +111,7 @@ export function AuthProvider({children}: {children: React.ReactNode}) {
     // M4 (TECH_DEBT #244) — open the account check before the new tokens
     // exist. Until the check completes, no queue flush or restore uses the
     // stored account, which can be a different account's.
-    const accountCleanup =
-      await import('@/services/userState/accountCleanup').catch(() => null);
+    const accountCleanup = loadAccountCleanup();
     await accountCleanup?.markAccountCheckPending();
     // @ai-end
     const result = await Auth.signIn();
@@ -111,6 +127,10 @@ export function AuthProvider({children}: {children: React.ReactNode}) {
       // changes, so the previous account's data is gone before any pull,
       // restore or flush runs. A failed check stays open; the restores and
       // the flush run it again and wait for it.
+      // #1940 — open the check again now that the new tokens are stored. While
+      // the browser sheet was open, a scheduled flush could run the check with
+      // the previous account's token and close it.
+      await accountCleanup?.markAccountCheckPending();
       try {
         await accountCleanup?.ensureAccountVerified();
       } catch (e) {
@@ -120,7 +140,20 @@ export function AuthProvider({children}: {children: React.ReactNode}) {
       setStatus('authenticated');
       if (__DEV__) console.log('[auth-trace] signIn:status=authenticated');
     } else {
-      setStatus('unauthenticated');
+      // @ai-start
+      // #1930 — a cancel or a failure deletes no tokens, so a person who was
+      // signed in before this attempt still is. Read the stored session, as
+      // the mount check does. A read that throws counts as signed out.
+      const stillSignedIn = await Auth.isSignedIn().catch(() => false);
+      setStatus(stillSignedIn ? 'authenticated' : 'unauthenticated');
+      // Close the account check that this attempt opened. Do not wait for it:
+      // each restore and flush waits for the check itself.
+      if (stillSignedIn) {
+        accountCleanup?.ensureAccountVerified().catch((e: unknown) => {
+          if (__DEV__) console.warn('[auth-trace] signIn:account-check', e);
+        });
+      }
+      // @ai-end
       // Cancellation is not an error from the user's perspective.
       if (!result.cancelled && result.error) {
         setLastError(result.error);
@@ -134,7 +167,8 @@ export function AuthProvider({children}: {children: React.ReactNode}) {
           data: {reason: classifySignInFailure(result.error)},
         });
       }
-      if (__DEV__) console.log('[auth-trace] signIn:status=unauthenticated');
+      if (__DEV__)
+        console.log('[auth-trace] signIn:not-completed', {stillSignedIn});
     }
   }, []);
 

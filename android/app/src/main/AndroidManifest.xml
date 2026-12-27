@@ -55,18 +55,8 @@
         <category android:name="android.intent.category.BROWSABLE"/>
         <category android:name="android.intent.category.DEFAULT"/>
       </intent-filter>
-      <!-- Audio share target: exactly one SEND pair (patches/expo-share-intent+9.0.0.patch, TECH_DEBT #291).
-           A clean prebuild regenerates this file: re-apply the Qariah comments after it. -->
-      <intent-filter>
-        <action android:name="android.intent.action.SEND"/>
-        <data android:mimeType="audio/*"/>
-        <category android:name="android.intent.category.DEFAULT"/>
-      </intent-filter>
-      <intent-filter>
-        <action android:name="android.intent.action.SEND_MULTIPLE"/>
-        <data android:mimeType="audio/*"/>
-        <category android:name="android.intent.category.DEFAULT"/>
-      </intent-filter>
+      <!-- No SEND or SEND_MULTIPLE filter: Qariah is no share target for audio while `userUploads` is off (#2088).
+           config/__tests__/shareTarget.test.ts checks this file against the flag. -->
       <meta-data android:name="android.app.shortcuts" android:resource="@xml/qariah_shortcuts"/>
     </activity>
     <provider android:name="androidx.startup.InitializationProvider" android:authorities="${applicationId}.androidx-startup" android:exported="false" tools:node="merge">

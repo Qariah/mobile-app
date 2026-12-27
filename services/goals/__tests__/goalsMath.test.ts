@@ -15,8 +15,9 @@ import {
   toQfRanges,
 } from '../ranges';
 import {
+  dailyGoalsMet,
+  dailyGoalsStarted,
   dayKey,
-  dayMet,
   daysInARow,
   lastSevenDays,
   progress,
@@ -125,68 +126,166 @@ describe('progress', () => {
   });
 
   it('caps the ratio and says when a goal is met', () => {
-    expect(progress(goal({target: 10}), day)).toMatchObject({
+    const days = {[day.day]: day};
+    expect(progress(goal({target: 10}), days, day.day)).toMatchObject({
       value: 10,
       ratio: 1,
       met: true,
     });
-    expect(progress(goal({target: 20}), day)).toMatchObject({
+    expect(progress(goal({target: 20}), days, day.day)).toMatchObject({
       value: 10,
       ratio: 0.5,
       met: false,
     });
   });
 
-  it('meets the day only when every goal is met', () => {
-    const goals = [
-      goal({id: 'a', target: 10}),
-      goal({id: 'b', activity: 'read', unit: 'pages', target: 3}),
-    ];
-    expect(dayMet(goals, day)).toBe(false);
-    expect(dayMet([goals[0]], day)).toBe(true);
-    expect(dayMet([], day)).toBe(false);
+  it('meets the day only when every daily goal is met', () => {
+    const days = {[day.day]: day};
+    const met = goal({id: 'a', target: 10});
+    const pages = goal({id: 'b', activity: 'read', unit: 'pages', target: 3});
+    const week = goal({
+      id: 'c',
+      target: 500,
+      period: {kind: 'weekly', start: day.day, days: 7, repeat: true},
+    });
+    expect(dailyGoalsMet([met, pages], days, day.day)).toBe(false);
+    expect(dailyGoalsMet([met], days, day.day)).toBe(true);
+    expect(dailyGoalsMet([], days, day.day)).toBe(false);
+    // A longer goal does not hold back the day, and is not a daily goal.
+    expect(dailyGoalsMet([met, week], days, day.day)).toBe(true);
+    expect(dailyGoalsMet([week], days, day.day)).toBe(false);
+    expect(dailyGoalsStarted([pages], days, day.day)).toBe(true);
+    expect(dailyGoalsStarted([week], days, day.day)).toBe(false);
+    expect(dailyGoalsStarted([met], {}, day.day)).toBe(false);
   });
 });
 
-describe('week and days in a row', () => {
-  const goals = [goal({target: 5})];
-  const today = new Date(2026, 11, 19, 15, 0, 0);
-  const met = (key: string): DayActivity => ({
+describe('the last seven days of a daily goal (#2076)', () => {
+  const today = '2026-12-19';
+  const OLD = '2026-11-01T12:00:00.000Z';
+  const listen5 = goal({target: 5, createdAt: OLD});
+  const record = (
+    key: string,
+    minutes: number,
+    kept?: DayActivity['goals'],
+  ): DayActivity => ({
     ...emptyDay(key),
-    listen: {seconds: 600, ranges: []},
+    listen: {seconds: minutes * 60, ranges: []},
+    ...(kept ? {goals: kept} : {}),
+  });
+  const of = (...records: DayActivity[]) =>
+    Object.fromEntries(records.map(d => [d.day, d]));
+  const marks = (g: Goal, days: Record<string, DayActivity>) =>
+    lastSevenDays(g, days, today).map(d => d.mark);
+  const spec = (target: number) => ({
+    activity: 'listen' as const,
+    unit: 'minutes' as const,
+    target,
   });
 
-  it('lists the last seven days, today last', () => {
-    const week = lastSevenDays(goals, {}, today);
+  it('lists the days with today last', () => {
+    const week = lastSevenDays(listen5, {}, today);
     expect(week).toHaveLength(7);
-    expect(week[6]).toMatchObject({day: '2026-12-19', isToday: true});
-    expect(week[0].day).toBe('2026-12-13');
+    expect(week[0]).toMatchObject({day: '2026-12-13', weekday: 0});
+    expect(week[6]).toMatchObject({day: today, weekday: 6, isToday: true});
   });
 
-  it('counts a run that ends today', () => {
-    const days = {
-      '2026-12-17': met('2026-12-17'),
-      '2026-12-18': met('2026-12-18'),
-      '2026-12-19': met('2026-12-19'),
-    };
-    expect(daysInARow(goals, days, today)).toBe(3);
+  it('marks each day: met, in part, missed; today with nothing is not missed', () => {
+    const days = of(record('2026-12-16', 5), record('2026-12-18', 2));
+    expect(marks(listen5, days)).toEqual([
+      'missed',
+      'missed',
+      'missed',
+      'met',
+      'missed',
+      'partial',
+      'none',
+    ]);
+    expect(marks(listen5, of(record(today, 1)))[6]).toBe('partial');
+    expect(marks(listen5, of(record(today, 6)))[6]).toBe('met');
   });
 
-  it('keeps yesterday’s run while today is not met yet', () => {
-    const days = {
-      '2026-12-17': met('2026-12-17'),
-      '2026-12-18': met('2026-12-18'),
-    };
-    expect(daysInARow(goals, days, today)).toBe(2);
+  it('scores each goal by itself', () => {
+    const pages = goal({
+      id: 'r',
+      activity: 'read',
+      unit: 'pages',
+      target: 2,
+      createdAt: OLD,
+    });
+    const days = of(record('2026-12-18', 10));
+    expect(marks(listen5, days)[5]).toBe('met');
+    expect(marks(pages, days)[5]).toBe('missed');
   });
 
-  it('stops at a missed day and is 0 with no goals', () => {
-    const days = {
-      '2026-12-16': met('2026-12-16'),
-      '2026-12-18': met('2026-12-18'),
-    };
-    expect(daysInARow(goals, days, today)).toBe(1);
-    expect(daysInARow([], days, today)).toBe(0);
+  it('does not mark the day that made the goal, or a day before it', () => {
+    const made = goal({
+      target: 5,
+      createdAt: new Date(2026, 11, 17, 23, 30).toISOString(),
+    });
+    expect(marks(made, {})).toEqual([
+      'none',
+      'none',
+      'none',
+      'none',
+      'none',
+      'missed',
+      'none',
+    ]);
+    expect(marks(goal({createdAt: 'bad'}), {})).toEqual(Array(7).fill('none'));
+  });
+
+  it('scores a past day against the amount that its record kept', () => {
+    const days = of(
+      record('2026-12-17', 10, [spec(20)]),
+      record('2026-12-18', 10, [spec(5)]),
+      // Today always has the amount of now.
+      record(today, 10, [spec(20)]),
+    );
+    expect(marks(listen5, days).slice(4)).toEqual(['partial', 'met', 'met']);
+  });
+
+  it('a day whose record has no such goal is empty', () => {
+    const other = {...spec(5), every: 'weekly' as const};
+    const days = of(
+      record('2026-12-16', 10, []),
+      record('2026-12-17', 10, [{...spec(20), unit: 'ayahs'}]),
+      record('2026-12-18', 10, [other]),
+    );
+    expect(marks(listen5, days).slice(3, 6)).toEqual(['none', 'none', 'none']);
+  });
+
+  it('a day before the goal was changed counts when its record has the goal', () => {
+    const fresh = goal({
+      target: 5,
+      createdAt: new Date(2026, 11, 18, 9).toISOString(),
+    });
+    const days = of(
+      record('2026-12-16', 0, [spec(5)]),
+      record('2026-12-15', 0),
+    );
+    expect(marks(fresh, days).slice(2, 4)).toEqual(['none', 'missed']);
+  });
+
+  it('counts the days in a row, and keeps the run while today is open', () => {
+    const three = ['2026-12-16', '2026-12-17', '2026-12-18'];
+    const days = of(...three.map(d => record(d, 6)));
+    expect(daysInARow(listen5, days, today)).toBe(3);
+    const withToday = {...days, ...of(record(today, 6))};
+    expect(daysInARow(listen5, withToday, today)).toBe(4);
+    // The amount of now is larger; the kept amounts of the past still count.
+    const kept = of(...three.map(d => record(d, 6, [spec(5)])));
+    expect(daysInARow(goal({target: 20}), kept, today)).toBe(3);
+  });
+
+  it('the run stops at a day in part and at a missed day', () => {
+    const days = of(
+      record('2026-12-16', 6),
+      record('2026-12-17', 2),
+      record('2026-12-18', 6),
+    );
+    expect(daysInARow(listen5, days, today)).toBe(1);
+    expect(daysInARow(listen5, {}, today)).toBe(0);
   });
 
   it('formats local day keys', () => {

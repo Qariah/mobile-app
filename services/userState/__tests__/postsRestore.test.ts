@@ -9,19 +9,28 @@
 // are mocks.
 
 const mockEnsureAccountVerified = jest.fn();
+let mockNewSignIn = false;
 
 jest.mock('../accountCleanup', () => ({
   ensureAccountVerified: () => mockEnsureAccountVerified(),
+  watchForNewSignIn: () => () => mockNewSignIn,
 }));
 
 const mockRetryPendingPostDeletes = jest.fn((_hash: string) =>
   Promise.resolve(),
 );
 let mockPendingIds: string[] = [];
+const mockSettle = jest.fn(
+  async (..._args: unknown[]): Promise<Set<string>> => new Set(),
+);
+
+const mockSettleEdits = jest.fn(async (..._args: unknown[]) => undefined);
 
 jest.mock('../notesSync', () => ({
   retryPendingPostDeletes: (hash: string) => mockRetryPendingPostDeletes(hash),
   getPendingPostDeleteIds: () => Promise.resolve([...mockPendingIds]),
+  settleUnfinishedPublishes: (...args: unknown[]) => mockSettle(...args),
+  settlePostEdits: (...args: unknown[]) => mockSettleEdits(...args),
   hafsVerseOfAnchor: (anchor: string) =>
     anchor.split(':').slice(0, 2).join(':'),
 }));
@@ -64,8 +73,10 @@ function post(id: string, verse: number) {
 }
 
 beforeEach(() => {
+  mockNewSignIn = false;
   jest.clearAllMocks();
   mockPendingIds = [];
+  mockGetAllNotes.mockResolvedValue([]);
   mockEnsureAccountVerified.mockResolvedValue({
     kind: 'ok',
     accountHash: 'hash-a',
@@ -102,6 +113,29 @@ describe('posts pull', () => {
     expect(mockAddNote).toHaveBeenCalledWith('2:1');
   });
 
+  it('leaves the post of an unfinished publish alone (#2078)', async () => {
+    mockSettle.mockResolvedValueOnce(new Set(['post-42']));
+
+    await syncQfPostsToLocal();
+
+    expect(mockSettle.mock.calls[0].slice(0, 2)).toEqual([
+      'hash-a',
+      [
+        {id: 'post-42', body: 'body post-42', createdAt: undefined},
+        {id: 'post-7', body: 'body post-7', createdAt: undefined},
+      ],
+    ]);
+    expect(mockAddNote.mock.calls).toEqual([['2:1']]);
+  });
+
+  it('settles the unfinished publishes also with no post', async () => {
+    mockMyPosts.mockResolvedValue({data: [], pages: 1});
+
+    await syncQfPostsToLocal();
+
+    expect(mockSettle).toHaveBeenCalledWith('hash-a', [], new Set());
+  });
+
   it('links a post to a local note on a split-verse anchor', async () => {
     // A note on part of a split Hafs verse is stored at a word anchor
     // ("S:A:W"); the QF post names the whole verse ("S:A").
@@ -129,5 +163,47 @@ describe('posts pull', () => {
 
     expect(result).toMatchObject({kind: 'error'});
     expect(mockMyPosts).not.toHaveBeenCalled();
+  });
+});
+
+describe('#2106 — the saved edits', () => {
+  it('get the posts of the pull and its start time', async () => {
+    const before = Date.now();
+    await syncQfPostsToLocal();
+
+    const [hash, posts, pulledAt] = mockSettleEdits.mock.calls[0] as [
+      string,
+      {id: string; body: string}[],
+      number,
+    ];
+    expect(hash).toBe('hash-a');
+    expect(posts.length).toBeGreaterThan(0);
+    expect(posts.every(p => typeof p.id === 'string')).toBe(true);
+    expect(pulledAt).toBeGreaterThanOrEqual(before);
+  });
+
+  it('get the check for a new sign-in', async () => {
+    await syncQfPostsToLocal();
+
+    const newSignIn = mockSettleEdits.mock.calls[0][3] as () => boolean;
+    expect(newSignIn()).toBe(false);
+    mockNewSignIn = true;
+    expect(newSignIn()).toBe(true);
+    mockNewSignIn = false;
+  });
+});
+
+describe('#1940 — a new sign-in during the posts pull', () => {
+  it('inserts no post after it', async () => {
+    mockGetAllNotes.mockResolvedValue([]);
+    mockAddNote.mockImplementationOnce(async (verseKey: string) => {
+      mockNewSignIn = true;
+      return {id: `local-${verseKey}`, verseKey};
+    });
+
+    const result = await syncQfPostsToLocal();
+
+    expect(result).toMatchObject({kind: 'error'});
+    expect(mockAddNote).toHaveBeenCalledTimes(1);
   });
 });

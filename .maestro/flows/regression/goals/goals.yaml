@@ -5,6 +5,8 @@
 #  3. The Goals screen: two more goals, the limit line at three, the edit sheet, Delete.
 #  4. The sync row opens the signed-out sheet; "Not now" closes it.
 #  5. A read goal: one page on screen for 16 s moves the reader pill to "1 / 10 pages".
+# Weekly, custom and Ramadan goals: goals-periods.yaml (GOL-10).
+# Step 4 needs an internal-beta build: a public build has no sync row (GOL-04).
 # The signed-in sync is an owner case (it writes to a real Quran Foundation account).
 # Run: maestro --device <id> test .maestro/flows/regression/goals/goals.yaml
 appId: com.qariah.app
@@ -21,7 +23,7 @@ tags:
     element:
       id: 'goals-first-run'
     timeout: 20000
-- assertVisible: 'Set a daily goal.*'
+- assertVisible: 'Set a goal.*'
 - takeScreenshot: goals-01-first-run-card
 - tapOn:
     id: 'goals-first-run-hide'
@@ -29,12 +31,12 @@ tags:
     id: 'goals-first-run'
 - tapOn: 'Settings'
 # Match the row by its subtitle, as notifications.yaml does: iOS reads the row as one label,
-# "<icon>, Goals, Set daily goals for listening and reading, <icon>".
+# "<icon>, Goals, Set goals for listening and reading, <icon>".
 - scrollUntilVisible:
-    element: '.*Set daily goals for listening and reading.*'
+    element: '.*Set goals for listening and reading.*'
     timeout: 20000
-- tapOn: '.*Set daily goals for listening and reading.*'
-- assertVisible: 'Set a daily goal'
+- tapOn: '.*Set goals for listening and reading.*'
+- assertVisible: 'Set a goal'
 - takeScreenshot: goals-02-empty-screen
 
 # 2. The empty state opens the sheet with "Listen 20 minutes each day".
@@ -53,7 +55,8 @@ tags:
     visible:
       id: 'goal-card-listen-minutes'
     timeout: 10000
-- assertVisible: 'Last 7 days'
+# The card of a daily goal holds its own last 7 days (owner, 2026-12-26).
+- assertVisible: '.*Last 7 days: 0 met.*'
 
 # 3. Two more goals, then the limit line.
 - tapOn:
@@ -97,23 +100,42 @@ tags:
       id: 'goals-new'
     timeout: 10000
 
-# 4. The sync row, signed out.
-- scrollUntilVisible:
-    element:
-      id: 'goals-sync-row'
-    timeout: 10000
-- assertVisible: '.*Off · your goals stay on this phone.*'
-- tapOn:
-    id: 'goals-sync-row'
-- extendedWaitUntil:
-    # The title isolates "Quran.com" with Unicode direction marks: match around them.
-    visible: 'Count your reading on.*'
-    timeout: 10000
-- takeScreenshot: goals-06-sync-signed-out
-- tapOn: 'Not now'
-- extendedWaitUntil:
-    notVisible: 'Count your reading on.*'
-    timeout: 10000
+# 3b. The "Goal reminder" row (#1997). The notifications holdout (15% of clean installs, or an
+# arm that did not arrive yet) has no row: then the flow goes on.
+- runFlow:
+    when:
+      visible:
+        id: 'goals-reminder-row'
+    commands:
+      - assertVisible:
+          id: 'goals-reminder-switch'
+      - takeScreenshot: goals-05b-reminder-row
+
+# 4. The sync row, signed out (an internal-beta build only).
+- scroll
+- runFlow:
+    when:
+      visible:
+        id: 'goals-sync-row'
+    commands:
+      - assertVisible: '.*Off · your goals stay on this phone.*'
+      - tapOn:
+          id: 'goals-sync-row'
+      - extendedWaitUntil:
+          # The title isolates "Quran.com" with Unicode direction marks: match around them.
+          visible: 'Count your reading on.*'
+          timeout: 10000
+      # Maestro reads a button behind the tab bar as visible (#2055). The space under "Not now"
+      # starts where the content of the sheet ends: that must be above the top of the tab bar.
+      - waitForAnimationToEnd
+      - assertVisible:
+          id: 'goals-sync-sheet-end'
+          above: '(.*, )?Settings'
+      - takeScreenshot: goals-06-sync-signed-out
+      - tapOn: 'Not now'
+      - extendedWaitUntil:
+          notVisible: 'Count your reading on.*'
+          timeout: 10000
 
 # The Today card is back on the Listen tab, with two rings. '.*Listen' is not safe here: it also
 # matches the goal cards ("Listen 30 minutes each day") and the "Quick Listen" card of the Listen

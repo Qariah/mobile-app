@@ -342,6 +342,8 @@ else
     export EXPO_PUBLIC_QARIAH_LAB_UX_PREVIEW=
     # @ai Qariah (#1479): the lab language switch is for a --lab APK only too.
     export EXPO_PUBLIC_QARIAH_LAB_LANGUAGE=
+    # @ai Qariah (#2168): the test switch of Goals (services/goals/goalsSwitch.ts) too.
+    export EXPO_PUBLIC_QARIAH_LAB_GOALS=
 fi
 
 # @ai Qariah (#1839): the internal-beta build switch (config/qariahInternalBeta.ts).

@@ -143,8 +143,12 @@ export function setTrackUrlResolver(resolver: TrackUrlResolver): void {
 // it to tell whether the player still holds the current track.
 let loadedSource: {trackId: string; url: string} | null = null;
 
-/** The url that the player holds, or would be given, for `track`. */
-function sourceUrlFor(track: Track): string {
+/**
+ * The url that the player holds, or would be given, for `track`.
+ * Exported (#2077): a check of the player's source outside this store must
+ * compare this url. The queue's url can be older than a download.
+ */
+export function sourceUrlFor(track: Pick<Track, 'id' | 'url'>): string {
   return loadedSource?.trackId === track.id ? loadedSource.url : track.url;
 }
 

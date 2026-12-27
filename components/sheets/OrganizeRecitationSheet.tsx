@@ -27,6 +27,7 @@ import {
   getReciterName,
 } from '@/services/dataService';
 import {surahGlyphMap} from '@/utils/surahGlyphMap';
+import {surahGlyphBox} from '@/utils/surahGlyphBox'; // @ai
 import {RECITERS} from '@/data/reciterData';
 import {rankReciters} from '@/utils/search/catalog'; // @ai
 import {createSearchIndex} from '@/utils/search/createSearchIndex'; // @ai
@@ -1186,6 +1187,7 @@ const createStyles = (theme: Theme, screenHeight: number) =>
     resultGlyph: {
       fontFamily: 'SurahNames',
       fontSize: moderateScale(20),
+      ...surahGlyphBox(moderateScale(20)), // @ai
       color: theme.colors.text,
       marginLeft: moderateScale(8),
     },
@@ -1212,6 +1214,7 @@ const createStyles = (theme: Theme, screenHeight: number) =>
     selectedItemGlyph: {
       fontFamily: 'SurahNames',
       fontSize: moderateScale(20),
+      ...surahGlyphBox(moderateScale(20)), // @ai
       color: theme.colors.text,
     },
     clearButton: {

@@ -2,6 +2,8 @@ import {defaultDeps} from '../handleWidgetCommand';
 
 const order: string[] = [];
 let mockLoaded = false;
+// The url that the store loaded for the track (#2077); 'u' is the queue's.
+let mockLoadedUrl = 'u';
 let releaseRestore: () => void = () => undefined;
 
 const mockStore = {
@@ -16,12 +18,13 @@ const mockStore = {
 
 jest.mock('@/services/player/store/playerStore', () => ({
   usePlayerStore: {getState: () => mockStore},
+  sourceUrlFor: () => mockLoadedUrl,
 }));
 // @ai Qariah (TECH_DEBT #285): loadAndPlayCurrent asks holdsSource(), not isLoaded.
 jest.mock('@/services/audio/ExpoAudioService', () => ({
   expoAudioService: {
     getIsLoaded: () => mockLoaded,
-    holdsSource: (url: string) => mockLoaded && url === 'u',
+    holdsSource: (url: string) => mockLoaded && url === mockLoadedUrl,
   },
 }));
 jest.mock('@/services/player/utils/restoreSession', () => ({
@@ -56,6 +59,7 @@ function flush(): Promise<void> {
 describe('defaultDeps.loadAndPlayCurrent', () => {
   beforeEach(() => {
     order.length = 0;
+    mockLoadedUrl = 'u';
   });
 
   it('waits for the restore load, then plays the loaded source', async () => {
@@ -64,6 +68,16 @@ describe('defaultDeps.loadAndPlayCurrent', () => {
     await flush();
     expect(order).toEqual([]);
     mockLoaded = true; // the restore load finished loading the track
+    releaseRestore();
+    await done;
+    expect(order).toEqual(['restoreSettled', 'play']);
+  });
+
+  it('plays the held source when the store loaded another url than the queue has (#2077)', async () => {
+    mockLoaded = true;
+    mockLoadedUrl = 'file:///downloads/u.mp3'; // downloaded after the queue was built
+    const done = defaultDeps().loadAndPlayCurrent();
+    await flush();
     releaseRestore();
     await done;
     expect(order).toEqual(['restoreSettled', 'play']);

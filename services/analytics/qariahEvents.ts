@@ -541,7 +541,9 @@ export interface VerseBookmarkToggledProps extends VerseAnnotationProps {
 export type NotificationPermissionSource =
   | 'soft_prompt'
   | 'settings'
-  | 'intro_card';
+  | 'intro_card'
+  /** The "Daily reminder" switch of the Goals screen (#1997). */
+  | 'goals';
 
 /**
  * The app asked: the iOS card showed (`soft_prompt`), or the Notifications
@@ -569,13 +571,14 @@ export interface NotificationPermissionResultProps {
 
 /** A notice went into the schedule (a new one), or posted now. */
 export interface NotificationScheduledProps {
-  /** One of the six types of services/notifications/types.ts. */
+  /** One of `NOTIFICATION_TYPES` (services/notifications/types.ts). */
   type: string;
   trigger: 'immediate' | 'date' | 'weekly';
   /**
    * `background`: the background task posted it (sent at the next start);
    * `foreground`: the foreground catalog check posted it; `play`: a play
-   * moved "continue listening"; `sync`: the Al-Kahf reminder.
+   * moved "continue listening"; `sync`: the Al-Kahf reminder, or the first goal
+   * reminder.
    */
   source: 'background' | 'foreground' | 'play' | 'sync';
   /** The announcement id of a `whats_new` notice, else null. */

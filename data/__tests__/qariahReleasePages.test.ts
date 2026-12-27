@@ -22,6 +22,9 @@ import en from '@/i18n/locales/en/qariah.json';
 import ar from '@/i18n/locales/ar/qariah.json';
 import enSettings from '@/i18n/locales/en/settings.json';
 import arSettings from '@/i18n/locales/ar/settings.json';
+import enSheets from '@/i18n/locales/en/sheets.json';
+import arSheets from '@/i18n/locales/ar/sheets.json';
+import changelogData from '../changelog.json';
 import enCommon from '@/i18n/locales/en/common.json';
 import arCommon from '@/i18n/locales/ar/common.json';
 
@@ -29,6 +32,10 @@ import arCommon from '@/i18n/locales/ar/common.json';
 jest.mock('@/utils/versionUtils', () => ({
   ...jest.requireActual('@/utils/versionUtils'),
   getCurrentVersion: jest.fn(() => '3.2.5'),
+}));
+let mockGoalsOn = true;
+jest.mock('@/services/goals/goalsSwitch', () => ({
+  isGoalsOn: () => mockGoalsOn,
 }));
 const mockedCurrentVersion = getCurrentVersion as jest.MockedFunction<
   typeof getCurrentVersion
@@ -43,11 +50,18 @@ const SET_3_2_3 = [
 const FEEDBACK = 'qariah-release-feedback';
 const ANDROID_3_2_5 = ['qariah-3-2-5-android'];
 const ALL_IDS = [...SET_3_2_5, ...SET_3_2_3, FEEDBACK];
+const SET_3_2_6 = [
+  'qariah-3-2-6-goals',
+  'qariah-3-2-6-search',
+  'qariah-3-2-6-word-study',
+];
+const ANDROID_3_2_6 = [...SET_3_2_6, 'qariah-3-2-6-android'];
 
 /** The text keys of each release, in the `qariah` namespace. */
 const RELEASE_TEXT = [
   {en: en.onboarding.release_3_3, ar: ar.onboarding.release_3_3},
   {en: en.onboarding.release_3_2_5, ar: ar.onboarding.release_3_2_5},
+  {en: en.onboarding.release_3_2_6, ar: ar.onboarding.release_3_2_6},
 ];
 
 const ids = (pages: {id: string}[]) => pages.map(page => page.id);
@@ -81,10 +95,11 @@ describe('the Qariah release pages', () => {
 
   it('are one set for each release, newest first, then the feedback page', () => {
     expect(QARIAH_RELEASE_SETS.map(set => set.version)).toEqual([
+      '3.2.6',
       '3.2.5',
       '3.2.3',
     ]);
-    expect(QARIAH_RELEASE_PAGES_VERSION).toBe('3.2.5');
+    expect(QARIAH_RELEASE_PAGES_VERSION).toBe('3.2.6');
     const pages = getQariahReleasePages();
     expect(ids(pages)).toEqual(ALL_IDS);
     for (const page of pages) {
@@ -147,6 +162,62 @@ describe('the Qariah release pages', () => {
     });
   });
 
+  describe('after an update to 3.2.6 (#1981)', () => {
+    const update = (from: string, platform: string) =>
+      filterPagesByVersion(getQariahReleasePages('3.2.6', platform), from);
+
+    it('from 3.2.5 on iOS, show Goals, Search, Word Study and the feedback page', () => {
+      expect(shown('3.2.6', '3.2.5')).toEqual([...SET_3_2_6, FEEDBACK]);
+      expect(ids(update('3.2.5', 'ios'))).toEqual([...SET_3_2_6, FEEDBACK]);
+    });
+
+    it('from 3.2.5 on Android, show the Android page too', () => {
+      expect(ids(update('3.2.5', 'android'))).toEqual([
+        ...ANDROID_3_2_6,
+        FEEDBACK,
+      ]);
+    });
+
+    it('say the same as the highlights of the changelog, which the owner approved', () => {
+      const entry = changelogData.find(e => e.version === '3.2.6');
+      const pages = update('3.2.5', 'android').slice(0, -1);
+      expect(pages.map(p => [p.title, p.description, p.icon])).toEqual(
+        entry?.highlights
+          .slice(0, -1)
+          .map(h => [h.title, h.description, h.icon]),
+      );
+    });
+
+    // #2168: production has Goals off, and a page must not name it there.
+    it('have no Goals page while Goals is off', () => {
+      mockGoalsOn = false;
+      try {
+        const text = JSON.stringify(update('3.2.5', 'android'));
+        expect(ids(update('3.2.5', 'android'))).toEqual([
+          ...ANDROID_3_2_6.slice(1),
+          FEEDBACK,
+        ]);
+        expect(text).not.toMatch(/\bgoals?\b/i);
+      } finally {
+        mockGoalsOn = true;
+      }
+    });
+
+    it('name Goals as the app does', () => {
+      expect(en.onboarding.release_3_2_6.goalsTitle).toBe(en.goals.title);
+      expect(ar.onboarding.release_3_2_6.goalsTitle).toBe(ar.goals.title);
+    });
+
+    it('name Word Study with the label of the ayah menu', () => {
+      expect(en.onboarding.release_3_2_6.wordStudyBody).toContain(
+        enSheets.verseActions.wordStudy,
+      );
+      expect(ar.onboarding.release_3_2_6.wordStudyBody).toContain(
+        arSheets.verseActions.wordStudy,
+      );
+    });
+  });
+
   describe('the guard: a build never shows the pages of a newer release', () => {
     it('a 3.2.4 build has the 3.2.3 set only', () => {
       expect(ids(getQariahReleasePages('3.2.4'))).toEqual([
@@ -169,8 +240,8 @@ describe('the Qariah release pages', () => {
       expect(isMinorOrMajorUpdate('3.2.1', '3.2.2')).toBe(false);
     });
 
-    it('a later release still has both sets, for a user who skipped them', () => {
-      expect(shown('3.4.0', '3.2.1')).toEqual(ALL_IDS);
+    it('a later release still has every set, for a user who skipped them', () => {
+      expect(shown('3.4.0', '3.2.1')).toEqual([...SET_3_2_6, ...ALL_IDS]);
     });
   });
 
@@ -178,8 +249,8 @@ describe('the Qariah release pages', () => {
     const versions = (version: string) =>
       getQariahReleaseSets(version).map(set => set.version);
     expect(versions('3.2.5')).toEqual(['3.2.5', '3.2.3']);
-    expect(versions('3.3.0')).toEqual(['3.2.5', '3.2.3']);
-    expect(versions('4.0')).toEqual(['3.2.5', '3.2.3']);
+    expect(versions('3.2.6')).toEqual(['3.2.6', '3.2.5', '3.2.3']);
+    expect(versions('4.0')).toEqual(['3.2.6', '3.2.5', '3.2.3']);
     expect(versions('3.2.4')).toEqual(['3.2.3']);
     expect(versions('3.2.3')).toEqual(['3.2.3']);
     expect(versions('3.2.2')).toEqual([]);
@@ -190,7 +261,7 @@ describe('the Qariah release pages', () => {
   });
 
   it('end with the feedback page, which names the Settings labels exactly', () => {
-    for (const version of ['3.2.3', '3.2.4', '3.2.5']) {
+    for (const version of ['3.2.3', '3.2.4', '3.2.5', '3.2.6']) {
       const pages = getQariahReleasePages(version);
       expect({version, last: pages[pages.length - 1].id}).toEqual({
         version,

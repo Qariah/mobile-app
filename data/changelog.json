@@ -1,5 +1,51 @@
 [
   {
+    "version": "3.2.6",
+    "releaseDate": "2026-12-24",
+    "title": "Search the Quran and study its words",
+    "highlights": [
+      {
+        "title": "Goals",
+        "description": "Set a goal to listen or read each day, each week or in Ramadan. Qariah keeps count for you.",
+        "icon": "flag-outline"
+      },
+      {
+        "title": "Search the Quran",
+        "description": "Type Arabic words from an ayah, or a root, and open the ayah in the Mushaf. Surah names are found with more spellings.",
+        "icon": "search-outline"
+      },
+      {
+        "title": "Word Study",
+        "description": "Open an ayah's menu in the Mushaf and choose Word Study to see a word's meaning, grammar, root and readings.",
+        "icon": "book-outline"
+      },
+      {
+        "title": "Steadier listening on Android",
+        "description": "Surahs keep playing one after another in the background, and the app no longer goes blank when you come back to it.",
+        "icon": "musical-notes-outline"
+      },
+      {
+        "title": "Tell us what you think",
+        "description": "Send feedback in Settings › Feedback › Help & Support.",
+        "icon": "chatbubbles-outline"
+      }
+    ],
+    "fullChangelog": {
+      "features": [
+        "Goals: set a goal to listen or read each day, each week or in Ramadan",
+        "Search the Quran: type Arabic words from an ayah, or a root, and open the ayah in the Mushaf",
+        "Word Study in an ayah's menu in the Mushaf: a word's meaning, grammar, root and readings"
+      ],
+      "improvements": [
+        "Surah names are found with more spellings"
+      ],
+      "fixes": [
+        "Android: surahs keep playing one after another in the background",
+        "Android: the app no longer goes blank when you come back to it"
+      ]
+    }
+  },
+  {
     "version": "3.2.5",
     "releaseDate": "2026-11-08",
     "title": "Qariah on iPad",

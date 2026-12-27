@@ -8,7 +8,9 @@ import {
 } from 'react-native';
 import {moderateScale} from '@/utils/scale';
 import {useFocusEffect} from 'expo-router';
-import {SURAHS, Surah} from '@/data/surahData';
+import type {Surah} from '@/data/surahData';
+import {digitalKhattDataService} from '@/services/mushaf/DigitalKhattDataService';
+import {getLastReadSurah} from '@/utils/quranPages';
 import {
   mushafSessionStore,
   type RecentPage,
@@ -40,13 +42,6 @@ export function carouselCardWidth(
     return availableWidth - inset;
   }
   return Math.round(availableWidth * 0.78);
-}
-
-function getSurahForPage(page: number): Surah | undefined {
-  return SURAHS.find(s => {
-    const [start, end] = s.pages.split('-').map(Number);
-    return page >= start && page <= end;
-  });
 }
 
 function relativeTime(
@@ -115,11 +110,15 @@ export function RecentReadingCarousel({
 
   const entries: DisplayEntry[] = useMemo(() => {
     const now = Date.now();
+    const pageToSurah = digitalKhattDataService.initialized
+      ? digitalKhattDataService.getPageToSurah()
+      : {};
     const seenSurahIds = new Set<number>();
     const deduped: DisplayEntry[] = [];
     for (const rp of recent) {
       if (deduped.length >= historySize) break;
-      const surah = getSurahForPage(rp.page);
+      // The same rule as the single card: the surah that the reader named (#2082).
+      const surah = getLastReadSurah(rp.page, rp.surahId ?? null, pageToSurah);
       if (!surah || seenSurahIds.has(surah.id)) continue;
       seenSurahIds.add(surah.id);
       const title =

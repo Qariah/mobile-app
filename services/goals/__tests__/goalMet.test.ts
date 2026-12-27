@@ -20,7 +20,7 @@ describe('goal met note', () => {
     useGoalsStore.setState({
       goals: [],
       days: {},
-      celebrated: {day: '', goalIds: []},
+      metIn: {},
     });
   });
   afterEach(() => stopGoalMetWatcher());
@@ -52,5 +52,70 @@ describe('goal met note', () => {
     // The goal is marked: more listening gives no late note.
     useGoalsStore.getState().recordListen(today, {seconds: 30, ranges: []});
     expect(mockShowToast).not.toHaveBeenCalled();
+  });
+
+  describe('a longer goal (#2076)', () => {
+    const at = (day: number, hour = 12) =>
+      jest.setSystemTime(new Date(2026, 11, day, hour));
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+    const listen = (seconds: number) =>
+      useGoalsStore
+        .getState()
+        .recordListen(dayKey(new Date()), {seconds, ranges: []});
+
+    it('gives one note in each period, not each day', () => {
+      at(7);
+      useGoalsStore.getState().addGoal({
+        activity: 'listen',
+        unit: 'minutes',
+        target: 60,
+        period: {kind: 'weekly', start: '2026-12-07', days: 7, repeat: true},
+      });
+      startGoalMetWatcher();
+      listen(40 * 60);
+      expect(mockShowToast).not.toHaveBeenCalled();
+      at(9);
+      listen(20 * 60);
+      expect(mockShowToast).toHaveBeenCalledTimes(1);
+      at(10);
+      listen(90 * 60);
+      expect(mockShowToast).toHaveBeenCalledTimes(1);
+      at(14); // The next week.
+      listen(60 * 60);
+      expect(mockShowToast).toHaveBeenCalledTimes(2);
+    });
+
+    it('a period that already has the amount gives no note', () => {
+      at(9);
+      listen(60 * 60);
+      startGoalMetWatcher();
+      useGoalsStore.getState().addGoal({
+        activity: 'listen',
+        unit: 'minutes',
+        target: 60,
+        period: {kind: 'weekly', start: '2026-12-07', days: 7, repeat: true},
+      });
+      listen(60);
+      expect(mockShowToast).not.toHaveBeenCalled();
+    });
+
+    it('removes a goal that ended more than 7 days ago at the start', () => {
+      at(1);
+      const add = (unit: 'minutes' | 'ayahs', days: number) =>
+        useGoalsStore.getState().addGoal({
+          activity: 'listen',
+          unit,
+          target: 60,
+          period: {kind: 'custom', start: '2026-12-01', days, repeat: false},
+        });
+      add('minutes', 2);
+      add('ayahs', 3);
+      at(10); // December 2 is 8 days ago, December 3 is 7.
+      startGoalMetWatcher();
+      expect(useGoalsStore.getState().goals.map(g => g.unit)).toEqual([
+        'ayahs',
+      ]);
+    });
   });
 });

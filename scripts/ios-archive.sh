@@ -231,11 +231,16 @@ if [ "$UPLOAD" = true ]; then
         if [ "${QARIAH_IOS_UPLOADER:-altool}" = api ]; then
             node "$(dirname "${BASH_SOURCE[0]}")/testflight-upload.mjs" "$IPA_PATH"
         else
+            UPLOAD_STATUS=0
             xcrun altool --upload-app \
                 --type ios \
                 --file "$IPA_PATH" \
                 --apiKey "$APP_STORE_CONNECT_API_KEY_ID" \
-                --apiIssuer "$APP_STORE_CONNECT_ISSUER_ID"
+                --apiIssuer "$APP_STORE_CONNECT_ISSUER_ID" || UPLOAD_STATUS=$?
+            # Qariah (#2026): altool leaves a `log stream` process in this tree.
+            . "$(dirname "${BASH_SOURCE[0]}")/lib/altool-log-stream.sh"
+            qariah_stop_altool_log_stream "$PWD"
+            [ "$UPLOAD_STATUS" -eq 0 ] || exit "$UPLOAD_STATUS"
         fi
     else
         echo -e "${YELLOW}⚠️  APP_STORE_CONNECT_API_KEY_ID / _ISSUER_ID not set in env.${NC}"

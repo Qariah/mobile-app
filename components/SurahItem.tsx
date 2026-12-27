@@ -11,6 +11,7 @@ import {ScaledSheet, moderateScale} from '@/utils/scale';
 import {useTheme} from '@/hooks/useTheme';
 import {Theme} from '@/utils/themeUtils';
 import {surahGlyphMap} from '@/utils/surahGlyphMap';
+import {surahGlyphBox} from '@/utils/surahGlyphBox'; // @ai
 import {Surah} from '@/data/surahData';
 import {HeartIcon} from '@/components/Icons';
 import {Feather, Ionicons} from '@expo/vector-icons';
@@ -549,6 +550,7 @@ const createStyles = (theme: Theme) =>
     },
     surahGlyph: {
       fontSize: moderateScale(20),
+      ...surahGlyphBox(moderateScale(20)), // @ai
       fontFamily: 'SurahNames',
       color: theme.colors.text,
       textAlign: 'center',

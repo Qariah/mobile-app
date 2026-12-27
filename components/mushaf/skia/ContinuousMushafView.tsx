@@ -38,6 +38,7 @@ import {useDrawsQCF} from '../qcf/useDrawsQCF';
 import {qcfDataService} from '@/services/mushaf/QCFDataService';
 import {buildPageOffsets, pageItemLayout} from './continuousPageOffsets';
 import {buildRenderConstants} from './continuousRenderConstants';
+import {useOffsetListPageEnd} from '@/components/goals/usePageEnd'; // @ai Qariah #1997
 // @ai-end
 
 const TOTAL_PAGES = 604;
@@ -166,6 +167,8 @@ const ContinuousMushafView = forwardRef<
       // eslint-disable-next-line react-hooks/exhaustive-deps
       [drawsQCF, render.baseLineHeight, contentTop, textIdentity],
     );
+    // Qariah #1997: the read goals wait for the end of the page.
+    const pageEnd = useOffsetListPageEnd(initialPage, pageOffsets);
     const getItemLayout = useCallback(
       (_: ArrayLike<number> | null | undefined, index: number) =>
         pageItemLayout(pageOffsets, index),
@@ -238,10 +241,11 @@ const ContinuousMushafView = forwardRef<
         if (viewableItems.length === 0) return;
         const page = viewableItems[0].item;
         onCurrentPageChange?.(page);
+        pageEnd.onPage(page); // @ai Qariah #1997
         const surahId = pageToSurah[page];
         if (surahId) loadAnnotationsForSurah(surahId);
       },
-      [onCurrentPageChange, pageToSurah, loadAnnotationsForSurah],
+      [onCurrentPageChange, pageToSurah, loadAnnotationsForSurah, pageEnd],
     );
 
     const renderItem = useCallback(
@@ -341,6 +345,8 @@ const ContinuousMushafView = forwardRef<
         onViewableItemsChanged={onViewableItemsChanged}
         viewabilityConfig={VERTICAL_READER_VIEWABILITY} // @ai
         onContentSizeChange={handleContentSizeChange} // @ai
+        onLayout={pageEnd.onLayout} // @ai Qariah #1997
+        onScroll={pageEnd.onScroll} // @ai Qariah #1997
       />
     );
   },

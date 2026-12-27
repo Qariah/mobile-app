@@ -62,10 +62,15 @@ export function resolveTarget(params: MushafOpenParams): MushafOpenTarget {
   const flash = parseFlashWords(params.words);
   const words = verseKey && flash.length ? flash : undefined;
   const p = page ? parseInt(page, 10) : NaN;
-  if (p >= 1 && p <= 604) return {page: p, verseKey, anchor, words};
   const dk = digitalKhattDataService;
   const s = surah ? parseInt(surah, 10) : NaN;
   const surahStart = dk.getSurahStartPages()[s];
+  if (p >= 1 && p <= 604) {
+    // Qariah (#2082): a Continue Reading card sends its surah with the page. It
+    // names the header when it starts there: 601-604 start three surahs each.
+    const asked = !ayah && surahStart === p ? {surahId: s} : {};
+    return {page: p, ...asked, verseKey, anchor, words};
+  }
   const surahId = !page && surahStart ? s : undefined;
   // A verse with no page: the page of the verse, in the restored rewayah. A
   // search hit opens the page of its first matched word, which is the verse's

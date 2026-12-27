@@ -18,7 +18,7 @@ appId: com.qariah.app
 - tapOn: ".*Sign in to Qariah.*"
 - tapOn: ".*Sign in with Quran Foundation.*"
 - extendedWaitUntil:
-    visible: "Email address|Sign in with Quran ID|.*Signed in.*|Found your Qariah history"
+    visible: "Email address|Sign in with Quran ID|Quran Foundation OAuth2 Consent|.*Signed in(?! as).*|Found your Qariah history"
     timeout: 30000
 # Android: the Chrome Custom Tab shows the form fields with no text or hint, so no selector
 # reaches them (2026-12-04, Galaxy A10s). A phone whose Chrome has a QF prelive session
@@ -60,8 +60,42 @@ appId: com.qariah.app
       - tapOn:
           text: "Sign in"
           below: "Forgot password\\?"
+# After the form, iOS can ask "Save Password?" over the web sheet, and the sign-in waits behind
+# it (#1856). Never save it. Then QF shows its consent page when this account did not yet allow
+# the scopes of this build (2026-12-26: a new simulator; the page says "Signed in as", so the
+# account row of the app is "Signed in" without "as").
 - extendedWaitUntil:
-    visible: ".*Signed in.*|Found your Qariah history"
+    visible: ".*Signed in(?! as).*|Found your Qariah history|Save Password\\?|Quran Foundation OAuth2 Consent"
+    timeout: 45000
+# The sheet can close by itself when the sign-in completes. A "Not Now" tap at that moment lands
+# on the Settings row behind it and hides the account row (AUTH-04, 2026-12-26, #2085). So give
+# the sign-in 6 s to complete first, and tap only when the sheet is still there.
+- extendedWaitUntil:
+    visible: ".*Signed in(?! as).*|Found your Qariah history"
+    timeout: 6000
+    optional: true
+- runFlow:
+    when:
+      visible: "Save Password\\?"
+    commands:
+      - tapOn: "Not Now"
+- extendedWaitUntil:
+    visible: ".*Signed in(?! as).*|Found your Qariah history|Quran Foundation OAuth2 Consent"
+    timeout: 45000
+# "Allow" gives the QF prelive client of Qariah access to the test account. Owner yes for this tap,
+# in each nightly build: 2026-12-26. Only on the prelive host, and never for a real account.
+- runFlow:
+    when:
+      visible: "Quran Foundation OAuth2 Consent"
+    commands:
+      - assertVisible:
+          text: ".*prelive\\.auth\\.quran\\.com.*"
+          label: "HOST-GUARD the consent page is on prelive.auth.quran.com"
+      - tapOn:
+          text: "Allow"
+          label: "Allow the QF prelive test account for Qariah (owner, 2026-12-26)"
+- extendedWaitUntil:
+    visible: ".*Signed in(?! as).*|Found your Qariah history"
     timeout: 45000
 - runFlow:
     when:
@@ -69,5 +103,5 @@ appId: com.qariah.app
     commands:
       - tapOn: ".*Skip for now.*"
 - extendedWaitUntil:
-    visible: ".*Signed in.*"
+    visible: ".*Signed in(?! as).*"
     timeout: 15000

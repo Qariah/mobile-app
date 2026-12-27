@@ -15,9 +15,10 @@
 // navigator reports ready — replay it via router.replace(<path>) IFF the router
 // did not already land on the target. We replay the SAME path expo-router's own
 // filesystem resolver would have used (e.g. "reciter/<slug>", "quran/2/255",
-// "mushaf/50", "adhkar/<id>"), so route resolution is unchanged — the only
-// difference is WHEN it runs (after a confirmed-ready navigator) and that it's
-// idempotent against expo-router's own (possibly-successful) initial nav.
+// "mushaf/50", "adhkar/<id>") with the link's query (#2087), so route
+// resolution is unchanged — the only difference is WHEN it runs (after a
+// confirmed-ready navigator) and that it's idempotent against expo-router's own
+// (possibly-successful) initial nav.
 //
 // SCOPE (hard guards):
 //  (a) cold start only — captured from getInitialURL() at first module load;
@@ -33,6 +34,7 @@ import * as ExpoLinking from 'expo-linking';
 import {useNavigationContainerRef, useRouter} from 'expo-router';
 import * as Sentry from '@sentry/react-native';
 import {
+  deepLinkReplayHref,
   deepLinkTargetPath,
   linkTargetReached,
 } from '@/services/diagnostics/deepLinkWatchdog';
@@ -103,7 +105,7 @@ export function useDeepLinkColdStartReplay(pathname: string): void {
       if (poll) clearInterval(poll);
     };
 
-    const replayIfDropped = (targetPath: string): void => {
+    const replayIfDropped = (targetPath: string, href: string): void => {
       // No double-nav: if expo-router already drove us to the target's first
       // segment, the initial-URL nav succeeded — leave it alone.
       // @ai Qariah (Sprint 46): a redirect route's landing counts too
@@ -123,7 +125,7 @@ export function useDeepLinkColdStartReplay(pathname: string): void {
         data: {landed_on: pathnameRef.current},
       });
       try {
-        router.replace(`/${targetPath}`);
+        router.replace(href);
       } catch (e) {
         // Never throw into the boot path; a failed replay leaves the user on
         // the home screen (the pre-fix behavior), and the watchdog still
@@ -141,7 +143,8 @@ export function useDeepLinkColdStartReplay(pathname: string): void {
       const targetPath = deepLinkTargetPath(url ?? '');
       // Not a navigational cold-start link (bare launch, OAuth/share redirect,
       // or unparseable) — nothing to replay. Latch so we don't re-check.
-      if (!targetPath) {
+      const href = deepLinkReplayHref(url ?? '');
+      if (!targetPath || !href) {
         finish();
         return;
       }
@@ -153,7 +156,7 @@ export function useDeepLinkColdStartReplay(pathname: string): void {
 
       // Fast path: navigator already ready (fast boot / link landed late).
       if (navReady()) {
-        replayIfDropped(targetPath);
+        replayIfDropped(targetPath, href);
         return;
       }
 
@@ -166,7 +169,7 @@ export function useDeepLinkColdStartReplay(pathname: string): void {
           return;
         }
         if (navReady()) {
-          replayIfDropped(targetPath);
+          replayIfDropped(targetPath, href);
           return;
         }
         if (Date.now() - startedAt > NAV_READY_TIMEOUT_MS) {

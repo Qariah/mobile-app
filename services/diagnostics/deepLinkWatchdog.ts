@@ -105,6 +105,21 @@ export function deepLinkTargetPath(url: string): string | null {
 }
 
 /**
+ * The route that a replay of this link opens: the target path and the link's
+ * query (`/quran/2?ayah=255`), or null when the link is not a navigation. The
+ * query names the ayah, the rewayah and the start time, so a replay without it
+ * opens the wrong place (#2087). Do not log this value: a query can carry a
+ * secret (#609). Reports and landing checks use deepLinkTargetPath.
+ * @ai
+ */
+export function deepLinkReplayHref(url: string): string | null {
+  const targetPath = deepLinkTargetPath(url);
+  if (!targetPath) return null;
+  const query = /^[^?#]*\?([^#]+)/.exec(url)?.[1];
+  return query ? `/${targetPath}?${query}` : `/${targetPath}`;
+}
+
+/**
  * Mount-once hook (lives in QariahRootEffects, inside the router context).
  * `pathname` must be the live expo-router pathname.
  */

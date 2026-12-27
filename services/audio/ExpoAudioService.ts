@@ -268,7 +268,10 @@ class ExpoAudioService {
     if (uri === url) notePlaybackLoad(url);
 
     // @ai Boot order: wait for ExpoAudioProvider to inject the player instead of failing the load.
-    const generation = ++this.loadGeneration;
+    // @ai Qariah (#2081): the retry of a Lite copy is the same load, so it keeps the load id. With a new
+    // id, the player store took the load for a replaced one: no seek, no play and no error.
+    const generation =
+      uri === url ? ++this.loadGeneration : this.loadGeneration;
     const loadStartedAt = Date.now(); // @ai failure report
     this.loadErrorText = null; // @ai
     this.loadingUrl = url; // @ai

@@ -24,6 +24,10 @@ const mockNotifications = {
   SchedulableTriggerInputTypes: {DATE: 'date', WEEKLY: 'weekly'},
 };
 jest.mock('expo-notifications', () => mockNotifications);
+let mockGoalsOn = true;
+jest.mock('@/services/goals/goalsSwitch', () => ({
+  isGoalsOn: () => mockGoalsOn,
+}));
 // The i18next instance of test-utils/setupI18n.ts (English resources), also
 // inside `jest.isolateModules`.
 const mockI18n = {current: i18next};
@@ -213,13 +217,34 @@ describe('the Android channels', () => {
     await notifier.schedule(followedCandidate(), {kind: 'immediate'});
     const calls = mockNotifications.setNotificationChannelAsync.mock
       .calls as unknown as [string, {name: string; importance: number}][];
-    // Six types: follow_along (#845) has its own channel.
-    expect(calls).toHaveLength(6);
-    expect(calls.map(([id]) => id)).toContain('qariah-follow-along');
+    // Seven types: follow_along (#845) has its own channel, and so has the goal
+    // reminder (#1997) while Goals is on (#2168).
+    expect(calls).toHaveLength(7);
     expect(calls.map(([id]) => id)).toEqual(
       Object.values(NOTIFICATION_CHANNELS).map(channel => channel.id),
     );
+    expect(calls.map(([id]) => id)).toContain('qariah-follow-along');
+    expect(calls.map(([id]) => id)).toContain('qariah-goal-reminder');
     for (const [, input] of calls) expect(input.importance).toBe(5);
+  });
+
+  it('creates no goal reminder channel while Goals is off (#2168)', async () => {
+    mockGoalsOn = false;
+    try {
+      const {createExpoNotifier} = load('android');
+      await createExpoNotifier().schedule(followedCandidate(), {
+        kind: 'immediate',
+      });
+      const ids = (
+        mockNotifications.setNotificationChannelAsync.mock.calls as unknown as [
+          string,
+        ][]
+      ).map(([id]) => id);
+      expect(ids).toHaveLength(6);
+      expect(ids).not.toContain('qariah-goal-reminder');
+    } finally {
+      mockGoalsOn = true;
+    }
   });
 
   it('names a channel from the first key that exists, else the English default', () => {
@@ -325,6 +350,21 @@ describe('installNotificationHandler', () => {
       shouldShowList: true,
       shouldPlaySound: false,
       shouldSetBadge: false,
+    });
+  });
+
+  it('the goal reminder shows nothing while the app is open (#1997)', async () => {
+    const {installNotificationHandler} = load('ios');
+    installNotificationHandler();
+    const [{handleNotification}] = mockNotifications.setNotificationHandler.mock
+      .calls[0] as [{handleNotification: (n: unknown) => Promise<unknown>}];
+    const of = (type: string) => ({request: {content: {data: {type}}}});
+    await expect(
+      handleNotification(of('goal_reminder')),
+    ).resolves.toMatchObject({shouldShowBanner: false, shouldShowList: false});
+    await expect(handleNotification(of('kahf_friday'))).resolves.toMatchObject({
+      shouldShowBanner: true,
+      shouldShowList: true,
     });
   });
 });

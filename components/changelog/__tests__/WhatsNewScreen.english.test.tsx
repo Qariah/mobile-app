@@ -17,6 +17,10 @@ jest.mock('@expo/vector-icons', () => ({Ionicons: () => null}));
 jest.mock('@/hooks/useTheme', () => ({
   useTheme: () => require('@/test-utils/whatsNewScreen').mockTheme,
 }));
+let mockGoalsOn = true;
+jest.mock('@/services/goals/goalsSwitch', () => ({
+  isGoalsOn: () => mockGoalsOn,
+}));
 // The app reads the UI language once, at start.
 jest.mock('@/i18n/language', () => ({
   ...jest.requireActual<typeof LanguageModule>('@/i18n/language'),
@@ -31,6 +35,20 @@ describe("Settings › What's New in the English UI", () => {
     }
     for (const text of arabicShown) {
       expect(screen.queryByText(text)).toBeNull();
+    }
+  });
+
+  // #2168: production has Goals off.
+  it('shows no text of Goals while Goals is off, and all other text', () => {
+    mockGoalsOn = false;
+    try {
+      render(<WhatsNewScreen />);
+      for (const text of englishShown) {
+        const shown = screen.queryAllByText(text).length > 0;
+        expect([text, shown]).toEqual([text, !/\bgoals?\b/i.test(text)]);
+      }
+    } finally {
+      mockGoalsOn = true;
     }
   });
 });

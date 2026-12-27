@@ -5,6 +5,7 @@ import {Feather} from '@expo/vector-icons';
 import {useTheme} from '@/hooks/useTheme';
 import {Theme} from '@/utils/themeUtils';
 import {surahGlyphMap} from '@/utils/surahGlyphMap';
+import {surahGlyphBox} from '@/utils/surahGlyphBox'; // @ai
 import Color from 'color';
 import {getRewayahShortLabel} from '@/utils/rewayahLabels';
 import type {RewayahId} from '@/store/mushafSettingsStore';
@@ -197,6 +198,7 @@ const createStyles = (theme: Theme) => {
     surahGlyph: {
       fontFamily: 'SurahNames',
       fontSize: moderateScale(22),
+      ...surahGlyphBox(moderateScale(22)), // @ai
       color: accentColor,
     },
     lineRight: {

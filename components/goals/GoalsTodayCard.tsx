@@ -3,6 +3,7 @@
  * The Today card on the Listen tab (Goals MVP, #1839; design-spec.md §1).
  * ListenTabTopGrid.tsx (a Qariah file) renders it under the "Browse by"
  * card. With goals: one ring for each goal, and a tap opens the Goals screen.
+ * With a longer goal (#2076) each ring has a line with its time or its pace.
  * With no goal: the first-run card, which opens the goal sheet and can be
  * hidden. Hidden and no goal: nothing.
  */
@@ -18,13 +19,19 @@ import type {Theme} from '@/utils/themeUtils';
 import {flipX} from '@/utils/rtl';
 import {formatList} from '@/i18n/qariahList';
 import {localizeDigits} from '@/i18n/format';
-import {isQariahFeatureEnabled} from '@/config/qariahFeatureFlags';
+import {isGoalsOn} from '@/services/goals/goalsSwitch';
 import {useGoalsStore} from '@/services/goals/store';
+import {isDaily} from '@/services/goals/period';
+import type {GoalProgress} from '@/services/goals/types';
 import {
   APP_NAME,
   formatGoalNumber,
+  goalDate,
   kindLabel,
+  paceLine,
+  ringLine,
   shortAmount,
+  timeLeft,
 } from '@/services/goals/goalText';
 import {GoalRing} from './GoalRing';
 import type {GoalSheetHandle} from './GoalSheet';
@@ -45,7 +52,7 @@ export function useGoalsHydrated(): boolean {
 }
 
 export function GoalsTodayCard() {
-  if (!isQariahFeatureEnabled('goals')) return null;
+  if (!isGoalsOn()) return null;
   return <GoalsTodayCardInner />;
 }
 
@@ -56,7 +63,9 @@ function GoalsTodayCardInner() {
   const styles = useMemo(() => createStyles(theme), [theme]);
   const hydrated = useGoalsHydrated();
   const cardHidden = useGoalsStore(s => s.cardHidden);
-  const {items} = useGoalsToday();
+  const {items: all} = useGoalsToday();
+  // An ended goal shows on the Goals screen only.
+  const items = all.filter(i => i.window.phase !== 'ended');
   const sheet = useRef<GoalSheetHandle>(null);
   // The sheet (and the action-sheet library) loads on the first tap only.
   const [sheetMounted, setSheetMounted] = useState(false);
@@ -74,7 +83,7 @@ function GoalsTodayCardInner() {
   if (!hydrated) return null;
 
   if (items.length === 0) {
-    if (cardHidden) return null;
+    if (cardHidden || all.length > 0) return null;
     return (
       <View style={[styles.card, styles.firstRun]} accessible={false}>
         <Pressable
@@ -117,18 +126,26 @@ function GoalsTodayCardInner() {
     );
   }
 
-  const label = [
-    t('goals.a11y.card'),
-    formatList(
-      items.map(({goal, progress}) =>
-        t(progress.met ? 'goals.a11y.cardGoalMet' : 'goals.a11y.cardGoal', {
-          kind: kindLabel(t, goal.activity),
-          value: formatGoalNumber(progress.value),
-          target: shortAmount(t, goal.unit, goal.target),
-        }),
-      ),
-    ),
-  ].join('. ');
+  const longer = items.some(i => !isDaily(i.goal));
+  const itemLabel = (item: GoalProgress) => {
+    const {goal, window, met} = item;
+    const amount = t(met ? 'goals.a11y.cardGoalMet' : 'goals.a11y.cardGoal', {
+      kind: kindLabel(t, goal.activity),
+      value: formatGoalNumber(item.value),
+      target: shortAmount(t, goal.unit, goal.target),
+    });
+    if (isDaily(goal)) {
+      return longer ? `${amount}, ${t('goals.card.title')}` : amount;
+    }
+    const when =
+      window.phase === 'future'
+        ? t('goals.starts', {date: goalDate(window.start, 'full')})
+        : timeLeft(t, window);
+    return [amount, when, paceLine(t, item)].filter(Boolean).join(', ');
+  };
+  const label = [t('goals.a11y.card'), formatList(items.map(itemLabel))].join(
+    '. ',
+  );
 
   return (
     <View style={styles.outer}>
@@ -146,7 +163,9 @@ function GoalsTodayCardInner() {
           ])}
           testID="goals-today-card">
           <View style={styles.header}>
-            <Text style={styles.label}>{t('goals.card.title')}</Text>
+            <Text style={styles.label}>
+              {t(longer ? 'goals.card.titleLong' : 'goals.card.title')}
+            </Text>
             <View style={styles.headerEnd}>
               <Text style={styles.caption}>{t('goals.title')}</Text>
               <Feather
@@ -158,34 +177,45 @@ function GoalsTodayCardInner() {
             </View>
           </View>
           <View style={styles.rings}>
-            {items.map(({goal, progress}) => (
-              <View key={goal.id} style={styles.ringCol}>
+            {items.map(item => (
+              <View key={item.goal.id} style={styles.ringCol}>
                 <GoalRing
-                  ratio={progress.ratio}
+                  ratio={item.ratio}
+                  pace={item.pace?.ratio}
                   size={moderateScale(40)}
                   stroke={moderateScale(4)}>
                   <Feather
                     name={
-                      progress.met
+                      item.met
                         ? 'check'
-                        : goal.activity === 'listen'
+                        : item.goal.activity === 'listen'
                           ? 'headphones'
                           : 'book-open'
                     }
                     size={moderateScale(16)}
                     color={
-                      progress.met
+                      item.met
                         ? theme.colors.text
                         : Color(theme.colors.text).alpha(0.7).toString()
                     }
                   />
                 </GoalRing>
                 <Text style={styles.cell} numberOfLines={1}>
-                  <Text style={styles.cellValue}>
-                    {localizeDigits(formatGoalNumber(progress.value))}
-                  </Text>
-                  {`\u00a0/\u00a0${shortAmount(t, goal.unit, goal.target)}`}
+                  {item.window.phase === 'future' ? null : (
+                    <>
+                      <Text style={styles.cellValue}>
+                        {localizeDigits(formatGoalNumber(item.value))}
+                      </Text>
+                      {'\u00a0/\u00a0'}
+                    </>
+                  )}
+                  {shortAmount(t, item.goal.unit, item.goal.target)}
                 </Text>
+                {longer ? (
+                  <Text style={styles.cell} numberOfLines={1}>
+                    {ringLine(t, item)}
+                  </Text>
+                ) : null}
               </View>
             ))}
           </View>

@@ -1,0 +1,74 @@
+# @ai
+# GOL-08 and GOL-09: read one Mushaf page for 20 s, close the reader, and look at the sync row
+# of Goals. Run it through scripts/qf-sync-cases.mjs: it signs in, starts the app (for GOL-09
+# in a zone ahead of UTC), gives PAGE and SURAH, and reads what the phone recorded as sent.
+# There is no launchApp here: it would lose the time zone of the runner.
+appId: com.qariah.app
+tags:
+  - train
+  - goals
+---
+- runFlow: ../../subflows/leave-restored-reader.yaml
+- openLink: qariah://goals
+- tapOn:
+    text: 'Open'
+    optional: true
+- extendedWaitUntil:
+    visible:
+      id: 'goals-empty-new|goals-new'
+    timeout: 20000
+# The first run makes the goal "Read 5 pages".
+- runFlow:
+    when:
+      visible:
+        id: 'goals-empty-new'
+    commands:
+      - tapOn:
+          id: 'goals-empty-new'
+      - extendedWaitUntil:
+          visible: 'Listen 20 minutes each day'
+          timeout: 10000
+      # The sheet still moves up: an early tap on "Read" hits "Ayahs" (2026-12-26).
+      - waitForAnimationToEnd:
+          timeout: 5000
+      - tapOn: 'Read'
+      - extendedWaitUntil:
+          visible: 'Read 5 pages each day'
+          timeout: 5000
+      - tapOn:
+          id: 'goal-sheet-save'
+      - extendedWaitUntil:
+          visible:
+            id: 'goal-card-read-pages'
+          timeout: 10000
+- openLink: qariah://mushaf/${PAGE}
+- tapOn:
+    text: 'Open'
+    optional: true
+- extendedWaitUntil:
+    visible: '${SURAH}'
+    timeout: 30000
+# Never true: a wait of 20 s, so the page counts (15 s).
+- extendedWaitUntil:
+    visible: 'qariah-train-wait-20-s'
+    timeout: 20000
+    optional: true
+- tapOn:
+    id: 'BackButton'
+- extendedWaitUntil:
+    notVisible:
+      id: 'mushaf-settings-button'
+    timeout: 10000
+- openLink: qariah://goals
+- tapOn:
+    text: 'Open'
+    optional: true
+- scrollUntilVisible:
+    element:
+      id: 'goals-sync-row'
+    timeout: 15000
+- waitForAnimationToEnd
+- takeScreenshot: sync-row-${CASE}
+- assertNotVisible: '.*Could not sync.*'
+- assertNotVisible: '.*Sign in again to turn on sync.*'
+- assertVisible: '.*On · synced.*'

@@ -292,9 +292,14 @@ module.exports = {
         {
           // Qariah (TECH_DEBT #289): the one App Group rule. MMKV also reads the AppGroupIdentifier that this sets.
           iosAppGroupIdentifier: IOS_APP_GROUP,
-          iosActivationRules: {
-            NSExtensionActivationSupportsFileWithMaxCount: 10,
-          },
+          // Qariah (#2088, owner 2026-12-26): `userUploads` is off, so Qariah is no share target. iOS: a rule that
+          // matches no type keeps the extension out of the share sheet. Do not write a file count of 0: iOS then shows
+          // Qariah for audio (or, with dictionary version 2, for text and links). Android: no SEND filters. When the
+          // flag goes on, set {NSExtensionActivationSupportsFileWithMaxCount: 10}, remove disableAndroid, and change
+          // the two committed native files too (config/__tests__/shareTarget.test.ts checks all of them).
+          iosActivationRules:
+            'SUBQUERY(extensionItems, $item, SUBQUERY($item.attachments, $file, ANY $file.registeredTypeIdentifiers UTI-CONFORMS-TO "org.qariah.no-shared-type").@count >= 1).@count >= 1',
+          disableAndroid: true,
           androidIntentFilters: ['audio/*'],
           androidMultiIntentFilters: ['audio/*'],
         },

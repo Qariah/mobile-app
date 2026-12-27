@@ -54,6 +54,7 @@ export const DEFAULT_NOTIFICATION_TYPE_PREFS: NotificationTypePrefs = {
   continue_listening: true,
   whats_new: true,
   follow_along: true,
+  goal_reminder: true,
 };
 
 export interface NotificationPrefsState extends NotificationTypePrefs {

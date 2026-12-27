@@ -1,0 +1,17 @@
+# @ai
+# Sign out of Qariah, the last step of scripts/qf-sync-cases.mjs. Run it ONLY through
+# scripts/qf-prelive-signin.sh --part=sign-out: Settings shows the email of the test account,
+# and that script removes it from the output.
+appId: com.qariah.app
+tags:
+  - train
+  - auth
+---
+- launchApp
+- runFlow: ../../subflows/leave-restored-reader.yaml
+- tapOn: "Settings"
+- runFlow:
+    file: ../../subflows/qf-sign-out.yaml
+    when:
+      visible: ".*Signed in.*"
+- assertVisible: ".*Sign in to Qariah.*"

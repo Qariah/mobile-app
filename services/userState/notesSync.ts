@@ -21,7 +21,7 @@ import {verseAnnotationService} from '@/services/verse-annotations/VerseAnnotati
 import * as qfNotes from './notes';
 import * as Auth from '@/services/auth/qfOAuth';
 import {getStoredAccountHash} from './accountKeys'; // @ai
-import {isQfErrorRetryable} from './qfErrors'; // @ai
+import {isQfErrorRetryable, QfApiError} from './qfErrors'; // @ai
 
 /**
  * The Hafs verse ("S:A") of a stored note anchor. Since upstream's rewayah
@@ -79,10 +79,53 @@ export function isPendingPostId(qfPostId: string | null | undefined): boolean {
   return typeof qfPostId === 'string' && qfPostId.startsWith(PENDING_PREFIX);
 }
 
-export async function pushLocalNoteToQf(
+// @ai-start
+/**
+ * #2078 — the QF work (a push or an edit) that runs now, by local note id. A
+ * delete or an edit of the same note cannot reach QF by itself: the new QF ids
+ * are not known yet. It sets a mark here, and the running work obeys it.
+ */
+interface SyncRun {
+  deleted: boolean;
+  edited: boolean;
+  /** The publish state that the newest waiting edit asked for (#2106). */
+  publish?: boolean;
+}
+const syncRuns = new Map<string, SyncRun>();
+
+async function withSyncRun<T>(
+  noteId: string,
+  work: (run: SyncRun) => Promise<T>,
+): Promise<T> {
+  const run: SyncRun = {deleted: false, edited: false};
+  syncRuns.set(noteId, run);
+  try {
+    return await work(run);
+  } finally {
+    // The work reads the marks with no await after it, so none is lost.
+    if (syncRuns.get(noteId) === run) syncRuns.delete(noteId);
+  }
+}
+
+export function pushLocalNoteToQf(
   localNote: VerseNote,
   opts: {publish: boolean},
 ): Promise<{qfNoteId: string | null; qfPostId: string | null}> {
+  return withSyncRun(localNote.id, run => runPush(localNote, opts, run));
+}
+
+/** The text of the note now, or `sent` when the row is gone. */
+async function latestText(noteId: string, sent: string): Promise<string> {
+  const row = await verseAnnotationService.getNoteById(noteId);
+  return row?.content ?? sent;
+}
+
+async function runPush(
+  localNote: VerseNote,
+  opts: {publish: boolean},
+  run: SyncRun,
+): Promise<{qfNoteId: string | null; qfPostId: string | null}> {
+  // @ai-end
   const signedIn = await Auth.isSignedIn();
   if (!signedIn) {
     return {qfNoteId: null, qfPostId: null};
@@ -121,35 +164,268 @@ export async function pushLocalNoteToQf(
     throw e;
   }
 
+  // @ai-start
+  // The text that QF has now.
+  let sent = localNote.content;
   let qfPostId: string | null = null;
-  if (opts.publish) {
+  if (opts.publish && !run.deleted && run.publish !== false) {
+    // #2078: save the QF note id now, so that a delete after an app restart
+    // can still reach the note. Then publish the text of now.
+    await verseAnnotationService.patchNoteQfIds(localNote.id, {
+      qfNoteId: qf.id,
+    });
     try {
-      // Round-5.3 — publishNote requires the note body in its payload
-      // (QF prelive returns 422 "body is required" without it).
-      qfPostId = await qfNotes.publishNote(qf.id, localNote.content);
+      if (run.edited) {
+        run.edited = false;
+        const text = await latestText(localNote.id, sent);
+        if (text !== sent) {
+          // Best effort: the publish below sends the text of the post itself.
+          await qfNotes.updateNote(qf.id, {body: text}).catch(() => undefined);
+        }
+        sent = text;
+      }
+      qfPostId = await publishAndLink(localNote.id, qf.id, sent, run);
     } catch (e) {
-      // Publish failed — clear the pending placeholder. The local QF
-      // Note still exists (we got qf.id), so persist qfNoteId at least
-      // so the next edit can sync without re-creating.
-      await verseAnnotationService
-        .patchNoteQfIds(localNote.id, {
-          qfNoteId: qf.id,
-          qfPostId: null,
-        })
-        .catch(() => {
-          // Best effort. The next line throws the original error.
-        });
+      if (run.deleted) {
+        await removeFromQf(qf.id, null);
+      } else {
+        // The local QF Note still exists, so keep its id: the next edit can
+        // sync without re-creating. The note goes back to Personal Notes, but
+        // only when it is sure that QF made no post. Else the placeholder
+        // stays, and the next posts pull decides (`settleUnfinishedPublishes`).
+        if (isPublishRefused(e)) {
+          await verseAnnotationService
+            .patchNoteQfIds(localNote.id, {qfNoteId: qf.id, qfPostId: null})
+            .catch(() => undefined);
+        }
+        if (run.edited) {
+          const text = await latestText(localNote.id, sent);
+          await qfNotes.updateNote(qf.id, {body: text}).catch(() => undefined);
+        }
+      }
       throw e;
     }
+  } else if (!run.deleted) {
+    await verseAnnotationService.patchNoteQfIds(localNote.id, {
+      qfNoteId: qf.id,
+      qfPostId: null,
+    });
   }
 
-  await verseAnnotationService.patchNoteQfIds(localNote.id, {
-    qfNoteId: qf.id,
-    qfPostId,
-  });
+  // #2078: send the edits that came while the push ran.
+  while (run.edited && !run.deleted) {
+    run.edited = false;
+    const text = await latestText(localNote.id, sent);
+    // #2106: the user made the note private. Its new text must not go to the
+    // public post.
+    if (run.publish === false && qfPostId) {
+      await removeFromQf(null, qfPostId);
+      await verseAnnotationService.patchNoteQfIds(localNote.id, {
+        qfPostId: null,
+      });
+      qfPostId = null;
+    }
+    if (text === sent) continue;
+    try {
+      qfPostId = await sendNewText(
+        localNote.id,
+        qf.id,
+        qfPostId,
+        {old: sent, text},
+        run,
+      );
+      sent = text;
+    } catch (e) {
+      // A delete that came now must still remove the post, below.
+      if (!run.deleted) throw e;
+    }
+  }
+  // #2078: the user deleted the note while the push ran.
+  if (run.deleted) {
+    await removeFromQf(qf.id, qfPostId);
+    return {qfNoteId: null, qfPostId: null};
+  }
 
   return {qfNoteId: qf.id, qfPostId};
 }
+
+/**
+ * True when QF answered that it did not publish (4xx). After any other error
+ * (a timeout, a 5xx, no post id in the answer) the post can exist.
+ */
+function isPublishRefused(e: unknown): boolean {
+  return e instanceof QfApiError && e.status >= 400 && e.status < 500;
+}
+
+/**
+ * Publishes a QF note and saves the post id in the row. Every publish of the
+ * app goes through here. QF can take 20 seconds, and the app can close in that
+ * time, so the publish is written to storage first (#2078). The next posts
+ * pull then finds the post (`settleUnfinishedPublishes`).
+ *
+ * @returns the post id, or null when the user deleted the note meanwhile. Then
+ *   no post stays.
+ */
+async function publishAndLink(
+  noteId: string,
+  qfNoteId: string,
+  text: string,
+  run: SyncRun,
+): Promise<string | null> {
+  const entry: UnfinishedPublish = {
+    noteId,
+    qfNoteId,
+    text,
+    startedAt: Date.now(),
+    accountHash: await getStoredAccountHash(),
+  };
+  await saveUnfinishedPublish(entry);
+  if (run.deleted) {
+    await dropUnfinishedPublish(entry);
+    return null;
+  }
+  let postId: string;
+  try {
+    // Round-5.3 — publishNote requires the note body in its payload
+    // (QF prelive returns 422 "body is required" without it).
+    postId = await qfNotes.publishNote(qfNoteId, text);
+  } catch (e) {
+    if (isPublishRefused(e)) await dropUnfinishedPublish(entry);
+    throw e;
+  }
+  if (!run.deleted) {
+    await verseAnnotationService.patchNoteQfIds(noteId, {
+      qfNoteId,
+      qfPostId: postId,
+    });
+  }
+  // #2106: an edit waits, and the app can close before it goes out.
+  if (run.edited && run.publish !== false && !run.deleted) {
+    const waiting = await latestText(noteId, text);
+    await savePostEdit(noteId, postId, [text, waiting]);
+  }
+  // Read the mark again: a delete can come during the write above.
+  if (run.deleted) await removeFromQf(null, postId);
+  await dropUnfinishedPublish(entry);
+  return run.deleted ? null : postId;
+}
+
+// @ai-start
+/**
+ * Removes the public post and the private note of a note from QF. The delete
+ * of a QF note does NOT delete its post (measured on prelive,
+ * 2026-12-26, #2078). A post delete that fails goes to the pending-delete
+ * list, and the next posts pull tries it again. Never throws.
+ */
+async function removeFromQf(
+  qfNoteId: string | null,
+  postId: string | null,
+): Promise<void> {
+  // At the same time: the sheet waits for both.
+  await Promise.all([
+    postId &&
+      // Unpublish = DELETE /v1/posts/{id}.
+      qfNotes.unpublishNote(postId).catch(async e => {
+        if (__DEV__) console.warn('[notesSync] post delete failed', e);
+        // A permanent error (404: the post is gone) needs no second try.
+        if (isQfErrorRetryable(e)) await queuePostDelete(postId);
+      }),
+    // Best effort: a note that stays is private.
+    qfNoteId && qfNotes.deleteNote(qfNoteId).catch(() => undefined),
+  ]);
+}
+
+/**
+ * Sends a new text to the public post (when there is one) and to the QF note.
+ * QF does not copy a note update to the post (measured on prelive,
+ * 2026-12-26, #2090), so the post gets its own edit, and it goes first.
+ *
+ * When QF cannot edit the post in place, publish the note again, then delete
+ * the old post, as `pushEditOfUnlinkedNoteToQf` does.
+ *
+ * @returns the post id after the edit.
+ */
+async function sendNewText(
+  noteId: string,
+  qfNoteId: string,
+  postId: string | null,
+  {old, text}: {old: string; text: string},
+  run: SyncRun,
+): Promise<string | null> {
+  if (!postId) {
+    await qfNotes.updateNote(qfNoteId, {body: text});
+    return null;
+  }
+  return withSavedPostEdit(noteId, postId, [old, text], async () => {
+    const edited = await qfNotes.editPost(postId, text);
+    await qfNotes.updateNote(qfNoteId, {body: text});
+    if (edited) return postId;
+    const newPostId = await publishAndLink(noteId, qfNoteId, text, run);
+    await removeFromQf(null, postId);
+    return newPostId;
+  });
+}
+
+/**
+ * The edit-side sync of every saved note. `before` is the note as the editor
+ * loaded it. The row can have its QF ids since then, so this reads it again.
+ */
+export async function pushNoteEdit(
+  before: VerseNote,
+  opts: {publish: boolean},
+): Promise<void> {
+  // The mark comes before any `await`, so the running work cannot miss it.
+  let running = syncRuns.get(before.id);
+  if (running) running.publish = opts.publish;
+  // #2106: a private text must never go out as a saved public edit.
+  if (!opts.publish) await dropPostEditsOfNote(before.id);
+  running = syncRuns.get(before.id);
+  if (running) {
+    // The running work sends the new text when it ends (#2078).
+    running.edited = true;
+    running.publish = opts.publish;
+    return;
+  }
+  await withSyncRun(before.id, async run => {
+    let previous = before;
+    do {
+      run.edited = false;
+      const edited = await verseAnnotationService.getNoteById(before.id);
+      if (!edited) return;
+      const publish = run.publish ?? opts.publish;
+      await syncEdit(previous, edited, {publish}, run);
+      previous = edited;
+    } while (run.edited && !run.deleted);
+  });
+}
+
+async function syncEdit(
+  before: VerseNote,
+  edited: VerseNote,
+  opts: {publish: boolean},
+  run: SyncRun,
+): Promise<void> {
+  if (!edited.qfNoteId) {
+    await pushEditOfUnlinkedNoteToQf(before, edited, opts, run);
+    return;
+  }
+  if (before.content !== edited.content) {
+    // An unpublish deletes the post below, so its text does not matter. A
+    // `pending:` post gets the new text from `settleUnfinishedPublishes`.
+    const postId = opts.publish ? realPostId(edited) : null;
+    await sendNewText(
+      edited.id,
+      edited.qfNoteId,
+      postId,
+      {old: before.content, text: edited.content},
+      run,
+    );
+  }
+  if (opts.publish !== !!edited.qfPostId) {
+    await setNotePublishState(edited, opts.publish, run);
+  }
+}
+// @ai-end
 
 /**
  * Toggle publish state on an already-synced note. Returns the new
@@ -163,6 +439,7 @@ export async function pushLocalNoteToQf(
 export async function setNotePublishState(
   localNote: VerseNote,
   publish: boolean,
+  run: SyncRun = {deleted: false, edited: false}, // @ai
 ): Promise<string | null> {
   if (!localNote.qfNoteId) {
     throw new Error(
@@ -175,14 +452,13 @@ export async function setNotePublishState(
       // Already published; no-op.
       return localNote.qfPostId;
     }
-    const postId = await qfNotes.publishNote(
+    // @ai #2078
+    return publishAndLink(
+      localNote.id,
       localNote.qfNoteId,
       localNote.content,
+      run,
     );
-    await verseAnnotationService.patchNoteQfIds(localNote.id, {
-      qfPostId: postId,
-    });
-    return postId;
   }
 
   // Unpublish path.
@@ -195,45 +471,37 @@ export async function setNotePublishState(
   return null;
 }
 
+// @ai-start
 /**
- * Delete-side sync — when the user removes a local note, also delete
- * the QF note (which cascades the Post if any) if it was synced.
+ * Delete-side sync — when the user removes a local note, also delete its
+ * QuranReflect post and its QF note.
  *
- * H3 (TECH_DEBT #244): a reflection from the posts pull has a `qfPostId`
- * but no `qfNoteId` (the QF post has no link back to its note). Before H3
- * this function returned early for it, so the public post stayed on QF and
- * the next posts pull brought the reflection back. Now it deletes that
- * post by its id. // @ai
+ * - The delete of a QF note does not delete its post, so a published note
+ *   needs both calls (#2078).
+ * - H3 (TECH_DEBT #244): a reflection from the posts pull has a `qfPostId`
+ *   but no `qfNoteId`. Its post is deleted by its id.
+ * - While a publish runs, its post id is not known. The running work removes
+ *   the post when it ends. The delete is also written to storage, because the
+ *   app can close first: then the next posts pull finds the post by its text
+ *   (`settleUnfinishedPublishes`).
  *
  * Silently no-ops for unsynced notes (local-only, signed-out case).
- * Errors from QF are swallowed — the local delete is authoritative;
- * orphaned QF rows are recoverable via the next list-and-reconcile
- * pass (out of scope for Sprint 18).
+ * Errors from QF are swallowed — the local delete is authoritative.
  */
 export async function syncDeleteToQf(localNote: VerseNote): Promise<void> {
-  const pulledPostId = localNote.qfNoteId ? null : realPostId(localNote); // @ai
-  if (!localNote.qfNoteId && !pulledPostId) return; // @ai
-  const signedIn = await Auth.isSignedIn();
-  if (!signedIn) return;
-  try {
-    if (localNote.qfNoteId) {
-      await qfNotes.deleteNote(localNote.qfNoteId);
-    } else if (pulledPostId) {
-      // Unpublish = DELETE /v1/posts/{id}. // @ai
-      await qfNotes.unpublishNote(pulledPostId); // @ai
-    }
-  } catch (e) {
-    // Best-effort. Next reconcile pass (Sprint 19+) catches drift.
-    // @ai-start
-    // A pulled post that stays on QF would come back at the next posts pull,
-    // so the pull deletes it again first (`retryPendingPostDeletes`).
-    if (pulledPostId) {
-      if (__DEV__) console.warn('[notesSync] post delete failed', e);
-      await queuePostDelete(pulledPostId);
-    }
-    // @ai-end
-  }
+  const running = syncRuns.get(localNote.id);
+  if (running) running.deleted = true;
+  await dropPostEditsOfNote(localNote.id); // #2106
+  await markUnfinishedPublishDeleted(localNote.id);
+  // The caller's copy can be older than the end of the publish.
+  const note =
+    (await verseAnnotationService.getNoteById(localNote.id)) ?? localNote;
+  const postId = realPostId(note);
+  if (!note.qfNoteId && !postId) return;
+  if (!(await Auth.isSignedIn())) return;
+  await removeFromQf(note.qfNoteId ?? null, postId);
 }
+// @ai-end
 
 // @ai-start
 /**
@@ -283,6 +551,7 @@ export async function pushEditOfUnlinkedNoteToQf(
   before: VerseNote,
   edited: VerseNote,
   opts: {publish: boolean},
+  run: SyncRun = {deleted: false, edited: false}, // @ai
 ): Promise<void> {
   if (edited.qfNoteId) {
     throw new Error(
@@ -291,7 +560,7 @@ export async function pushEditOfUnlinkedNoteToQf(
   }
   const existingPostId = realPostId(before);
   if (!existingPostId) {
-    await pushLocalNoteToQf(edited, opts);
+    await runPush(edited, opts, run); // @ai run
     return;
   }
   const textChanged =
@@ -304,11 +573,26 @@ export async function pushEditOfUnlinkedNoteToQf(
   if (!opts.publish) {
     await qfNotes.unpublishNote(existingPostId);
     await verseAnnotationService.patchNoteQfIds(edited.id, {qfPostId: null});
-    await pushLocalNoteToQf({...edited, qfPostId: null}, {publish: false});
+    await runPush({...edited, qfPostId: null}, {publish: false}, run); // @ai run
     return;
   }
 
   // @ai-start
+  // #2106: an edit that fails is saved, and the next posts pull sends it.
+  await withSavedPostEdit(
+    edited.id,
+    existingPostId,
+    [before.content, edited.content],
+    () => sendEditOfPulledPost(existingPostId, edited, run),
+  );
+}
+
+/** The text change of a pulled reflection (see `pushEditOfUnlinkedNoteToQf`). */
+async function sendEditOfPulledPost(
+  existingPostId: string,
+  edited: VerseNote,
+  run: SyncRun,
+): Promise<void> {
   // TECH_DEBT #256: edit in place first, so the post keeps its engagement.
   if (await qfNotes.editPost(existingPostId, edited.content)) return;
   // @ai-end
@@ -317,18 +601,22 @@ export async function pushEditOfUnlinkedNoteToQf(
     body: edited.content,
     ranges: buildRanges(edited),
   });
-  let newPostId: string;
+  // @ai-start
   try {
-    newPostId = await qfNotes.publishNote(qf.id, edited.content);
+    const newPostId = await publishAndLink(
+      edited.id,
+      qf.id,
+      edited.content,
+      run,
+    );
+    if (!newPostId || run.deleted) await removeFromQf(qf.id, newPostId);
   } catch (e) {
+    // @ai-end
     // Remove the new private note, so that a retry does not add a second one.
-    await qfNotes.deleteNote(qf.id).catch(() => undefined);
+    // @ai #2078: but keep it when the post can exist; the posts pull links both.
+    if (isPublishRefused(e) || run.deleted) await removeFromQf(qf.id, null);
     throw e;
   }
-  await verseAnnotationService.patchNoteQfIds(edited.id, {
-    qfNoteId: qf.id,
-    qfPostId: newPostId,
-  });
   try {
     await qfNotes.unpublishNote(existingPostId);
   } catch (e) {
@@ -441,5 +729,340 @@ export function retryPendingPostDeletes(accountHash: string): Promise<void> {
   }).catch(e => {
     if (__DEV__) console.warn('[notesSync] retryPendingPostDeletes failed', e);
   });
+}
+
+/**
+ * #2106 — the edits of public posts that QF did not confirm. An entry is
+ * written before the edit goes out, so it also stays when the app closes. It
+ * goes when the edit ends, or when QF refuses it for good. The posts pull
+ * sends the others again (`settlePostEdits`).
+ */
+export const PENDING_POST_EDITS_KEY = '@qariah:qfPostEditsPending';
+
+interface PendingPostEdit {
+  noteId: string;
+  postId: string;
+  /**
+   * The texts of this app that the post can have now: the text before the
+   * first edit that failed, and each text that the user saved as public. A post
+   * with any other text was edited on QuranReflect. A row with any other text
+   * was not saved as public, so it never goes out from here.
+   */
+  texts: string[];
+  accountHash: string | null;
+  queuedAt: number;
+}
+
+/** An entry for a post that the pull does not show is kept this long. */
+const MISSING_POST_LIMIT_MS = 10 * 60_000;
+
+async function readPostEdits(): Promise<PendingPostEdit[]> {
+  try {
+    const raw = await AsyncStorage.getItem(PENDING_POST_EDITS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+let postEditsLock: Promise<unknown> = Promise.resolve();
+
+/** Changes the list, one change at a time. Never throws. */
+function changePostEdits(
+  change: (entries: PendingPostEdit[]) => PendingPostEdit[],
+): Promise<void> {
+  const step = async () => {
+    const entries = await readPostEdits();
+    const next = change(entries);
+    if (next.length === 0 && entries.length === 0) return;
+    if (next.length === 0) {
+      await AsyncStorage.removeItem(PENDING_POST_EDITS_KEY);
+    } else {
+      await AsyncStorage.setItem(PENDING_POST_EDITS_KEY, JSON.stringify(next));
+    }
+  };
+  const run = postEditsLock.then(step).catch(e => {
+    if (__DEV__) console.warn('[notesSync] pending post edits failed', e);
+  });
+  postEditsLock = run;
+  return run;
+}
+
+async function savePostEdit(
+  noteId: string,
+  postId: string,
+  texts: string[],
+): Promise<void> {
+  const accountHash = await getStoredAccountHash();
+  await changePostEdits(entries => {
+    const old = entries.find(e => e.postId === postId);
+    return [
+      ...entries.filter(e => e.postId !== postId),
+      {
+        noteId,
+        postId,
+        texts: [...new Set([...(old?.texts ?? []), ...texts])],
+        accountHash,
+        queuedAt: Date.now(),
+      },
+    ];
+  });
+}
+
+function dropPostEdit(postId: string): Promise<void> {
+  return changePostEdits(entries => entries.filter(e => e.postId !== postId));
+}
+
+function dropPostEditsOfNote(noteId: string): Promise<void> {
+  return changePostEdits(entries => entries.filter(e => e.noteId !== noteId));
+}
+
+/** Runs an edit of a post, and keeps its entry when the edit can succeed later. */
+async function withSavedPostEdit<T>(
+  noteId: string,
+  postId: string,
+  texts: string[],
+  send: () => Promise<T>,
+): Promise<T> {
+  await savePostEdit(noteId, postId, texts);
+  try {
+    const result = await send();
+    await dropPostEdit(postId);
+    return result;
+  } catch (e) {
+    if (!isQfErrorRetryable(e)) await dropPostEdit(postId);
+    throw e;
+  }
+}
+
+/**
+ * Sends the text of a saved edit. It only edits the post in place, and it never
+ * publishes: a post that QF cannot edit can be deleted, or can belong to
+ * another account.
+ */
+async function resendPostEdit(
+  entry: PendingPostEdit,
+  pulled: VerseNote,
+  postHasText: boolean,
+): Promise<void> {
+  const {noteId, postId, texts} = entry;
+  let sent = pulled;
+  let waiting: SyncRun | null = null;
+  try {
+    await withSyncRun(noteId, async run => {
+      waiting = run;
+      // Read both again: a delete or an unpublish drops the entry first.
+      const saved = (await readPostEdits()).some(e => e.postId === postId);
+      const row = await verseAnnotationService.getNoteById(noteId);
+      if (!saved || !row || run.deleted || realPostId(row) !== postId) return;
+      if (!texts.includes(row.content)) return;
+      sent = row;
+      try {
+        if (!postHasText) await qfNotes.editPost(postId, row.content);
+        if (row.qfNoteId && !run.deleted) {
+          await qfNotes.updateNote(row.qfNoteId, {body: row.content});
+        }
+      } catch (e) {
+        if (isQfErrorRetryable(e)) throw e;
+      }
+      await dropPostEdit(postId);
+    });
+  } finally {
+    // An edit that came while this ran takes the normal way.
+    const run = waiting as SyncRun | null;
+    if (run?.edited && !run.deleted) {
+      await pushNoteEdit(sent, {publish: run.publish ?? true});
+    }
+  }
+}
+
+/**
+ * #2106 — the posts pull gives the user's own posts here. For each saved edit
+ * of this account, it compares the post with the row of its note:
+ *   - the post has the text of the row: the edit arrived;
+ *   - the post has another text of this app: send the text of the row;
+ *   - the post has any other text: the user edited it on QuranReflect. Leave
+ *     the post and the row as they are, so that no text is lost.
+ *
+ * @param pulledAt When the pull started. A later entry waits for the next pull.
+ * @param newSignIn True after a new sign-in. Then nothing more goes out.
+ */
+export async function settlePostEdits(
+  accountHash: string,
+  posts: {id: string; body: string}[],
+  pulledAt: number,
+  newSignIn: () => boolean,
+): Promise<void> {
+  for (const entry of await readPostEdits()) {
+    if (newSignIn()) return;
+    if (entry.accountHash && entry.accountHash !== accountHash) continue;
+    if (entry.queuedAt >= pulledAt || syncRuns.has(entry.noteId)) continue;
+    try {
+      const row = await verseAnnotationService.getNoteById(entry.noteId);
+      // Deleted, unpublished, or published again as another post.
+      if (!row || realPostId(row) !== entry.postId) {
+        await dropPostEdit(entry.postId);
+        continue;
+      }
+      const post = posts.find(p => p.id === entry.postId);
+      if (!post) {
+        if (pulledAt - entry.queuedAt > MISSING_POST_LIMIT_MS) {
+          await dropPostEdit(entry.postId);
+        }
+        continue;
+      }
+      const has = (text: string) => post.body.trim() === text.trim();
+      if (!has(row.content) && !entry.texts.some(has)) {
+        await dropPostEdit(entry.postId);
+        continue;
+      }
+      if (newSignIn() || syncRuns.has(entry.noteId)) continue;
+      // Not awaited: the pull does not wait for QF's slow edit.
+      resendPostEdit(entry, row, has(row.content)).catch(e => {
+        if (__DEV__) console.warn('[notesSync] saved edit failed', e);
+      });
+    } catch (e) {
+      if (__DEV__) console.warn('[notesSync] settle post edit failed', e);
+    }
+  }
+}
+
+/**
+ * #2078 — the publishes that started and whose end the app did not see. An
+ * entry goes when its publish ends. When the app closes first, or when the
+ * answer is not clear (a timeout), the next posts pull settles it.
+ */
+export const UNFINISHED_PUBLISHES_KEY = '@qariah:qfUnfinishedPublishes';
+
+interface UnfinishedPublish {
+  noteId: string;
+  qfNoteId: string;
+  /** The text that QF got: the only link from the note to its post. */
+  text: string;
+  startedAt: number;
+  accountHash: string | null;
+  /** The user deleted the note after the publish started. */
+  deleted?: boolean;
+}
+
+/** How long after its start a publish can still make a post. */
+const PUBLISH_LIMIT_MS = 10 * 60_000;
+/** The phone's clock and the QF clock can differ. */
+const CLOCK_SKEW_MS = 2 * 60_000;
+
+async function readUnfinishedPublishes(): Promise<UnfinishedPublish[]> {
+  try {
+    const raw = await AsyncStorage.getItem(UNFINISHED_PUBLISHES_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+let unfinishedLock: Promise<unknown> = Promise.resolve();
+
+/** Changes the list, one change at a time. Never throws. */
+function changeUnfinishedPublishes(
+  change: (entries: UnfinishedPublish[]) => UnfinishedPublish[],
+): Promise<void> {
+  const step = async () => {
+    const entries = await readUnfinishedPublishes();
+    const next = change(entries);
+    if (next.length === 0 && entries.length === 0) return;
+    await AsyncStorage.setItem(UNFINISHED_PUBLISHES_KEY, JSON.stringify(next));
+  };
+  const run = unfinishedLock.then(step).catch(e => {
+    if (__DEV__) console.warn('[notesSync] unfinished publishes failed', e);
+  });
+  unfinishedLock = run;
+  return run;
+}
+
+/** A note can have two: a publish with no clear end, and then a new one. */
+function saveUnfinishedPublish(entry: UnfinishedPublish): Promise<void> {
+  return changeUnfinishedPublishes(entries => [...entries, entry]);
+}
+
+function dropUnfinishedPublish(entry: UnfinishedPublish): Promise<void> {
+  return changeUnfinishedPublishes(entries =>
+    entries.filter(
+      e => e.noteId !== entry.noteId || e.startedAt !== entry.startedAt,
+    ),
+  );
+}
+
+function markUnfinishedPublishDeleted(noteId: string): Promise<void> {
+  return changeUnfinishedPublishes(entries =>
+    entries.map(e => (e.noteId === noteId ? {...e, deleted: true} : e)),
+  );
+}
+
+/**
+ * #2078 — the posts pull gives the user's own posts here. For each unfinished
+ * publish of this account, it finds the post and then:
+ *   - deletes it, when the user deleted the note;
+ *   - else links it to the note, and sends the text when it changed since.
+ * With no post after 10 minutes, the note goes back to Personal Notes.
+ *
+ * A post has no link to its note, so the text and the time must both match,
+ * and the post must not belong to another local note.
+ *
+ * @returns the ids of the posts that the pull must leave alone. Never throws.
+ */
+export async function settleUnfinishedPublishes(
+  accountHash: string,
+  posts: {id: string; body: string; createdAt?: string}[],
+  linkedPostIds: {has(id: string): boolean},
+): Promise<Set<string>> {
+  const settled = new Set<string>();
+  for (const entry of await readUnfinishedPublishes()) {
+    if (entry.accountHash && entry.accountHash !== accountHash) continue;
+    const {noteId, startedAt} = entry;
+    const post = posts.find(p => {
+      const made = Date.parse(p.createdAt ?? '');
+      return (
+        p.body.trim() === entry.text.trim() &&
+        made >= startedAt - CLOCK_SKEW_MS &&
+        made <= startedAt + PUBLISH_LIMIT_MS + CLOCK_SKEW_MS &&
+        !settled.has(p.id) &&
+        !linkedPostIds.has(p.id)
+      );
+    });
+    if (post) settled.add(post.id);
+    if (syncRuns.has(noteId)) continue; // The running work settles it.
+    try {
+      const row = await verseAnnotationService.getNoteById(noteId);
+      if (post && entry.deleted) {
+        await removeFromQf(entry.qfNoteId, post.id);
+      } else if (post && row) {
+        const oldPostId = realPostId(row);
+        await verseAnnotationService.patchNoteQfIds(noteId, {
+          qfNoteId: entry.qfNoteId,
+          qfPostId: post.id,
+        });
+        // Equal: another pull at the same time linked it first.
+        if (oldPostId && oldPostId !== post.id) {
+          await removeFromQf(null, oldPostId);
+        }
+        // Not awaited: the pull does not wait for QF's slow edit.
+        pushNoteEdit({...row, content: entry.text}, {publish: true}).catch(
+          e => {
+            if (__DEV__) console.warn('[notesSync] late edit failed', e);
+          },
+        );
+      } else if (!post) {
+        if (Date.now() - startedAt < PUBLISH_LIMIT_MS) continue;
+        if (row && isPendingPostId(row.qfPostId)) {
+          await verseAnnotationService.patchNoteQfIds(noteId, {qfPostId: null});
+        }
+      }
+      await dropUnfinishedPublish(entry);
+    } catch (e) {
+      if (__DEV__) console.warn('[notesSync] settle publish failed', e);
+    }
+  }
+  return settled;
 }
 // @ai-end

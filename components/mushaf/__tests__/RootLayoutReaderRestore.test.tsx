@@ -78,7 +78,25 @@ jest.mock('expo-router', () => {
   };
   return {Stack, useRouter: () => mockRouter};
 });
-jest.mock('expo-share-intent', () => ({useShareIntent: () => mockShare}));
+// As the library does: with `disabled`, a pending share never reaches the app.
+jest.mock('expo-share-intent', () => ({
+  useShareIntent: (options: {disabled?: boolean}) =>
+    options.disabled
+      ? {...mockShare, hasShareIntent: false, shareIntent: {files: null}}
+      : mockShare,
+}));
+// Qariah ships `userUploads` off (#2088). The share cases turn it on.
+const mockUploads = {on: false};
+jest.mock('@/config/featureFlags', () => {
+  const actual = jest.requireActual<typeof import('@/config/featureFlags')>(
+    '@/config/featureFlags',
+  );
+  return {
+    ...actual,
+    isFeatureEnabled: (flag: Parameters<typeof actual.isFeatureEnabled>[0]) =>
+      flag === 'userUploads' ? mockUploads.on : actual.isFeatureEnabled(flag),
+  };
+});
 jest.mock('expo-font', () => ({
   useFonts: () => [mockFonts.loaded, null],
 }));
@@ -209,11 +227,15 @@ jest.mock('@/services/analytics/AnalyticsService', () => ({
 jest.mock('@/services/audio', () => ({ExpoAudioProvider: mockChildren}));
 // The import of a shared file does not end, so the share holds the splash.
 // An import of several files ends at once.
+const mockImport = {
+  importFile: jest.fn(() => new Promise(() => undefined)),
+  importFiles: jest.fn(() => Promise.resolve([])),
+};
 jest.mock('@/store/uploadsStore', () => ({
   useUploadsStore: {
     getState: () => ({
-      importFile: () => new Promise(() => undefined),
-      importFiles: () => Promise.resolve([]),
+      importFile: mockImport.importFile,
+      importFiles: mockImport.importFiles,
     }),
   },
 }));
@@ -369,6 +391,9 @@ beforeEach(() => {
   mockSplash.hideAsync.mockClear();
   mockSession.lastScreenWasMushaf = false;
   mockSession.lastReadPage = null;
+  mockUploads.on = false;
+  mockImport.importFile.mockClear();
+  mockImport.importFiles.mockClear();
   mockShare.hasShareIntent = false;
   mockShare.shareIntent.files = [];
   mockFonts.loaded = true;
@@ -544,6 +569,10 @@ describe('a launch that restores the reader', () => {
 });
 
 describe('a launch with a share intent', () => {
+  beforeEach(() => {
+    mockUploads.on = true;
+  });
+
   it('F2b: holds the push until the share ends, also past the safety limit', async () => {
     lastScreenWasReader();
     mockShare.hasShareIntent = true;
@@ -593,5 +622,36 @@ describe('a launch with a share intent', () => {
     expect(mockRouter.push).toHaveBeenCalledWith('/collection/uploads', {
       withAnchor: true,
     });
+  });
+});
+
+describe('a share while userUploads is off (#2088)', () => {
+  const files = [
+    {mimeType: 'audio/mpeg', path: 'file:///a.mp3', fileName: 'a.mp3'},
+    {mimeType: 'audio/mpeg', path: 'file:///b.mp3', fileName: 'b.mp3'},
+  ];
+
+  it.each([1, 2])('imports nothing from a share of %i file(s)', async n => {
+    mockShare.hasShareIntent = true;
+    mockShare.shareIntent.files = files.slice(0, n);
+    await launch();
+    await settle();
+    expect(mockImport.importFile).not.toHaveBeenCalled();
+    expect(mockImport.importFiles).not.toHaveBeenCalled();
+    expect(mockRouter.push).not.toHaveBeenCalled();
+    // The share does not hold the splash.
+    expect(mockSplash.hideAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('restores the reader as a launch with no share does', async () => {
+    lastScreenWasReader();
+    mockShare.hasShareIntent = true;
+    mockShare.shareIntent.files = files;
+    await launch();
+    expect(mockRouter.push).toHaveBeenCalledTimes(1);
+    expect(mockRouter.push).not.toHaveBeenCalledWith(
+      '/collection/uploads',
+      expect.anything(),
+    );
   });
 });

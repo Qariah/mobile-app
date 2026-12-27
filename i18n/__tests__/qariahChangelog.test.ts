@@ -14,6 +14,7 @@ import {
   localizeChangelogEntry,
   type ChangelogTables,
 } from '../qariahChangelog';
+import {rtlParagraph} from '../qariahBidi';
 
 const changelog: ChangelogEntry[] = changelogData;
 const ARABIC_LETTER = /\p{Script=Arabic}/u;
@@ -99,9 +100,25 @@ describe('localizeChangelogEntry in Arabic', () => {
     for (const entry of changelog) {
       const localized = localizeChangelogEntry(entry, 'ar');
       expect(shownStrings(localized)).toEqual(
-        visibleStrings(entry).map(([key]) => ar[key]),
+        visibleStrings(entry).map(([key]) => rtlParagraph(ar[key])),
       );
     }
+  });
+
+  // #2020: "Android: …" showed "Android:" at the wrong end of the line.
+  it('starts each string with a right-to-left letter or mark', () => {
+    let marked = 0;
+    for (const entry of changelog) {
+      for (const text of shownStrings(localizeChangelogEntry(entry, 'ar'))) {
+        const first = text.match(/\p{L}|\u200F/u)?.[0] ?? '';
+        expect({text, rtl: /[\u200F\p{Script=Arabic}]/u.test(first)}).toEqual({
+          text,
+          rtl: true,
+        });
+        if (first === '\u200F') marked += 1;
+      }
+    }
+    expect(marked).toBeGreaterThan(0);
   });
 
   it('shows the same Arabic as the 3.2.5 update page for the same English', () => {
@@ -140,7 +157,9 @@ describe('localizeChangelogEntry in Arabic', () => {
     expect(entry?.fullChangelog).toBeUndefined();
     const localized = localizeChangelogEntry(entry as ChangelogEntry, 'ar');
     expect(localized.fullChangelog).toBeUndefined();
-    expect(localized.highlights[0].title).toBe(ar['v2_1.highlights.0.title']);
+    expect(localized.highlights[0].title).toBe(
+      rtlParagraph(ar['v2_1.highlights.0.title']),
+    );
   });
 });
 
@@ -157,8 +176,10 @@ describe('localizeChangelogEntry falls back to English', () => {
     expect(localized.fullChangelog?.fixes?.[0]).toBe(
       latest.fullChangelog?.fixes?.[0],
     );
-    expect(localized.fullChangelog?.fixes?.[1]).toBe(ar[`${base}.fixes.1`]);
-    expect(localized.title).toBe(ar[`${base}.title`]);
+    expect(localized.fullChangelog?.fixes?.[1]).toBe(
+      rtlParagraph(ar[`${base}.fixes.1`]),
+    );
+    expect(localized.title).toBe(rtlParagraph(ar[`${base}.title`]));
   });
 
   it('for an empty Arabic string', () => {
@@ -178,7 +199,7 @@ describe('localizeChangelogEntry falls back to English', () => {
     const localized = localizeChangelogEntry(changed, 'ar');
     expect(localized.highlights[0].title).toBe('A new title');
     expect(localized.highlights[0].description).toBe(
-      ar[`${base}.highlights.0.description`],
+      rtlParagraph(ar[`${base}.highlights.0.description`]),
     );
   });
 
@@ -192,7 +213,7 @@ describe('localizeChangelogEntry falls back to English', () => {
     };
     const fixes = localizeChangelogEntry(added, 'ar').fullChangelog?.fixes;
     expect(fixes?.[fixes.length - 1]).toBe('A new fix');
-    expect(fixes?.[0]).toBe(ar[`${base}.fixes.0`]);
+    expect(fixes?.[0]).toBe(rtlParagraph(ar[`${base}.fixes.0`]));
   });
 
   it('for a version that the pack does not have', () => {

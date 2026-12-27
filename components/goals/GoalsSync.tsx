@@ -10,7 +10,7 @@
  * activity only.
  */
 import React, {useEffect, useMemo, useState} from 'react';
-import {Pressable, Text, View, useWindowDimensions} from 'react-native';
+import {Pressable, Text, View} from 'react-native';
 import {Feather} from '@expo/vector-icons';
 import Color from 'color';
 import {useTranslation} from 'react-i18next';
@@ -26,6 +26,7 @@ import {useAuth} from '@/services/auth';
 import {useGoalsSyncStore, type GoalsSyncStatus} from '@/services/goals/sync';
 import {requestGoalsSync} from '@/services/goals/syncRunner';
 import {APP_NAME, relativeTime} from '@/services/goals/goalText';
+import {goalButton} from './goalButton';
 
 type SheetState = 'on' | 'signedOut' | 'reauth' | 'error';
 
@@ -124,23 +125,10 @@ export function GoalsSyncSheet({
   const {sheet, syncing, lastSyncedAt} = useGoalsSyncView();
   const [signingIn, setSigningIn] = useState(false);
   // The sheet sits in the screen, under the floating tab bar and the mini
-  // player: pad the content by their height, and make the sheet that much
-  // taller (Pixel 3, 2026-12-19: the tab bar covered both buttons).
+  // player: pad the content by their height. The sheet takes the height of
+  // its content (`fitContent`): on the Pixel 3 a percentage of the window put
+  // "Not now" behind the tab bar (#2055).
   const bottomInset = useBottomInset();
-  const {height: windowHeight} = useWindowDimensions();
-  const contentHeight = moderateScale(
-    sheet === 'on'
-      ? 460
-      : sheet === 'error'
-        ? 440
-        : sheet === 'reauth'
-          ? 300
-          : 340,
-  );
-  const snapPoint = `${Math.min(
-    92,
-    Math.ceil(((contentHeight + bottomInset) / windowHeight) * 100),
-  )}%`;
   const qf = isolate('Quran Foundation');
   const qfCom = isolate('Quran.com');
   const fix = (text: string) =>
@@ -341,14 +329,15 @@ export function GoalsSyncSheet({
     <QariahBottomSheetModal
       isVisible={visible}
       onClose={onClose}
-      snapPoints={[snapPoint]}
+      snapPoints={['60%']}
+      fitContent
       contentContainerStyle={styles.sheet}>
-      <View
-        accessible={false}
-        style={[styles.stack, {paddingBottom: bottomInset}]}
-        testID="goals-sync-sheet">
+      <View accessible={false} style={styles.stack} testID="goals-sync-sheet">
         {content}
       </View>
+      {/* The space of the tab bar. The Maestro flow reads its top edge: the
+          content ends there (GOL-01). */}
+      <View style={{height: bottomInset}} testID="goals-sync-sheet-end" />
     </QariahBottomSheetModal>
   );
 }
@@ -446,8 +435,8 @@ const createStyles = (theme: Theme) =>
       borderColor: Color(theme.colors.text).alpha(0.06).toString(),
     },
     bannerText: {flex: 1},
-    primary: {height: moderateScale(50), width: '100%'},
-    outlined: {height: moderateScale(48), width: '100%'},
+    primary: {...goalButton, height: moderateScale(50), width: '100%'},
+    outlined: {...goalButton, height: moderateScale(48), width: '100%'},
     textButton: {
       height: moderateScale(44),
       alignItems: 'center',

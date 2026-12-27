@@ -206,4 +206,78 @@ describe('ReadSession', () => {
     r.close(60_000);
     expect(r.drain()).toEqual({seconds: 0, pages: [], ranges: []});
   });
+
+  describe('a page that needs a scroll (#1997)', () => {
+    const T = PAGE_READ_MS;
+    const open = (page = 5) => {
+      const r = new ReadSession();
+      r.setScrolls(true);
+      r.showPage(page, 0);
+      return r;
+    };
+
+    it('counts only when its end was on the screen, whatever the time', () => {
+      const r = open();
+      expect(r.tick(10 * T)).toBe(false);
+      r.endShown(5);
+      expect(r.tick(10 * T + 1)).toBe(true);
+      expect(r.drain().pages).toEqual([5]);
+    });
+
+    it('needs the time too: a quick scroll to the end does not count', () => {
+      const r = open();
+      r.endShown(5);
+      expect(r.tick(T - 1)).toBe(false);
+      expect(r.tick(T)).toBe(true);
+    });
+
+    it('leaving before the end counts no page and no time', () => {
+      const r = open();
+      r.showPage(6, 4 * T);
+      r.endShown(6);
+      r.close(6 * T);
+      const out = r.drain();
+      expect(out.pages).toEqual([6]);
+      expect(out.seconds).toBe((2 * T) / 1000);
+    });
+
+    it('a page that fits reports its end before it is the current page', () => {
+      const r = open();
+      r.endShown(6); // the pager draws the next page early
+      r.showPage(6, 100);
+      expect(r.tick(100 + T)).toBe(true);
+    });
+
+    it('back to a whole page (a rotation): no scroll is needed', () => {
+      const r = open();
+      expect(r.tick(2 * T)).toBe(false);
+      r.setScrolls(false);
+      expect(r.tick(2 * T)).toBe(true);
+    });
+
+    it('a page that showed whole for a moment, then needs a scroll, needs its end', () => {
+      const r = new ReadSession();
+      r.showPage(5, 0); // the portrait frame of a reader that opens in landscape
+      r.setScrolls(true);
+      expect(r.tick(3 * T)).toBe(false);
+      r.endShown(5);
+      expect(r.tick(3 * T)).toBe(true);
+    });
+
+    it('a page that counted whole stays counted after a rotation', () => {
+      const r = new ReadSession();
+      r.showPage(5, 0);
+      expect(r.tick(T)).toBe(true);
+      r.setScrolls(true);
+      expect(r.drain().pages).toEqual([5]);
+    });
+
+    it('a new reader starts with no page seen to its end', () => {
+      const r = open();
+      r.endShown(5);
+      r.close(10);
+      r.showPage(5, 20);
+      expect(r.tick(20 + T)).toBe(false);
+    });
+  });
 });

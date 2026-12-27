@@ -94,6 +94,29 @@ let checkGeneration = 0;
  */
 let checkRequired = false;
 
+/** How many times this process found a different account (#1940). */
+let accountSwitches = 0;
+
+/**
+ * Counts the account changes in this process. A caller that remembers "done
+ * for account A" also remembers this number: after A → B → A, the check for B
+ * removed A's data, so the work for A is not done.
+ */
+export function getAccountSwitchCount(): number {
+  return accountSwitches;
+}
+
+/**
+ * Returns a function that is true after a new sign-in started or stored its
+ * tokens. Call this BEFORE `ensureAccountVerified()`, and read the function
+ * before each write that belongs to the verified account: a long flush or
+ * restore can still run when the next account's tokens arrive (#1940).
+ */
+export function watchForNewSignIn(): () => boolean {
+  const generation = checkGeneration;
+  return () => generation !== checkGeneration;
+}
+
 /** True when the note is linked to the QF account (a QF note or a real post). */
 export function isAccountLinkedNote(
   note: Pick<VerseNote, 'qfNoteId' | 'qfPostId'>,
@@ -114,7 +137,9 @@ async function hashAccountIdentity(identity: string): Promise<string> {
 /**
  * Marks the account check as open. AuthContext calls this before a sign-in,
  * so that no flush or restore can use the stored account until the check
- * for the new account completes.
+ * for the new account completes. It calls this again when the new tokens are
+ * stored: until then the previous account's token still works, so a check
+ * during the sign-in can pass for that account and close (#1940).
  */
 export async function markAccountCheckPending(): Promise<void> {
   // Process memory first, so a failed write below cannot skip the check.
@@ -242,6 +267,7 @@ async function runAccountCheck(
       await adoptLegacyFlags(accountHash);
       change = 'first';
     } else if (stored !== accountHash) {
+      accountSwitches += 1;
       await removePreviousAccountData(stored);
       change = 'switched';
     } else {
@@ -267,6 +293,7 @@ export function _resetAccountCheckStateForTests(): void {
   checkInFlight = null;
   checkGeneration = 0;
   checkRequired = false;
+  accountSwitches = 0;
 }
 
 /**

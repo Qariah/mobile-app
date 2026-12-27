@@ -3,6 +3,17 @@
  * The units and the progress of goals: pure functions of the day records.
  * No network, no timers, no storage.
  */
+import {addDays, dateOfDay, dayKey, shiftDay} from './calendar';
+import {UNIT_OPTIONS} from './goalOptions';
+import {
+  goalWindow,
+  isDaily,
+  isEnded,
+  madeDay,
+  MAX_START_PAST,
+  periodAt,
+  type GoalWindow,
+} from './period';
 import {juzOfPage, pagesInJuz} from './quranIndex';
 import {countAyahs} from './ranges';
 import {
@@ -10,12 +21,18 @@ import {
   type DayActivity,
   type Goal,
   type GoalActivity,
+  type GoalPace,
   type GoalProgress,
+  type GoalSpec,
   type GoalUnit,
 } from './types';
 
-/** The amount of one activity on one day, in one unit. */
-export function unitValue(
+export {dayKey, shiftDay};
+
+type Days = Readonly<Record<string, DayActivity>>;
+
+/** The amount of one day, not rounded: a longer goal adds the days first. */
+function rawValue(
   day: DayActivity,
   activity: GoalActivity,
   unit: GoalUnit,
@@ -23,7 +40,7 @@ export function unitValue(
   const side = activity === 'listen' ? day.listen : day.read;
   switch (unit) {
     case 'minutes':
-      return Math.floor(side.seconds / 60);
+      return side.seconds / 60;
     case 'ayahs':
       return countAyahs(side.ranges);
     case 'pages':
@@ -34,99 +51,230 @@ export function unitValue(
       for (const page of new Set(day.read.pages)) {
         total += 1 / pagesInJuz(juzOfPage(page));
       }
-      // Two decimals is enough for a 20-page juz; it also hides float noise.
-      return Math.round(total * 100) / 100;
+      return total;
     }
     default:
       return 0;
   }
 }
 
-export function progress(goal: Goal, day: DayActivity): GoalProgress {
-  const value = unitValue(day, goal.activity, goal.unit);
-  const target = goal.target > 0 ? goal.target : 1;
-  const ratio = Math.max(0, Math.min(1, value / target));
-  return {goal, value, ratio, met: value >= target};
+function roundValue(unit: GoalUnit, value: number): number {
+  // Two decimals is enough for a 20-page juz; it also hides float noise.
+  if (unit === 'juz') return Math.round(value * 100) / 100;
+  return Math.floor(value);
 }
 
-/** True when the person has goals and met every one of them on the day. */
-export function dayMet(goals: readonly Goal[], day: DayActivity): boolean {
-  if (goals.length === 0) return false;
-  return goals.every(g => progress(g, day).met);
+/** The amount of one activity on one day, in one unit. */
+export function unitValue(
+  day: DayActivity,
+  activity: GoalActivity,
+  unit: GoalUnit,
+): number {
+  return roundValue(unit, rawValue(day, activity, unit));
 }
 
-/** The mean ratio of the goals on a day (0 with no goals). */
-export function dayRatio(goals: readonly Goal[], day: DayActivity): number {
-  if (goals.length === 0) return 0;
-  const sum = goals.reduce((n, g) => n + progress(g, day).ratio, 0);
-  return sum / goals.length;
+/** The sum of the days from `start` to `end`. A page counts once a day. */
+function sumOfDays(
+  spec: Pick<GoalSpec, 'activity' | 'unit'>,
+  days: Days,
+  start: string,
+  end: string,
+): number {
+  let total = 0;
+  for (let key = start; key <= end; key = addDays(key, 1)) {
+    const day = days[key];
+    if (day) total += rawValue(day, spec.activity, spec.unit);
+  }
+  return roundValue(spec.unit, total);
 }
 
-/** 'YYYY-MM-DD' of a local date. */
-export function dayKey(date: Date): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+function score(
+  target: number,
+  value: number,
+): {value: number; ratio: number; met: boolean} {
+  const goal = target > 0 ? target : 1;
+  const ratio = Math.max(0, Math.min(1, value / goal));
+  return {value, ratio, met: value >= goal};
 }
 
-/** The local day `offset` days from `date` (negative = earlier). */
-export function shiftDay(date: Date, offset: number): Date {
-  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
-  d.setDate(d.getDate() + offset);
-  return d;
+/** The on-track place of a longer goal at the end of today, or null. */
+function paceOf(goal: Goal, window: GoalWindow, value: number): GoalPace {
+  const {step} = UNIT_OPTIONS[goal.unit];
+  const exact = (goal.target * window.dayNumber) / window.days;
+  // Up to the next step of the unit. The small part drops the float noise.
+  const place = Math.min(goal.target, Math.ceil(exact / step - 1e-9) * step);
+  const behind = Math.max(0, Math.round((place - value) * 100) / 100);
+  return {
+    ratio: place / goal.target,
+    behind,
+    today: behind <= (2 * goal.target) / window.days,
+  };
 }
 
-export interface WeekDay {
+/** The progress of a goal in the period that `today` is in. */
+export function progress(goal: Goal, days: Days, today: string): GoalProgress {
+  const window = goalWindow(goal, today);
+  const value =
+    window.phase === 'future'
+      ? 0
+      : sumOfDays(goal, days, window.start, window.end);
+  const result = score(goal.target, value);
+  return {
+    goal,
+    window,
+    ...result,
+    pace:
+      isDaily(goal) || window.phase !== 'active' || result.met
+        ? null
+        : paceOf(goal, window, value),
+  };
+}
+
+/** The part of each goal that a day record keeps. An ended goal is not kept. */
+export function goalSpecs(goals: readonly Goal[], today: string): GoalSpec[] {
+  return goals
+    .filter(g => !isEnded(g, today))
+    .map(g => ({
+      activity: g.activity,
+      unit: g.unit,
+      target: g.target,
+      ...(g.period ? {every: g.period.kind} : {}),
+    }));
+}
+
+/** The spec of this goal in the record of a day, when the record has one. */
+function keptSpec(
+  goal: Goal,
+  record: DayActivity | undefined,
+): GoalSpec | undefined {
+  return record?.goals?.find(
+    s =>
+      s.activity === goal.activity &&
+      s.unit === goal.unit &&
+      s.every === goal.period?.kind,
+  );
+}
+
+/**
+ * - `met`: the full amount.
+ * - `partial`: a part of it.
+ * - `missed`: a day that is over, with the goal set and nothing done.
+ * - `none`: today with nothing done yet, or a day with no such goal.
+ */
+export type DayMark = 'met' | 'partial' | 'missed' | 'none';
+
+export interface GoalDay {
   day: string;
   /** The local weekday, 0 = Sunday. */
   weekday: number;
-  met: boolean;
-  ratio: number;
+  mark: DayMark;
   isToday: boolean;
 }
 
-/** The last seven days, oldest first, ending today. */
+/**
+ * One day of a daily goal. Today uses the goal of now. A past day uses the
+ * amount that its record kept (#1997); a record from before #1997 kept none.
+ */
+function dayMark(goal: Goal, days: Days, key: string, today: string): DayMark {
+  const record = days[key];
+  const kept = keptSpec(goal, record);
+  const isToday = key === today;
+  if (!isToday && record?.goals && !kept) return 'none';
+  const target = isToday ? goal.target : (kept?.target ?? goal.target);
+  const {met, ratio} = score(
+    target,
+    unitValue(record ?? emptyDay(key), goal.activity, goal.unit),
+  );
+  if (met) return 'met';
+  if (ratio > 0) return 'partial';
+  if (isToday) return 'none';
+  // The day that the person made the goal is not missed: it can be late in
+  // the evening. A day before it had this goal only when its record says so.
+  const made = madeDay(goal);
+  const had = made !== null && key >= made ? key > made : kept !== undefined;
+  return had ? 'missed' : 'none';
+}
+
+/** The last seven days of a daily goal, oldest first, ending today. */
 export function lastSevenDays(
-  goals: readonly Goal[],
-  days: Readonly<Record<string, DayActivity>>,
-  today: Date,
-): WeekDay[] {
-  const out: WeekDay[] = [];
-  for (let i = 6; i >= 0; i--) {
-    const date = shiftDay(today, -i);
-    const key = dayKey(date);
-    const record = days[key] ?? emptyDay(key);
-    out.push({
-      day: key,
-      weekday: date.getDay(),
-      met: dayMet(goals, record),
-      ratio: dayRatio(goals, record),
-      isToday: i === 0,
-    });
+  goal: Goal,
+  days: Days,
+  today: string,
+): GoalDay[] {
+  return [6, 5, 4, 3, 2, 1, 0].map(ago => {
+    const day = addDays(today, -ago);
+    return {
+      day,
+      weekday: dateOfDay(day).getDay(),
+      mark: dayMark(goal, days, day, today),
+      isToday: ago === 0,
+    };
+  });
+}
+
+/**
+ * Days in a row with a daily goal met (decision 4A: a quiet number, never a
+ * loss message). Today counts when it is already met. When today is not met
+ * yet, the run that ended yesterday still shows: the day is not over.
+ */
+export function daysInARow(goal: Goal, days: Days, today: string): number {
+  let count = dayMark(goal, days, today, today) === 'met' ? 1 : 0;
+  for (let ago = 1; ; ago++) {
+    const key = addDays(today, -ago);
+    if (!days[key] || dayMark(goal, days, key, today) !== 'met') return count;
+    count += 1;
+  }
+}
+
+/** The most past periods that a goal card shows. */
+export const PAST_PERIODS = 4;
+
+/**
+ * The past periods of a longer goal that repeats, the oldest first: true when
+ * the period was met. No period before the one in which the person made the
+ * goal. A period uses the amount that its last day record kept.
+ */
+export function pastPeriods(goal: Goal, days: Days, today: string): boolean[] {
+  const {period} = goal;
+  if (!period?.repeat) return [];
+  const {index: now, phase} = goalWindow(goal, today);
+  if (phase !== 'active') return [];
+  const made = madeDay(goal);
+  const first = made ? goalWindow(goal, made).index : 0;
+  const oldest = addDays(today, -MAX_START_PAST);
+  const out: boolean[] = [];
+  for (let i = Math.max(first, now - PAST_PERIODS); i < now; i++) {
+    const {start, end} = periodAt(period, i);
+    // The store does not have all the days of this period now.
+    if (start < oldest) continue;
+    let {target} = goal;
+    for (let ago = 0; ago < period.days; ago++) {
+      const kept = keptSpec(goal, days[addDays(end, -ago)]);
+      if (kept) {
+        target = kept.target;
+        break;
+      }
+    }
+    out.push(score(target, sumOfDays(goal, days, start, end)).met);
   }
   return out;
 }
 
-/**
- * Days in a row with every goal met (decision 4A: a quiet number, never a loss
- * message). Today counts when it is already met. When today is not met yet,
- * the run that ended yesterday still shows: the day is not over.
- */
-export function daysInARow(
+/** True when the person has daily goals and met every one of them today. */
+export function dailyGoalsMet(
   goals: readonly Goal[],
-  days: Readonly<Record<string, DayActivity>>,
-  today: Date,
-  maxDays = 366,
-): number {
-  if (goals.length === 0) return 0;
-  const todayKey = dayKey(today);
-  let count = dayMet(goals, days[todayKey] ?? emptyDay(todayKey)) ? 1 : 0;
-  for (let i = 1; i < maxDays; i++) {
-    const key = dayKey(shiftDay(today, -i));
-    const record = days[key];
-    if (!record || !dayMet(goals, record)) break;
-    count += 1;
-  }
-  return count;
+  days: Days,
+  today: string,
+): boolean {
+  const daily = goals.filter(isDaily);
+  return daily.length > 0 && daily.every(g => progress(g, days, today).met);
+}
+
+/** True when the person started one of the daily goals today. */
+export function dailyGoalsStarted(
+  goals: readonly Goal[],
+  days: Days,
+  today: string,
+): boolean {
+  return goals.some(g => isDaily(g) && progress(g, days, today).ratio > 0);
 }

@@ -1,0 +1,35 @@
+# @ai
+# AUTH-14, part 1: a signed-in person adds a favorite qariah and plays a surah. Both stay on
+# the phone after a force-quit. Run it through scripts/qf-sync-cases.mjs, which signs in first
+# and then reads the stores and the old write queue (`sync_queue`) of the app.
+appId: com.qariah.app
+tags:
+  - train
+  - auth
+---
+- launchApp
+- runFlow: ../../subflows/leave-restored-reader.yaml
+- runFlow: ../../subflows/play-al-mulk.yaml
+- tapOn:
+    id: 'mini-player-play-pause'
+- openLink: qariah://reciter/zaynab-talha
+- tapOn:
+    text: 'Open'
+    optional: true
+- extendedWaitUntil:
+    visible: 'Favorite'
+    timeout: 20000
+- tapOn: 'Favorite'
+- waitForAnimationToEnd
+- takeScreenshot: auth-14-favorite
+# The stores write on the way to the background.
+- pressKey: Home
+- stopApp
+- launchApp
+# The card of the play, below the heading (the mini player also names the surah).
+- extendedWaitUntil:
+    visible:
+      text: 'Al-Mulk, [0-9]+m'
+      below: 'Continue Listening'
+    timeout: 30000
+- takeScreenshot: auth-14-continue-listening

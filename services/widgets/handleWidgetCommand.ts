@@ -5,7 +5,10 @@ import type {PlayerState} from '@/services/player/types/state';
 import {createTrack} from '@/utils/track';
 import {getReciterByIdSync, getSurahById} from '@/services/dataService';
 import {useReciterStore} from '@/store/reciterStore';
-import {usePlayerStore} from '@/services/player/store/playerStore';
+import {
+  sourceUrlFor,
+  usePlayerStore,
+} from '@/services/player/store/playerStore'; // @ai
 import {useRecentlyPlayedStore} from '@/services/player/store/recentlyPlayedStore';
 import {timestampService} from '@/services/timestamps/TimestampService';
 import {timingNumberingService} from '@/services/timestamps/TimingNumberingService';
@@ -113,7 +116,8 @@ export function defaultDeps(): CommandDeps {
       const store = usePlayerStore.getState();
       // @ai Qariah (TECH_DEBT #285): play the held source. Android reports isLoaded false while it buffers.
       const current = store.queue.tracks[store.queue.currentIndex];
-      if (current?.url && expoAudioService.holdsSource(current.url)) {
+      // The url that the store loaded, not the queue's: a download can change it (#2077).
+      if (current?.url && expoAudioService.holdsSource(sourceUrlFor(current))) {
         await store.play();
         return;
       }

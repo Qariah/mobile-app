@@ -56,6 +56,7 @@ import {useMushafVerseSelectionStore} from '@/store/mushafVerseSelectionStore';
 import {selectedRowKeys} from './selectedRowKeys';
 import {screenTreeIsRTL, sideInsetsFor} from '../readerSideInsets'; // @ai Qariah (TECH_DEBT #386)
 import {listStartIndex} from './listStartIndex'; // @ai TECH_DEBT #411
+import {useVerticalPageEnd} from '@/components/goals/usePageEnd'; // @ai Qariah #1997
 
 const NO_KEYS: readonly string[] = Object.freeze([]);
 
@@ -492,6 +493,27 @@ const ContinuousListView = forwardRef<
       };
     }, [initialScrollIndex]);
 
+    // @ai-start Qariah #1997: the read goals wait for the end of the page, the
+    // last verse row before the first row of the next page.
+    const pageEnd = useVerticalPageEnd(initialPage, page => {
+      const list = flashListRef.current;
+      if (!list) return null;
+      const rows = unitList ? unitList.items : items;
+      const next = unitList
+        ? unitList.indexForPage(page + 1)
+        : verseIndexOf(getFirstVerseKeyForPage(page + 1));
+      let last = (next ?? rows.length) - 1;
+      while (last > 0 && rows[last].type === 'surah_header') last -= 1;
+      const row = list.getLayout(last);
+      if (!row) return null;
+      return {
+        end: list.getFirstItemOffset() + row.y + row.height,
+        top: list.getAbsoluteLastScrollOffset(),
+        height: list.getWindowSize().height,
+      };
+    });
+    // @ai-end
+
     // Track viewable items for surah/page updates
     const onViewableItemsChanged = useCallback(
       ({viewableItems}: {viewableItems: Array<{item: ContinuousListItem}>}) => {
@@ -510,10 +532,18 @@ const ContinuousListView = forwardRef<
             : digitalKhattDataService.getPageForVerse(
                 firstItem.verse.verse_key,
               ); // @ai: reads no word
-          if (page) onCurrentPageChange?.(page);
+          if (page) {
+            onCurrentPageChange?.(page);
+            pageEnd.onPage(page); // @ai Qariah #1997
+          }
         }
       },
-      [onCurrentSurahChange, onCurrentPageChange, loadAnnotationsForSurah],
+      [
+        onCurrentSurahChange,
+        onCurrentPageChange,
+        loadAnnotationsForSurah,
+        pageEnd,
+      ],
     );
 
     const renderItem = useCallback(
@@ -670,6 +700,7 @@ const ContinuousListView = forwardRef<
         onViewableItemsChanged={onViewableItemsChanged}
         viewabilityConfig={VERTICAL_READER_VIEWABILITY}
         onLoad={handleListLoad} // @ai
+        onScroll={pageEnd.onScroll} // @ai Qariah #1997
       />
     );
   },

@@ -18,7 +18,9 @@
 //
 // The daily limit counts the OS-scheduled notices too (TECH_DEBT #328): on a
 // Friday with the Al-Kahf reminder on, and on the day of a "continue
-// listening" notice, step 3 picks nothing (`scheduledNoticeOnDay`).
+// listening" notice, step 3 picks nothing (`scheduledNoticeOnDay`). The same
+// after a goal reminder that fired today; one that did not fire yet gives way
+// to the notice of this check (`goalReminder.ts`, #1997).
 //
 // The follow-along notice (#845) uses a second snapshot in each step: the
 // surahs with follow-along (`timingKeysOf`, MMKV `TIMING_SNAPSHOT_KEY`), with
@@ -46,6 +48,7 @@ import {
   timingKeysOf,
   type CatalogSnapshotStore,
 } from './catalogDiff';
+import {cancelGoalReminderOn, goalReminderFiredOn} from './goalReminder';
 import {localDay} from './localDay';
 import {notificationPrefsSource} from './prefsStore';
 import {
@@ -156,6 +159,8 @@ export interface CatalogCheckDeps {
    * Default: `continueNoticeDays()` (the MMKV record).
    */
   continueNoticeDays?: () => readonly string[];
+  /** A goal reminder fired today (#1997). Default: `goalReminderFiredOn`. */
+  goalReminderFired?: (now: Date) => boolean;
   /** The store of `CATALOG_NOTICE_HELD_SINCE_KEY`. Default: `notificationsStorage`. */
   heldSinceStorage?: KeyValueStorage;
 }
@@ -247,11 +252,12 @@ export async function runCatalogCheck(
   const todayLocal = localDay(now);
   const heldSinceStorage = deps.heldSinceStorage ?? notificationsStorage;
   const heldSince = readHeldSince(heldSinceStorage);
-  const scheduledToday = scheduledNoticeOnDay({
-    now,
-    kahfFridayOn: prefs.kahf_friday === true,
-    continueNoticeDays: (deps.continueNoticeDays ?? continueNoticeDays)(),
-  });
+  const scheduledToday =
+    scheduledNoticeOnDay({
+      now,
+      kahfFridayOn: prefs.kahf_friday === true,
+      continueNoticeDays: (deps.continueNoticeDays ?? continueNoticeDays)(),
+    }) || (deps.goalReminderFired ?? goalReminderFiredOn)(now);
   const input: PickNotificationInput = {
     candidates: [
       ...buildRecitationCandidates({
@@ -364,6 +370,7 @@ export async function runCatalogCheck(
     markedToday = false;
   }
   writeHeldSince(heldSinceStorage, null);
+  await cancelGoalReminderOn(now, deps.notifier);
   return result('posted', {
     posted: picked,
     newKeys,

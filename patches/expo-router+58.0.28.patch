@@ -1,3 +1,26 @@
+diff --git a/node_modules/expo-router/build/global-state/routingQueueContext.js b/node_modules/expo-router/build/global-state/routingQueueContext.js
+index 54629aa..d180507 100644
+--- a/node_modules/expo-router/build/global-state/routingQueueContext.js
++++ b/node_modules/expo-router/build/global-state/routingQueueContext.js
+@@ -131,10 +131,16 @@ function ImperativeRoutingQueueBridge({ enqueue, setTransitionMode }) {
+         }
+         boundBridges++;
+         // The exported router identity must stay stable, so the bridge mutates it in place.
+-        Object.assign(_router.router, (0, _router.createImperativeRouter)(enqueue, setTransitionMode));
++        const boundRouter = (0, _router.createImperativeRouter)(enqueue, setTransitionMode);
++        Object.assign(_router.router, boundRouter);
+         return ()=>{
+             boundBridges--;
+-            Object.assign(_router.router, _router.unboundRouter);
++            // Qariah patch (#1986): Android can restart the activity while the JS stays alive.
++            // The new root then binds the router before the old root unmounts. Reset the
++            // router only while this bridge still owns it.
++            if (_router.router.navigate === boundRouter.navigate) {
++                Object.assign(_router.router, _router.unboundRouter);
++            }
+         };
+     }, [
+         enqueue,
 diff --git a/node_modules/expo-router/ios/Toolbar/RouterToolbarModule.swift b/node_modules/expo-router/ios/Toolbar/RouterToolbarModule.swift
 index 1bee03c..a31c002 100644
 --- a/node_modules/expo-router/ios/Toolbar/RouterToolbarModule.swift

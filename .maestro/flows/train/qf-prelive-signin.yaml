@@ -16,6 +16,8 @@ tags:
 ---
 - launchApp
 - runFlow: ../../subflows/skip-onboarding.yaml
+# A reader that was open at the last launch comes back and covers the tab bar (#1856).
+- runFlow: ../../subflows/leave-restored-reader.yaml
 - tapOn: "Settings"
 # Start signed out.
 - runFlow:

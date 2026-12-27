@@ -14,6 +14,7 @@ import React from 'react';
 import TestRenderer, {act} from 'react-test-renderer';
 import type {Reciter} from '@/data/reciterData';
 import type {Theme} from '@/utils/themeUtils';
+import type {FilterOptions} from '../FilterModal';
 
 const mockBack = jest.fn();
 const mockPush = jest.fn();
@@ -23,7 +24,11 @@ const mockStartNewChain = jest.fn();
 const mockExpandPlayerSheet = jest.fn();
 const mockSetReciterPreference = jest.fn();
 let mockReciters: Reciter[] = [];
-const mockRows: {press: Map<string, () => void>} = {press: new Map()};
+const mockRows: {press: Map<string, () => void>; labels: string[]} = {
+  press: new Map(),
+  labels: [],
+};
+const mockFilterModal: {apply?: (filters: FilterOptions) => void} = {};
 
 jest.mock('expo-router', () => ({
   useRouter: () => ({back: mockBack, push: mockPush}),
@@ -84,15 +89,26 @@ jest.mock('@legendapp/list', () => {
   };
 });
 jest.mock('@/components/ReciterItem', () => ({
-  ReciterItem: (props: {item: {id: string}; onPress: () => void}) => {
+  ReciterItem: (props: {
+    item: {id: string};
+    onPress: () => void;
+    secondaryText?: string;
+  }) => {
     mockRows.press.set(props.item.id, props.onPress);
+    mockRows.labels.push(`${props.item.id}: ${props.secondaryText}`);
     return null;
   },
 }));
 jest.mock('@/services/player/sheetRef', () => ({
   expandPlayerSheet: () => mockExpandPlayerSheet(),
 }));
-jest.mock('../FilterModal', () => ({__esModule: true, default: () => null}));
+jest.mock('../FilterModal', () => ({
+  __esModule: true,
+  default: (props: {onApplyFilters: (filters: FilterOptions) => void}) => {
+    mockFilterModal.apply = props.onApplyFilters;
+    return null;
+  },
+}));
 jest.mock('@/components/SearchInput', () => ({SearchInput: () => null}));
 jest.mock('@/components/Header', () => ({
   __esModule: true,
@@ -132,6 +148,7 @@ jest.mock('react-native-reanimated', () => {
 });
 
 import BrowseReciters from '../BrowseReciters';
+import {resolveRewayatName} from '@/data/rewayat';
 
 const theme = {
   colors: {text: '#000000', textSecondary: '#666666', background: '#ffffff'},
@@ -163,6 +180,7 @@ async function pick(...reciters: Reciter[]) {
 beforeEach(() => {
   jest.clearAllMocks();
   mockRows.press.clear();
+  mockRows.labels = [];
   mockReciters = [reciter('a'), reciter('b')];
   mockUpdateQueue.mockResolvedValue(undefined);
   mockPlay.mockResolvedValue(undefined);
@@ -212,4 +230,73 @@ it('neither records nor opens the player when the audio fails to load', async ()
   expect(mockStartNewChain).not.toHaveBeenCalled();
   expect(mockExpandPlayerSheet).not.toHaveBeenCalled();
   error.mockRestore();
+});
+
+describe('the filters apply to each recitation, not to the reciter (#2084)', () => {
+  const HAFS = "Hafs A'n Assem";
+  const WARSH = "Warsh A'n Nafi'";
+  const recitation = (id: string, name: string, surahs: number[]) => ({
+    id,
+    name,
+    style: 'murattal',
+    surah_list: surahs,
+  });
+
+  beforeEach(() => {
+    mockReciters = [
+      {
+        ...reciter('two'),
+        rewayat: [
+          recitation('two-hafs', HAFS, [36]),
+          recitation('two-warsh', WARSH, [36]),
+        ],
+      },
+      // Her Warsh recitation does not have the surah.
+      {
+        ...reciter('other'),
+        rewayat: [
+          recitation('other-hafs', HAFS, [36]),
+          recitation('other-warsh', WARSH, [1]),
+        ],
+      },
+    ] as unknown as Reciter[];
+  });
+
+  it('lists every rewayah with no filter', () => {
+    renderForSurah();
+    expect(mockRows.labels).toHaveLength(3);
+  });
+
+  it('lists only the filtered rewayah, and a tap plays it', async () => {
+    renderForSurah();
+    mockRows.labels = [];
+    mockRows.press.clear();
+    act(() =>
+      mockFilterModal.apply!({
+        styles: [],
+        rewayat: ['warsh'],
+        sortBy: 'featured',
+      }),
+    );
+
+    expect(mockRows.labels).toEqual([expect.stringMatching(/^two: .*Warsh/)]);
+    await act(async () => mockRows.press.get('two')!());
+    expect(mockSetReciterPreference).toHaveBeenCalledWith('two', 'two-warsh');
+  });
+
+  it('applies the teacher and student chips to each recitation', () => {
+    const warsh = resolveRewayatName(WARSH)!;
+    act(() => {
+      TestRenderer.create(
+        <BrowseReciters
+          theme={theme}
+          onBack={jest.fn()}
+          surahId={36}
+          initialTeacher={warsh.teacher}
+          initialStudent={warsh.student}
+        />,
+      );
+    });
+    expect(mockRows.labels).toEqual([expect.stringMatching(/^two: .*Warsh/)]);
+  });
 });

@@ -11,7 +11,10 @@
 
 import {Platform} from 'react-native';
 import type {AudioPlayer, AudioMetadata} from 'expo-audio';
-import {usePlayerStore} from '@/services/player/store/playerStore';
+import {
+  sourceUrlFor,
+  usePlayerStore,
+} from '@/services/player/store/playerStore'; // @ai
 import {
   useMushafPlayerStore,
   type MushafPlayerStoreState, // @ai
@@ -389,9 +392,14 @@ class LockScreenService {
   }
 
   // @ai-start TECH_DEBT #277
-  /** No source for `url` and no load of it running. A test mock without the source API: a source. */
-  private mainLacksSource(url: string): boolean {
+  /**
+   * No source for `track` and no load of it running. A test mock without the source API: a source.
+   * The url is the one that the store loaded, not the queue's: a surah downloaded after the queue
+   * was built plays from its file, and one whose download was removed streams (#2077).
+   */
+  private mainLacksSource(track: MainTrack): boolean {
     if (typeof expoAudioService.holdsSource !== 'function') return false;
+    const url = sourceUrlFor(track);
     if (!url || expoAudioService.holdsSource(url)) return false;
     return !expoAudioService.runningLoad?.(url);
   }
@@ -409,7 +417,7 @@ class LockScreenService {
    */
   private showMainTrack(track: MainTrack): void {
     this.lastTrackId = track.id;
-    if (!this.mainLacksSource(track.url)) {
+    if (!this.mainLacksSource(track)) {
       this.mainHidden = false;
       this.activateMainPlayer(track);
       return;
@@ -422,7 +430,7 @@ class LockScreenService {
     if (this.isMushafActive || this.adhkarPlayer) return;
     const track = this.currentMainTrack();
     if (!track || track.id !== trackId || this.lastTrackId !== trackId) return;
-    if (this.mainLacksSource(track.url)) {
+    if (this.mainLacksSource(track)) {
       this.mainHidden = true;
       this.clearPlayer(expoAudioService.getPlayer());
       return;
@@ -439,8 +447,9 @@ class LockScreenService {
   private onMainSource(url: string): void {
     if (this.isMushafActive || this.adhkarPlayer) return;
     const track = this.currentMainTrack();
-    if (!track || track.id !== this.lastTrackId || track.url !== url) return;
-    const lacks = this.mainLacksSource(url);
+    if (!track || track.id !== this.lastTrackId) return;
+    if (sourceUrlFor(track) !== url) return; // #2077: the loaded url, not the queue's
+    const lacks = this.mainLacksSource(track);
     if (lacks && !this.mainHidden) {
       this.mainHidden = true;
       this.clearPlayer(expoAudioService.getPlayer());

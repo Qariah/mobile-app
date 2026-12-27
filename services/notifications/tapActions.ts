@@ -4,7 +4,13 @@
 // boot's session restore. `useQariahNotifications.ts` requires this module on
 // the first tap, so the player and the catalog modules stay off the hook's
 // import path.
-import {getReciterByIdSync, getReciterBySlug} from '@/services/dataService';
+import branding from '@/config/branding';
+import {
+  getReciterByIdSync,
+  getReciterBySlug,
+  refetchCatalogToVersion,
+  refreshReciters,
+} from '@/services/dataService';
 import {waitForSessionRestored} from '@/services/car/sessionGate';
 import {whenMushafRestoreHandled} from '@/services/mushafRestoreSignal';
 import {usePlayerStore} from '@/services/player/store/playerStore';
@@ -12,7 +18,9 @@ import {useRecentlyPlayedStore} from '@/services/player/store/recentlyPlayedStor
 import {closePlayerSheet, expandPlayerSheet} from '@/services/player/sheetRef';
 import {playRecitation} from '@/services/player/utils/playRecitation';
 import {closeOpenSheets} from '@/services/closeSheetsBeforeLink';
+import {fetchCatalogVersion} from './catalogTask';
 import {
+  CATALOG_REFRESH_WAIT_MS,
   MUSHAF_RESTORE_WAIT_MS,
   SESSION_WAIT_MS,
   waitUntilReady,
@@ -53,6 +61,35 @@ export async function resumeLastSession(): Promise<boolean> {
   return true;
 }
 
+/**
+ * Downloads the catalog of now. The live URL has no `Cache-Control`, so the
+ * phone can answer it from its HTTP cache with an older catalog. The notice
+ * came from the URL of the version, so the tap reads that URL too.
+ */
+async function downloadCatalog(): Promise<void> {
+  const endpoint = branding.catalogVersionEndpoint;
+  const doc = endpoint
+    ? await fetchCatalogVersion(fetch, endpoint, CATALOG_REFRESH_WAIT_MS)
+    : null;
+  if (doc?.url) await refetchCatalogToVersion(doc.version, doc.url);
+  else await refreshReciters();
+}
+
+/**
+ * Refreshes the catalog for a tap (#2089). A slow network does not hold the
+ * tap longer than `CATALOG_REFRESH_WAIT_MS`. Never rejects.
+ */
+export async function refreshCatalogForTap(): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    downloadCatalog().catch(() => undefined),
+    new Promise<void>(resolve => {
+      timer = setTimeout(resolve, CATALOG_REFRESH_WAIT_MS);
+    }),
+  ]);
+  clearTimeout(timer);
+}
+
 /** The deps of `openNotificationTap` for the app. */
 export function appTapDeps(
   router: TapRouterNavigation,
@@ -66,6 +103,7 @@ export function appTapDeps(
       whenMushafRestoreHandled(MUSHAF_RESTORE_WAIT_MS),
     byId: getReciterByIdSync,
     bySlug: getReciterBySlug,
+    refreshCatalog: refreshCatalogForTap,
     playRecitation,
     resumeLastSession,
     closePlayer: () => {

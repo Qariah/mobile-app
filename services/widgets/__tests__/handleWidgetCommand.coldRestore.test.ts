@@ -53,6 +53,7 @@ jest.mock('@/services/audio/ExpoAudioService', () => ({
 jest.mock('@/services/player/store/playerStore', () => ({
   usePlayerStore: {getState: () => mockStore},
   currentPlayOpId: () => 0,
+  sourceUrlFor: (track: {url: string}) => track.url,
 }));
 jest.mock('@/utils/track', () => ({}));
 jest.mock('@/services/dataService', () => ({}));

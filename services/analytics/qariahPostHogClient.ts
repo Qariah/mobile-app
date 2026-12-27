@@ -11,6 +11,7 @@ import {getBootSplashMode} from '@/modules/qariah-boot-splash';
 import {bootSplashExperiment} from '@/services/bootSplash';
 import {analyticsService} from '@/services/analytics/AnalyticsService';
 import {scrubEventUrls} from '@/services/analytics/scrubEventUrls';
+import {attachGoalsFlag} from '@/services/goals/goalsFlag';
 
 /**
  * Create the PostHog client at module scope, not in PostHogProvider. Reason:
@@ -43,6 +44,8 @@ export function createQariahPostHogClient(analyticsEnabled: boolean): PostHog {
   // Attach in the same synchronous module code, before any await. The
   // controller does nothing on iOS and never throws.
   bootSplashExperiment.attach(posthogClient);
+  // @ai #2168: keeps the answer of `goals_enabled` for the next cold start.
+  attachGoalsFlag(posthogClient);
   // @ai Super properties persist across launches. Set this process's mode now,
   // so events sent before AnalyticsConnector mounts (a stalled boot) do not
   // carry the previous launch's mode. Clear the previous launch's flag label;

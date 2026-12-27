@@ -12,8 +12,12 @@
 //   JS while iOS still runs left to right. With the app direction (RTL) on
 //   the list, page one sat at the right edge but the list counted from the
 //   left, so "Next" from page two scrolled back to page one (audit 5461 F2).
-// - Android: unchanged since Sprint 52. The list keeps the app direction, and
-//   its indices count from the last page in RTL (`visiblePageIndex`).
+// - Android: the list keeps the app direction (Sprint 52). When the native
+//   direction differs, the list's indices count from the last page, and
+//   `visiblePageIndex` maps them. When the two agree, FlatList already counts
+//   from page one, so a map puts "Get Started" on page one (#2023). Android
+//   restarts once to make the two agree (i18n/restart), so they agree on
+//   almost every launch.
 
 export type PagerDirection = 'ltr' | 'rtl';
 
@@ -39,6 +43,6 @@ export function pagerLayout(
   }
   return {
     direction: appIsRTL ? 'rtl' : 'ltr',
-    countsFromLastPage: platform === 'android' && appIsRTL,
+    countsFromLastPage: platform === 'android' && appIsRTL !== nativeIsRTL,
   };
 }

@@ -22,17 +22,12 @@ import type {TFunction} from 'i18next';
 
 let mockAuthStatus = 'unauthenticated';
 const mockSignOut = jest.fn().mockResolvedValue(undefined);
-// @ai Qariah (#1839): Goals is on only in an internal-beta build
-// (config/qariahInternalBeta.ts). These tests run as one.
-jest.mock('@/config/qariahFeatureFlags', () => {
-  const actual = jest.requireActual('@/config/qariahFeatureFlags');
-  const flags = {...actual.qariahFeatureFlags, goals: true, goalsSync: true};
-  return {
-    ...actual,
-    qariahFeatureFlags: flags,
-    isQariahFeatureEnabled: (flag: keyof typeof flags) => flags[flag],
-  };
-});
+// @ai Qariah (#1839, #2168): an internal-beta build has Goals and its sync on
+// (services/goals/goalsSwitch.ts). These tests run as one.
+jest.mock('@/services/goals/goalsSwitch', () => ({
+  isGoalsOn: () => true,
+  isGoalsSyncOn: () => true,
+}));
 jest.mock('@/services/auth/AuthContext', () => ({
   useAuthStatus: () => mockAuthStatus,
 }));

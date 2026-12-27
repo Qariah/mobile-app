@@ -6,11 +6,15 @@
 // through the `Notifier` interface below (Task 15).
 
 /**
- * The six notification types. The order of this list is NOT the priority;
+ * The seven notification types. The order of this list is NOT the priority;
  * the priority is `NOTIFICATION_PRIORITY` in `scheduler.ts`.
  *
  * `follow_along` (#845, 2026-11-11): a surah of a reciter got follow-along
  * (ayah timings) in the catalog (`TimingKey`).
+ *
+ * `goal_reminder` (#1997): the daily goal reminder (`goalReminder.ts`). With
+ * the flag `goals` off, the app schedules none, and it has no switch and no
+ * Android channel (`shownNotificationTypes`).
  */
 export const NOTIFICATION_TYPES = [
   'followed_recitation',
@@ -19,6 +23,7 @@ export const NOTIFICATION_TYPES = [
   'continue_listening',
   'whats_new',
   'follow_along',
+  'goal_reminder',
 ] as const;
 
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
@@ -80,6 +85,7 @@ export type TimingKey = string;
  * - `followAlongSummary.body`: `{{count}}`, `{{reciterName}}`,
  *   `{{surahName}}` (the surah that the notice opens: a favorite reciter
  *   first).
+ * - `goalReminder.*` (#1997, #2076): no params.
  *
  * In the recitation summaries, `reciterName` is the reciter of the newest
  * recitation.
@@ -108,6 +114,19 @@ export const NOTIFICATION_TEXT_KEYS = [
   'qariah:notifications.followAlongSummary.body',
   'qariah:notifications.appUpdate.title',
   'qariah:notifications.appUpdate.body',
+  'qariah:notifications.goalReminder.title',
+  'qariah:notifications.goalReminder.bodyStart1',
+  'qariah:notifications.goalReminder.bodyStart2',
+  'qariah:notifications.goalReminder.bodyStart3',
+  'qariah:notifications.goalReminder.bodyStarted',
+  'qariah:notifications.goalReminder.endsTitle',
+  'qariah:notifications.goalReminder.endsBody',
+  'qariah:notifications.goalReminder.endsLastBody',
+  'qariah:notifications.goalReminder.startsTitle',
+  'qariah:notifications.goalReminder.ramadanWeekTitle',
+  'qariah:notifications.goalReminder.ramadanWeekBody',
+  'qariah:notifications.goalReminder.ramadanDayTitle',
+  'qariah:notifications.goalReminder.ramadanDayBody',
 ] as const;
 
 export type NotificationTextKey = (typeof NOTIFICATION_TEXT_KEYS)[number];
@@ -145,6 +164,11 @@ export type NotificationTarget =
   | {kind: 'continue_listening'}
   /** The Listen tab (the summaries and `whats_new`). */
   | {kind: 'listen'}
+  /**
+   * The Goals screen (#1997); the Listen tab when the flag `goals` is off.
+   * `ramadan` (#2076): with the sheet of a new Ramadan goal open.
+   */
+  | {kind: 'goals'; ramadan?: true}
   /**
    * The store update (Sprint 55, a `whats_new` notice): the Listen tab, then
    * the store page (Android: Google Play's in-app update sheet).

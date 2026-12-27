@@ -518,6 +518,16 @@ describe('one notice a day in total (TECH_DEBT #328)', () => {
     expect(next.status).toBe('posted');
   });
 
+  it('a goal reminder fired today: the recitation waits; the next day posts (#1997)', async () => {
+    const d = await deviceWithBaseline();
+    const later = [reciter(FAVORITE, [1, 36]), reciter(OTHER, [2])];
+    const held = await d.check(later, DAY2, {goalReminderFired: () => true});
+    expect(held.status).not.toBe('posted');
+    expect(d.notifier.schedule).not.toHaveBeenCalled();
+    const next = await d.check(later, new Date(2026, 9, 22, 10, 0));
+    expect(next.status).toBe('posted');
+  });
+
   describe('the cap of a held catalog notice (CATALOG_NOTICE_HOLD_CAP_DAYS)', () => {
     const NEXT_FRIDAY = new Date(2026, 9, 30, 15, 0);
     const heldSince = (d: ReturnType<typeof device>) =>

@@ -3,6 +3,7 @@
  * A progress ring (Goals MVP, #1839; design-spec.md §1). Two SVG circles:
  * the track and the fill. The arc starts at the top and goes clockwise; in
  * RTL it goes counter-clockwise (the SVG only is mirrored, not the icon).
+ * A longer goal has a gray arc behind the fill, to the on-track place (#2076).
  */
 import React, {useEffect} from 'react';
 import {StyleSheet, View} from 'react-native';
@@ -16,6 +17,7 @@ import Animated, {
 import Color from 'color';
 import {useTheme} from '@/hooks/useTheme';
 import {isRTL} from '@/utils/rtl';
+import {PACE_ALPHA} from './GoalProgressBar';
 
 // Made on first use, not at import: the Listen tab tests mock reanimated
 // without createAnimatedComponent, and they import this file.
@@ -30,10 +32,18 @@ interface GoalRingProps {
   ratio: number;
   size: number;
   stroke: number;
+  /** The on-track place, 0 to 1. */
+  pace?: number;
   children?: React.ReactNode;
 }
 
-export function GoalRing({ratio, size, stroke, children}: GoalRingProps) {
+export function GoalRing({
+  ratio,
+  size,
+  stroke,
+  pace = 0,
+  children,
+}: GoalRingProps) {
   const {theme} = useTheme();
   const reduceMotion = useReducedMotion();
   const radius = (size - stroke) / 2;
@@ -66,6 +76,19 @@ export function GoalRing({ratio, size, stroke, children}: GoalRingProps) {
           strokeWidth={stroke}
           fill="none"
         />
+        {pace > clamped ? (
+          <Circle
+            cx={size / 2}
+            cy={size / 2}
+            r={radius}
+            stroke={Color(theme.colors.text).alpha(PACE_ALPHA).toString()}
+            strokeWidth={stroke}
+            strokeLinecap="round"
+            fill="none"
+            strokeDasharray={`${circumference * Math.min(1, pace)} ${circumference}`}
+            transform={`rotate(-90 ${size / 2} ${size / 2})`}
+          />
+        ) : null}
         <AnimatedCircle
           cx={size / 2}
           cy={size / 2}

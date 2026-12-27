@@ -118,6 +118,7 @@ jest.mock('@/services/analytics/AnalyticsService', () => ({
     trackPlaybackSkipped: jest.fn(),
     trackPlaybackSeeked: jest.fn(),
     trackRateChanged: jest.fn(),
+    listenSession: {start: jest.fn(), end: jest.fn()},
   },
 }));
 jest.mock('@/services/diagnostics/diagnostics', () => ({
@@ -133,7 +134,10 @@ jest.mock('@sentry/react-native', () => ({
 }));
 
 import {lockScreenService} from '../LockScreenService';
-import {usePlayerStore} from '@/services/player/store/playerStore';
+import {
+  setTrackUrlResolver,
+  usePlayerStore,
+} from '@/services/player/store/playerStore';
 import {useMushafPlayerStore} from '@/store/mushafPlayerStore';
 import type {Track} from '@/types/audio';
 
@@ -333,5 +337,61 @@ describe('LockScreenService: no main source, no main controls (TECH_DEBT #277)',
     expect(activatedTitles()).toEqual(['Track a', 'Track a']);
     // Only upstream's handover cleared the main entry; #277 did not.
     expect(mainClears()).toBe(1);
+  });
+
+  // #2077: the store loads the url that the resolver gives at load time, and the queue keeps the
+  // url it was built with. In 3.2.6 the check asked for the queue's url, so it cleared the controls
+  // of a surah that played.
+  describe('a queued surah whose download changed after the queue was built', () => {
+    const LOCAL_B = 'file:///downloads/b.mp3';
+    const URL_B = 'https://cdn.example.com/b.mp3';
+
+    afterEach(() => setTrackUrlResolver(track => track.url));
+
+    it('downloaded: Next loads the file, and the controls show the new surah and stay', async () => {
+      await usePlayerStore
+        .getState()
+        .updateQueue([makeTrack('a'), makeTrack('b')], 0);
+      await sleep(10);
+      setTrackUrlResolver(track => (track.id === 'b' ? LOCAL_B : track.url));
+
+      await usePlayerStore.getState().skipToNext();
+      await sleep(10);
+
+      expect(mockSource.held.has(LOCAL_B)).toBe(true);
+      expect(mockSource.held.has(URL_B)).toBe(false);
+      expect(activatedTitles()).toEqual(['Track a', 'Track b']);
+      expect(mainClears()).toBe(0);
+    });
+
+    it('download removed: Next streams, and the controls show the new surah and stay', async () => {
+      const b = {...makeTrack('b'), url: LOCAL_B};
+      await usePlayerStore.getState().updateQueue([makeTrack('a'), b], 0);
+      await sleep(10);
+      setTrackUrlResolver(track => (track.id === 'b' ? URL_B : track.url));
+
+      await usePlayerStore.getState().skipToNext();
+      await sleep(10);
+
+      expect(mockSource.held.has(URL_B)).toBe(true);
+      expect(activatedTitles()).toEqual(['Track a', 'Track b']);
+      expect(mainClears()).toBe(0);
+    });
+
+    it('a failed load of the file clears the controls; the next good load shows them', async () => {
+      await usePlayerStore
+        .getState()
+        .updateQueue([makeTrack('a'), makeTrack('b')], 0);
+      await sleep(10);
+      setTrackUrlResolver(track => (track.id === 'b' ? LOCAL_B : track.url));
+      await usePlayerStore.getState().skipToNext();
+      await sleep(10);
+
+      mockEndLoad(LOCAL_B, false); // The file's source errors late.
+      expect(mainClears()).toBe(1);
+
+      await usePlayerStore.getState().play();
+      expect(activatedTitles()).toEqual(['Track a', 'Track b', 'Track b']);
+    });
   });
 });

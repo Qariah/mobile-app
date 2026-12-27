@@ -24,7 +24,8 @@
 //   install the foreground handler and the Android channels, keep exactly one
 //   Friday Al-Kahf reminder while its toggle is on and the permission is
 //   granted (else cancel it), and cancel a "continue listening" notice whose
-//   toggle is off or that has no permission.
+//   toggle is off or that has no permission. Last, make the goal reminders
+//   of the next days match their plan (`goalReminder.ts`, #1997).
 // - Each time the sync cancels "continue listening" (the holdout, the toggle
 //   off, no permission), it also removes the stored play
 //   (`continueListeningStore.ts`), so the boot step of a later process does
@@ -39,6 +40,11 @@
 // Never throws.
 import {notificationsStorage} from './catalogDiff';
 import {clearContinuePlay} from './continueListeningStore';
+import {
+  forgetGoalReminders,
+  syncGoalReminders,
+  type GoalReminderSyncResult,
+} from './goalReminder';
 import {isNotificationsHoldout} from './holdout';
 import {getHydratedNotificationPrefs} from './prefsStore';
 import {KAHF_FRIDAY_TRIGGER, kahfFridayCandidate} from './scheduler';
@@ -128,7 +134,7 @@ export async function syncKahfReminder(
 
 /**
  * Cancels each scheduled notification of the engine (the `type` in its data
- * is one of the five types). Resolves the number cancelled, or `-1` when the
+ * is one of `NOTIFICATION_TYPES`). Resolves the number cancelled, or `-1` when the
  * notifier cannot list them (then it cancels by type). Throws on a native
  * failure.
  */
@@ -158,6 +164,8 @@ export interface NotificationsSyncResult {
   kahf?: KahfSyncResult;
   /** "Continue listening" cancelled because its toggle is off or no permission. */
   continueCancelled?: boolean;
+  /** The daily goal reminders (`goalReminder.ts`). */
+  goalReminder?: GoalReminderSyncResult;
   /** The holdout: the number of notifications cancelled (`-1`: by type). */
   cancelled?: number;
   /** An unexpected error stopped the sync. */
@@ -214,6 +222,7 @@ async function syncOnce(
     const registration = unregistered ? 'unregistered' : 'not_registered';
     // A holdout user gets no "continue listening" notice.
     clearContinuePlay(storage);
+    forgetGoalReminders(storage);
     if (!readWereActive(storage)) {
       return {reason, holdout: true, registration, cancelled: 0};
     }
@@ -267,6 +276,13 @@ async function syncOnce(
       continueCancelled = false;
     }
   }
+  // After "continue listening": the goal reminder gives way to its day.
+  const goalReminder = await syncGoalReminders({
+    notifier,
+    permission,
+    prefs,
+    storage,
+  });
   return {
     reason,
     holdout: false,
@@ -274,6 +290,7 @@ async function syncOnce(
     registration,
     kahf,
     continueCancelled,
+    goalReminder,
   };
 }
 

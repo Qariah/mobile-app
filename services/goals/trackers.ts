@@ -9,7 +9,7 @@
  * listening with the screen off counts. It renders nothing.
  */
 import {AppState, type AppStateStatus} from 'react-native';
-import {isQariahFeatureEnabled} from '@/config/qariahFeatureFlags';
+import {isGoalsOn} from './goalsSwitch';
 import {ListenSession, type ListenSnapshot} from './listenSession';
 import {dayKey} from './progress';
 import {ReadSession, PAGE_READ_MS} from './readSession';
@@ -159,11 +159,16 @@ function onPlayerChange(): void {
   }
 }
 
+/** The time can be up before the end of the page shows. */
+function countPageNow(): void {
+  if (read.tick(Date.now())) flushRead();
+}
+
 function scheduleReadTick(): void {
   if (readTimer) clearTimeout(readTimer);
   readTimer = setTimeout(() => {
     readTimer = null;
-    if (read.tick(Date.now())) flushRead();
+    countPageNow();
   }, PAGE_READ_MS + 250);
 }
 
@@ -187,7 +192,7 @@ function onAppState(next: AppStateStatus): void {
 
 /** Starts the counters once. A no-op when the goals flag is off. */
 export function startGoalsTracking(): void {
-  if (started || !isQariahFeatureEnabled('goals')) return;
+  if (started || !isGoalsOn()) return;
   started = true;
   listenDay = dayKey(new Date());
   unsubscribePlayer = playerStore().subscribe(onPlayerChange);
@@ -209,7 +214,7 @@ export function stopGoalsTracking(): void {
 
 /** The Mushaf reader shows `page` (components/mushaf/main.tsx). */
 export function goalsMushafPage(page: number): void {
-  if (!isQariahFeatureEnabled('goals')) return;
+  if (!isGoalsOn()) return;
   try {
     setGoalsReaderOpen(true);
     read.showPage(page, Date.now());
@@ -220,9 +225,26 @@ export function goalsMushafPage(page: number): void {
   }
 }
 
+/**
+ * The reader shows pages that need a scroll (phone landscape, the list view,
+ * the vertical readers), or each page whole (components/mushaf/main.tsx).
+ */
+export function goalsMushafScrolls(scrolls: boolean): void {
+  if (!isGoalsOn()) return;
+  read.setScrolls(scrolls);
+  countPageNow();
+}
+
+/** The end of `page` is on the screen (components/goals/usePageEnd.ts). */
+export function goalsMushafPageEnd(page: number): void {
+  if (!isGoalsOn()) return;
+  read.endShown(page);
+  countPageNow();
+}
+
 /** The Mushaf reader closed (components/mushaf/main.tsx). */
 export function goalsMushafClosed(): void {
-  if (!isQariahFeatureEnabled('goals')) return;
+  if (!isGoalsOn()) return;
   try {
     if (readTimer) clearTimeout(readTimer);
     readTimer = null;

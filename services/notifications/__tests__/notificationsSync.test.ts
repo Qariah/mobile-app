@@ -423,8 +423,13 @@ describe('syncNotifications', () => {
       const notifier = fakeNotifier();
       await syncNotifications('boot', deps(notifier, {storage}));
       expect(storage.values.get(CONTINUE_LISTENING_LAST_PLAY_KEY)).toBe(STORED);
-      // The sync itself schedules only the Al-Kahf reminder.
-      expect([...notifier.scheduled.keys()]).toEqual(['kahf_friday']);
+      // The sync itself schedules the Al-Kahf reminder, and the invitations to a
+      // Ramadan goal (#2076) in the weeks before Ramadan. No "continue".
+      expect(
+        [...notifier.scheduled.keys()].filter(
+          id => !id.startsWith('goal_reminder:'),
+        ),
+      ).toEqual(['kahf_friday']);
     });
 
     it('keeps it when the toggles could not be read', async () => {

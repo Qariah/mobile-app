@@ -171,7 +171,7 @@ async function fetchJson(
   }
 }
 
-async function fetchCatalogVersion(
+export async function fetchCatalogVersion(
   fetchFn: typeof fetch,
   endpoint: string,
   timeoutMs: number,

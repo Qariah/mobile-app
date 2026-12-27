@@ -41,11 +41,13 @@ import {unwrapQfList} from './qfResponse'; // @ai
 import * as Auth from '@/services/auth/qfOAuth';
 import {verseAnnotationService} from '@/services/verse-annotations/VerseAnnotationService';
 import {useVerseAnnotationsStore} from '@/store/verseAnnotationsStore';
-import {ensureAccountVerified} from './accountCleanup'; // @ai
+import {ensureAccountVerified, watchForNewSignIn} from './accountCleanup'; // @ai
 import {
   getPendingPostDeleteIds,
   hafsVerseOfAnchor,
   retryPendingPostDeletes,
+  settlePostEdits,
+  settleUnfinishedPublishes,
 } from './notesSync'; // @ai
 
 interface QrPostReference {
@@ -171,6 +173,7 @@ export async function syncQfPostsToLocal(): Promise<SyncOutcome> {
   // @ai-start
   // M4 (TECH_DEBT #244) — a different account's QF-linked notes must leave
   // the device before this account's posts arrive.
+  const newSignIn = watchForNewSignIn();
   const account = await ensureAccountVerified();
   if (account.kind === 'no-auth') return {kind: 'no-auth'};
   if (account.kind === 'error') {
@@ -185,8 +188,10 @@ export async function syncQfPostsToLocal(): Promise<SyncOutcome> {
     await retryPendingPostDeletes(account.accountHash);
     const toDelete = new Set(await getPendingPostDeleteIds());
     // @ai-end
+    const pulledAt = Date.now(); // @ai #2106
     const posts = await fetchAllMyPosts();
     if (posts.length === 0) {
+      await settleUnfinishedPublishes(account.accountHash, [], new Set()); // @ai #2078
       return {kind: 'ok', matched: 0, created: 0, alreadyLinked: 0};
     }
 
@@ -196,11 +201,39 @@ export async function syncQfPostsToLocal(): Promise<SyncOutcome> {
       if (n.qfPostId) byPostId.set(String(n.qfPostId), true);
     }
 
+    // @ai-start
+    // #2078 — posts of publishes whose end the app did not see. They are
+    // linked or deleted here, or their publish still runs.
+    const settled = await settleUnfinishedPublishes(
+      account.accountHash,
+      posts.map(p => ({
+        id: String(p.id),
+        body: p.body ?? '',
+        createdAt: p.createdAt,
+      })),
+      byPostId,
+    );
+    for (const id of settled) toDelete.add(id);
+    // #2106 — send the edits that failed. Not after a new sign-in: the edit
+    // would use the token of another account.
+    await settlePostEdits(
+      account.accountHash,
+      posts.map(p => ({id: String(p.id), body: p.body ?? ''})),
+      pulledAt,
+      newSignIn,
+    );
+    // @ai-end
+
     let matched = 0;
     let created = 0;
     let alreadyLinked = 0;
 
     for (const post of posts) {
+      // @ai #1940 — after a new sign-in, these posts can be a different
+      // account's.
+      if (newSignIn()) {
+        return {kind: 'error', detail: 'a new sign-in stopped the posts pull'};
+      }
       try {
         const postId = String(post.id);
         if (toDelete.has(postId)) continue; // @ai — H3: queued for delete

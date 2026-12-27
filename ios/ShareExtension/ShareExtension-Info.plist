@@ -21,10 +21,7 @@
       <key>NSExtensionAttributes</key>
       <dict>
         <key>NSExtensionActivationRule</key>
-        <dict>
-          <key>NSExtensionActivationSupportsFileWithMaxCount</key>
-          <integer>10</integer>
-        </dict>
+        <string>SUBQUERY(extensionItems, $item, SUBQUERY($item.attachments, $file, ANY $file.registeredTypeIdentifiers UTI-CONFORMS-TO &quot;org.qariah.no-shared-type&quot;).@count &gt;= 1).@count &gt;= 1</string>
         <key>NSExtensionJavaScriptPreprocessingFile</key>
         <string>ShareExtensionPreprocessor</string>
       </dict>

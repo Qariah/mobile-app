@@ -93,6 +93,7 @@ import {
 } from '@/services/diagnostics/qariahSentryOptions';
 import {whenColdStartDeepLinkKnown} from '@/services/diagnostics/deepLinkColdStartReplay';
 import {markMushafRestoreHandled} from '@/services/mushafRestoreSignal';
+import {isFeatureEnabled} from '@/config/featureFlags';
 import {QariahRootEffects} from '@/components/QariahRootEffects';
 import {bootMark} from '@/services/diagnostics/bootMarks'; // @ai Qariah
 import {useSplashRevealWatchdog} from '@/hooks/useSplashRevealWatchdog';
@@ -316,6 +317,9 @@ function RootLayout() {
   const {hasShareIntent, shareIntent, resetShareIntent} = useShareIntent({
     debug: __DEV__,
     resetOnBackground: true,
+    // Qariah (#2088): with uploads off, no screen lists an imported file, so
+    // a share that still arrives is ignored and the launch goes on as usual.
+    disabled: !isFeatureEnabled('userUploads'),
   });
 
   // Phones are portrait (mushaf.tsx allows landscape there); iPads turn

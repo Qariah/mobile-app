@@ -12,6 +12,7 @@ import {Platform} from 'react-native';
 import type * as ExpoNotifications from 'expo-notifications';
 import branding from '@/config/branding';
 import i18n from '@/i18n';
+import {shownNotificationTypes} from './shownTypes';
 import type {
   NotificationCandidate,
   NotificationPermissionStatus,
@@ -88,6 +89,14 @@ export const NOTIFICATION_CHANNELS: Record<
     ],
     defaultName: 'New follow-along', // #845
   },
+  goal_reminder: {
+    id: 'qariah-goal-reminder',
+    nameKeys: [
+      'qariah:notifications.channels.goalReminder',
+      'qariah:settings.notifications.goalReminder',
+    ],
+    defaultName: 'Goal reminders', // #1997
+  },
 };
 
 // The keys of this module are built at run time (the announcement id, the
@@ -143,9 +152,7 @@ export function ensureNotificationChannels(): Promise<boolean> {
   if (channelsReady) return channelsReady;
   const ready = (async () => {
     const Notifications = notificationsModule();
-    for (const type of Object.keys(
-      NOTIFICATION_CHANNELS,
-    ) as NotificationType[]) {
+    for (const type of shownNotificationTypes()) {
       await Notifications.setNotificationChannelAsync(
         NOTIFICATION_CHANNELS[type].id,
         {
@@ -168,17 +175,24 @@ export function ensureNotificationChannels(): Promise<boolean> {
  * Shows a notification of the app while the app is in the foreground: a
  * banner and a list entry, no sound, no badge. Without a handler,
  * `expo-notifications` shows nothing in the foreground. Once in each process.
+ *
+ * The goal reminder does not show then (#1997): the person has the app open
+ * already, and a banner would cover the page that they read.
  */
 let handlerInstalled = false;
 export function installNotificationHandler(): void {
   if (handlerInstalled) return;
   notificationsModule().setNotificationHandler({
-    handleNotification: async () => ({
-      shouldShowBanner: true,
-      shouldShowList: true,
-      shouldPlaySound: false,
-      shouldSetBadge: false,
-    }),
+    handleNotification: async notification => {
+      const show =
+        notification?.request?.content?.data?.type !== 'goal_reminder';
+      return {
+        shouldShowBanner: show,
+        shouldShowList: show,
+        shouldPlaySound: false,
+        shouldSetBadge: false,
+      };
+    },
   });
   handlerInstalled = true;
 }

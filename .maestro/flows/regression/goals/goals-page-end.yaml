@@ -1,0 +1,75 @@
+# @ai
+# GOL-07 (#1997): a page that needs a scroll counts only at its end.
+# In phone landscape the page is taller than the screen. The reader pill stays at 0 while the
+# top of the page shows, also after more than 15 s. It moves to 1 at the end of the page.
+# Run: maestro --device <id> test .maestro/flows/regression/goals/goals-page-end.yaml
+appId: com.qariah.app
+tags:
+  - regression
+  - goals
+---
+- launchApp:
+    clearState: true
+- setOrientation: PORTRAIT
+- runFlow: ../../../subflows/skip-onboarding.yaml
+
+# 1. The goal "Read 5 pages".
+- openLink: qariah://goals
+- tapOn:
+    text: 'Open'
+    optional: true
+- tapOn:
+    id: 'goals-empty-new'
+- extendedWaitUntil:
+    visible: 'Listen 20 minutes each day'
+    timeout: 10000
+- tapOn: 'Read'
+- extendedWaitUntil:
+    visible: 'Read 5 pages each day'
+    timeout: 5000
+- tapOn:
+    id: 'goal-sheet-save'
+- extendedWaitUntil:
+    visible:
+      id: 'goal-card-read-pages'
+    timeout: 10000
+
+# 2. Landscape, at the top of the page, for more than 15 s: no count.
+- openLink: qariah://mushaf/440
+# In the reader, not before: on an iPhone the Goals screen does not rotate.
+- setOrientation: LANDSCAPE_LEFT
+- tapOn:
+    text: 'Open'
+    optional: true
+- extendedWaitUntil:
+    visible:
+      id: 'goals-reader-pill'
+    timeout: 30000
+- extendedWaitUntil:
+    # Never true: this is a wait of 25 s that also proves "no count".
+    visible: '.*(1 of 5 pages|1.*/.*5 pages).*'
+    timeout: 25000
+    optional: true
+- assertVisible: '.*(0 of 5 pages|0.*/.*5 pages).*'
+- takeScreenshot: goals-page-end-01-top
+
+# 3. The end of the page: it counts at once, the 15 s are over.
+- repeat:
+    times: 9
+    commands:
+      - swipe:
+          start: '50%,70%'
+          end: '50%,20%'
+- takeScreenshot: goals-page-end-02-end
+# The swipes can hide the reader controls, and the pill with them (TECH_DEBT #439): read the
+# count on the Goals screen.
+- setOrientation: PORTRAIT
+- openLink: qariah://goals
+- tapOn:
+    text: 'Open'
+    optional: true
+- extendedWaitUntil:
+    visible: '.*1 of 5 pages today.*'
+    timeout: 15000
+- takeScreenshot: goals-page-end-03-goals
+- stopApp

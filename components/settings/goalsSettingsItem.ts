@@ -3,7 +3,7 @@
 // Settings list, the last row of the "Quran" section. `branding.settingsRouteNames`
 // routes it to app/(tabs)/(d.settings)/goals.tsx.
 import type {TFunction} from 'i18next';
-import {isQariahFeatureEnabled} from '@/config/qariahFeatureFlags';
+import {isGoalsOn} from '@/services/goals/goalsSwitch';
 import type {SettingsItem} from '@/components/settings/settingsItems';
 
 /** The `type` of the row and its route name. */
@@ -13,7 +13,7 @@ export const GOALS_SETTINGS_TYPE = 'goals';
 export function getGoalsSettingsItems(
   t: TFunction<['settings', 'common', 'qariah']>,
 ): SettingsItem[] {
-  if (!isQariahFeatureEnabled('goals')) return [];
+  if (!isGoalsOn()) return [];
   return [
     {
       title: t('qariah:goals.title'),

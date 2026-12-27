@@ -22,6 +22,7 @@ jest.mock('@/hooks/useTheme', () => ({
   useTheme: () => require('@/test-utils/whatsNewScreen').mockTheme,
 }));
 // The app reads the UI language once, at start.
+jest.mock('@/services/goals/goalsSwitch', () => ({isGoalsOn: () => true}));
 jest.mock('@/i18n/language', () => ({
   ...jest.requireActual<typeof LanguageModule>('@/i18n/language'),
   currentLanguage: 'ar',

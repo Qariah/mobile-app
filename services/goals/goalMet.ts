@@ -1,41 +1,38 @@
 // @ai-generated
 /**
- * The "Goal met" note: one toast for each goal, one time each day, and only
- * when the goal is met while the app is in front (critique.md, 25 and 35).
+ * The "Goal met" note: one toast for each goal, one time in each period (a
+ * day, a week or a number of days), and only when the goal is met while the app is in front (critique.md, 25 and 35).
  * A goal met with the screen off, or before this start, gets no late toast:
  * the card shows the met state.
  */
 import {AppState} from 'react-native';
 import i18n from 'i18next';
-import {goalName} from './goalText';
+import {goalName, goalSentence} from './goalText';
+import {isDaily} from './period';
 import {dayKey, progress} from './progress';
 import {useGoalsStore} from './store';
 import type {Goal} from './types';
 
 let unsubscribe: (() => void) | null = null;
 
-/** The ids of today's met goals that have no note yet. */
-export function newlyMetGoals(
-  goals: readonly Goal[],
-  today: string,
-  state: ReturnType<typeof useGoalsStore.getState>,
-): Goal[] {
-  const day = state.days[today];
-  if (!day) return [];
-  const done =
-    state.celebrated.day === today ? new Set(state.celebrated.goalIds) : null;
-  return goals.filter(g => !done?.has(g.id) && progress(g, day).met);
-}
-
 function check(showNote: boolean): void {
   const state = useGoalsStore.getState();
   const today = dayKey(new Date());
-  const met = newlyMetGoals(state.goals, today, state);
+  const met: Goal[] = [];
+  const periods: Record<string, string> = {};
+  for (const goal of state.goals) {
+    const now = progress(goal, state.days, today);
+    if (
+      now.met &&
+      now.window.phase === 'active' &&
+      state.metIn[goal.id] !== now.window.start
+    ) {
+      met.push(goal);
+      periods[goal.id] = now.window.start;
+    }
+  }
   if (met.length === 0) return;
-  state.markCelebrated(
-    today,
-    met.map(g => g.id),
-  );
+  state.markMet(periods);
   if (!showNote || AppState.currentState !== 'active' || readerOpen) return;
   // Two goals met in the same moment: one toast, for the first
   // (design-spec.md §7). The reader shows its pill instead.
@@ -45,7 +42,8 @@ function check(showNote: boolean): void {
     require('@/utils/toastUtils') as typeof import('@/utils/toastUtils');
   const {mediumHaptics} =
     require('@/utils/haptics') as typeof import('@/utils/haptics');
-  showToast(i18n.t('qariah:goals.met'), goalName(i18n.t, met[0]));
+  const words = isDaily(met[0]) ? goalName : goalSentence;
+  showToast(i18n.t('qariah:goals.met'), words(i18n.t, met[0]));
   mediumHaptics();
 }
 
@@ -60,6 +58,7 @@ export function setGoalsReaderOpen(open: boolean): void {
 export function startGoalMetWatcher(): void {
   if (unsubscribe) return;
   const begin = () => {
+    useGoalsStore.getState().removeGoneGoals();
     // The goals already met at this start get no note.
     check(false);
     unsubscribe = useGoalsStore.subscribe((state, prev) => {

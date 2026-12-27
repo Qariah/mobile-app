@@ -1,0 +1,47 @@
+# LST-10 — the reciter list of a surah: a rewayah filter applies to each recitation (#2084).
+# Ya-Sin (36): Meriem Ahmed has it in Warsh only, and another surah in Hafs. The "Asim" chip
+# used to keep her "Warsh" row, because one of her other recitations is Hafs.
+appId: com.qariah.app
+tags:
+  - regression
+  - search
+---
+- launchApp:
+    clearState: true
+- runFlow: ../../../subflows/skip-onboarding.yaml
+- openLink: qariah://reciter/browse?surahId=36
+# iOS asks before it opens the link
+- tapOn:
+    text: 'Open'
+    optional: true
+- extendedWaitUntil:
+    visible: '.*Ya-Sin.*'
+    timeout: 15000
+# the search keeps the list to one qariah, so her row is on screen
+- tapOn: 'Search qariahs.*'
+- inputText: 'Meriem Ahmed'
+- extendedWaitUntil:
+    visible: '1 recitation found.*'
+    timeout: 6000
+- assertVisible: 'Meriem Ahmed, Warsh.*'
+# Nafi' is the teacher of Warsh: her row stays
+- tapOn: "Nafi'"
+- assertVisible: 'Meriem Ahmed, Warsh.*'
+- tapOn: 'All'
+- swipe:
+    from:
+      text: 'Ibn Amir'
+    direction: LEFT
+# Asim is the teacher of Hafs: her row goes
+- tapOn: 'Asim'
+- extendedWaitUntil:
+    visible: '0 recitations found.*'
+    timeout: 6000
+- assertNotVisible: 'Meriem Ahmed, Warsh.*'
+# "Clear All" also clears the search: the whole list is back, with her row
+- tapOn: 'Clear All'
+- scrollUntilVisible:
+    element: 'Meriem Ahmed, Warsh.*'
+    direction: DOWN
+    timeout: 30000
+- assertNotVisible: '.*recitations? found.*'

@@ -66,3 +66,40 @@ describe('addKeyboardToAppDelegate', () => {
     ).toThrow(/IMPORT_ANCHOR/);
   });
 });
+
+// @ai Qariah #2036: the UIKit header gives `repeatBehavior` no availability, so
+// a bare call compiles, and it crashes every iPad below iOS 26.
+describe('KeyCommandCenter.swift', () => {
+  const swift = fs.readFileSync(
+    path.join(
+      __dirname,
+      '../../modules/bayaan-keyboard/ios/KeyCommandCenter.swift',
+    ),
+    'utf8',
+  );
+
+  it('sets repeatBehavior only inside an iOS 26 availability check', () => {
+    const uses = swift.match(/\.repeatBehavior\b/g) ?? [];
+    const guarded =
+      swift.match(
+        /if #available\(iOS 26(?:\.0)?, \*\) \{\s*key\.repeatBehavior\b/g,
+      ) ?? [];
+    expect(uses.length).toBeGreaterThan(0);
+    expect(guarded).toHaveLength(uses.length);
+  });
+
+  // #2065: below iOS 26 UIKit repeats every command while its key is held.
+  it('drops a repeat of a non-repeatable command below iOS 26', () => {
+    const perform = swift.match(/public func perform\([\s\S]*?\n {2}\}/)?.[0];
+    expect(perform).toMatch(
+      /if #unavailable\(iOS 26\.0\), !command\.repeatable, heldKey\.isRepeat\(of: command\.id\) \{ return \}\s*send\?\(command\.id\)/,
+    );
+  });
+
+  // GameController needs a moment to connect: without an early start, the
+  // first key held after a launch repeats once.
+  it('starts the held-key filter when JS attaches', () => {
+    const attach = swift.match(/func attach\([\s\S]*?\n {2}\}/)?.[0];
+    expect(attach).toContain('heldKey.start()');
+  });
+});

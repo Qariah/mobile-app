@@ -13,13 +13,14 @@ const normalize = (version: string): string =>
   semver.valid(semver.coerce(version)) ?? version;
 
 describe('data/changelog.json', () => {
-  it('starts with the 3.2.5 entry', () => {
+  it('starts with the 3.2.6 entry', () => {
     const [latest] = changelog;
-    expect(latest.version).toBe('3.2.5');
+    expect(latest.version).toBe('3.2.6');
     expect(latest.releaseDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(latest.title.length).toBeGreaterThan(0);
     expect(latest.highlights.length).toBeGreaterThanOrEqual(3);
-    expect(latest.highlights.length).toBeLessThanOrEqual(4);
+    // 5 since Goals joined 3.2.6 (#2127): four features and the feedback line.
+    expect(latest.highlights.length).toBeLessThanOrEqual(5);
     expect(latest.fullChangelog?.features?.length).toBeGreaterThan(0);
     expect(latest.fullChangelog?.improvements?.length).toBeGreaterThan(0);
     expect(latest.fullChangelog?.fixes?.length).toBeGreaterThan(0);

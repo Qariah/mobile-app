@@ -10,6 +10,7 @@ import {
   changelogVersionKey,
   getChangelogTables,
 } from '@/i18n/qariahChangelog';
+import {rtlParagraph} from '@/i18n/qariahBidi';
 
 export const latestChangelog = (changelogData as ChangelogEntry[])[0];
 
@@ -37,8 +38,8 @@ const arabic = getChangelogTables().ar ?? {};
 export const englishShown = shownOnScreen(latestChangelog).map(
   ([, english]) => english,
 );
-export const arabicShown = shownOnScreen(latestChangelog).map(
-  ([key]) => arabic[key] ?? '',
+export const arabicShown = shownOnScreen(latestChangelog).map(([key]) =>
+  rtlParagraph(arabic[key] ?? ''),
 );
 
 /** The theme that the screen and ChangelogContent read. */

@@ -1,0 +1,149 @@
+# @ai
+# MSH-14 (#2082, #2083): the Continue Reading cards on the Mushaf tab.
+# #2082: page 440 ends Fatir and starts Ya-Sin, page 293 ends Al-Isra and starts Al-Kahf.
+#   The card names the surah that the reader named.
+# #2083: ten or more pages of one surah (Ali 'Imran, pages 50-76) keep the cards of the other surahs.
+# Run: maestro --device <id> test .maestro/flows/regression/mushaf/continue-reading-cards.yaml
+appId: com.qariah.app
+tags:
+  - regression
+  - mushaf
+---
+- launchApp:
+    clearState: true
+- runFlow: ../../../subflows/skip-onboarding.yaml
+- tapOn: 'Mushaf'
+
+# The surah list below the cards shows Al-Fatihah to Al-Anfal, so 'Ya-Sin', 'Fatir' and
+# 'Al-Kahf' can only be on a card.
+
+# 1. Al-Kahf, then Ya-Sin: the first card says Ya-Sin.
+- openLink: qariah://quran/18
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn:
+          text: 'Open'
+          optional: true
+- extendedWaitUntil:
+    visible:
+      id: 'mushaf-page-293'
+    timeout: 30000
+- tapOn: 'Back'
+- extendedWaitUntil:
+    visible:
+      id: 'recent-reading-carousel'
+    timeout: 15000
+- openLink: qariah://quran/36
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn:
+          text: 'Open'
+          optional: true
+- extendedWaitUntil:
+    visible:
+      id: 'mushaf-page-440'
+    timeout: 30000
+- tapOn: 'Back'
+- extendedWaitUntil:
+    visible:
+      id: 'recent-reading-carousel'
+    timeout: 15000
+- waitForAnimationToEnd
+- takeScreenshot: continue-reading-01-ya-sin
+- assertVisible: 'CONTINUE READING.*Ya-Sin.*'
+- assertNotVisible: '.*Fatir.*'
+
+# 2. Eleven page turns in Ali 'Imran. From page 60, both swipe directions stay in the surah.
+- openLink: qariah://mushaf/60
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn:
+          text: 'Open'
+          optional: true
+- extendedWaitUntil:
+    visible:
+      id: 'mushaf-page-60'
+    timeout: 30000
+- repeat:
+    times: 11
+    commands:
+      - swipe:
+          start: '15%,50%'
+          end: '85%,50%'
+      - waitForAnimationToEnd:
+          timeout: 2000
+- takeScreenshot: continue-reading-02-reader
+- tapOn: 'Back'
+- extendedWaitUntil:
+    visible:
+      id: 'recent-reading-carousel'
+    timeout: 15000
+- waitForAnimationToEnd
+- takeScreenshot: continue-reading-03-first-card
+- assertVisible: "CONTINUE READING.*Ali 'Imran.*"
+# The next cards: Ya-Sin, then Al-Kahf.
+- swipe:
+    from:
+      id: 'recent-reading-carousel'
+    direction: LEFT
+- waitForAnimationToEnd
+- takeScreenshot: continue-reading-04-second-card
+- assertVisible: '.*Ya-Sin.*'
+- swipe:
+    from:
+      id: 'recent-reading-carousel'
+    direction: LEFT
+- waitForAnimationToEnd
+- takeScreenshot: continue-reading-05-third-card
+- assertVisible: '.*Al-Kahf.*'
+
+# 3. Al-Ikhlas and An-Nas share page 604: the older card opens its own surah.
+- openLink: qariah://quran/112
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn:
+          text: 'Open'
+          optional: true
+- extendedWaitUntil:
+    visible:
+      id: 'mushaf-page-604'
+    timeout: 30000
+- tapOn: 'Back'
+- openLink: qariah://quran/114
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn:
+          text: 'Open'
+          optional: true
+- extendedWaitUntil:
+    visible: 'An-Nas'
+    timeout: 30000
+- tapOn: 'Back'
+- extendedWaitUntil:
+    visible:
+      id: 'recent-reading-carousel'
+    timeout: 15000
+# The row keeps its scroll position (the third card): the second card is one swipe back.
+- swipe:
+    from:
+      id: 'recent-reading-carousel'
+    direction: RIGHT
+- waitForAnimationToEnd
+- takeScreenshot: continue-reading-06-two-of-604
+- tapOn: '.*Al-Ikhlas.*'
+- extendedWaitUntil:
+    visible:
+      id: 'mushaf-page-604'
+    timeout: 30000
+- takeScreenshot: continue-reading-07-al-ikhlas
+- assertVisible: '.*Al-Ikhlas.*'

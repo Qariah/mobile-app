@@ -62,8 +62,10 @@ import {useVerseAnnotationsStore} from '@/store/verseAnnotationsStore';
 import {
   _resetAccountCheckStateForTests,
   ensureAccountVerified,
+  getAccountSwitchCount,
   isAccountLinkedNote,
   markAccountCheckPending,
+  watchForNewSignIn,
 } from '../accountCleanup';
 
 const HASH_A = 'h(qf-account:sub-a)';
@@ -360,6 +362,31 @@ describe('M4 — the open-check marker (re-review hardenings)', () => {
     expect(resultA).toMatchObject({kind: 'error', stage: 'superseded'});
     expect(await AsyncStorage.getItem(ACCOUNT_KEY)).toBe(HASH_B);
     expect(await AsyncStorage.getItem(PENDING_KEY)).toBeNull();
+  });
+
+  // #1940: AuthContext opens the check before the browser sheet and again when
+  // the new tokens are stored.
+  it('B gets its own check when a check for A closed during the sign-in', async () => {
+    await seedAccountA();
+    await markAccountCheckPending(); // B's sign-in starts
+    signedInAs('sub-a'); // the sheet is open: A's token still works
+    expect(await ensureAccountVerified()).toMatchObject({
+      accountHash: HASH_A,
+      change: 'same',
+    });
+
+    signedInAs('sub-b');
+    const newSignIn = watchForNewSignIn();
+    expect(newSignIn()).toBe(false);
+    expect(getAccountSwitchCount()).toBe(0);
+    await markAccountCheckPending(); // B's tokens are stored
+    expect(newSignIn()).toBe(true);
+    const result = await ensureAccountVerified();
+
+    expect(result).toMatchObject({accountHash: HASH_B, change: 'switched'});
+    expect(mockNotes.map(n => n.id).sort()).toEqual(['local', 'pending']);
+    expect(mockClearAccountSyncState).toHaveBeenCalledTimes(1);
+    expect(getAccountSwitchCount()).toBe(1);
   });
 
   // TECH_DEBT #250: a sign-in that starts while the close reads the marker.

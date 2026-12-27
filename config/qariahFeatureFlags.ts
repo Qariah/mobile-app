@@ -222,21 +222,25 @@ export const qariahFeatureFlags = {
   // ───────── Goals MVP (work order #1839) — planning/ux/gamified-goals/ ─────────
 
   /**
-   * Daily listen and read goals: the counters (services/goals/trackers.ts),
+   * Listen and read goals: the counters (services/goals/trackers.ts),
    * the Today card on the Listen tab, the Goals screen and the Settings row.
    * Off: no counter runs and no goals UI shows; the stored goals stay.
    *
-   * On only in an internal-beta build (owner, 2026-12-20: soak Goals in the
-   * internal beta until Omar replies `go goals`). The Auditor marks a
-   * public-beta candidate that shows Goals NOT READY. To ship Goals to the
-   * public beta, set `true` here in a separate PR after `go goals`.
+   * This is the hard off only. Goals also needs the PostHog flag
+   * `goals_enabled`, which is on for the public beta and off in production
+   * (owner, 2026-12-27, #2168). Never read this flag directly: call
+   * `isGoalsOn()` (services/goals/goalsSwitch.ts).
    */
-  goals: isInternalBetaBuild(), // internal beta — off in the public beta and production
+  goals: true, // Qariah feature — also needs the PostHog flag `goals_enabled`
 
   /**
    * Sends read activity to Quran Foundation (POST activity-days) for a
-   * signed-in person (services/goals/sync.ts). Needs `goals`. The same
-   * internal-beta switch as `goals`.
+   * signed-in person (services/goals/sync.ts). Needs `goals`.
+   *
+   * On only in an internal-beta build: Quran Foundation reviews the design of
+   * the sync before it reaches a public build. The Auditor marks a public-beta
+   * candidate that shows the sync row NOT READY (GOL-04). Read it with
+   * `isGoalsSyncOn()` (services/goals/goalsSwitch.ts).
    */
   goalsSync: isInternalBetaBuild(), // internal beta — off in the public beta and production
 } as const;

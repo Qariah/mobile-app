@@ -25,6 +25,7 @@ import {moderateScale} from '@/utils/scale';
 import {computeGridLayout} from '@/utils/gridLayout';
 import {flipX, latinLetterSpacing} from '@/utils/rtl';
 import {surahGlyphMap} from '@/utils/surahGlyphMap';
+import {surahGlyphBox} from '@/utils/surahGlyphBox'; // @ai
 import {SurahItem} from '@/components/SurahItem';
 import {ReciterImage} from '@/components/ReciterImage';
 import type {Surah} from '@/data/surahData';
@@ -660,7 +661,11 @@ function TopResultCard({
           {width: artSize, height: artSize, borderRadius: artSize * 0.18},
         ]}>
         <Text
-          style={[styles.surahArtGlyph, {fontSize: artSize * 0.36}]}
+          style={[
+            styles.surahArtGlyph,
+            {fontSize: artSize * 0.36},
+            surahGlyphBox(artSize * 0.36), // @ai
+          ]}
           numberOfLines={1}
           adjustsFontSizeToFit>
           {surahGlyphMap[surah.id]}

@@ -63,6 +63,7 @@ import {useMushafVerseSelectionStore} from '@/store/mushafVerseSelectionStore';
 import {selectedRowKeys} from './selectedRowKeys';
 import {appLayoutDirection} from '@/utils/rtl';
 import {screenTreeIsRTL, sideInsetsFor} from '../readerSideInsets'; // @ai Qariah (TECH_DEBT #386)
+import {useScrolledPageEnd} from '@/components/goals/usePageEnd'; // @ai Qariah #1997
 
 // @ai #918: the verse tick, held while the app is in the background.
 const selectForegroundVerseKey = foregroundHoldOf(useMushafPlayerStore)(
@@ -117,6 +118,8 @@ const ReadingPageView: React.FC<ReadingPageViewProps> = ({
   const insets = useSafeAreaInsets();
   const scrollViewRef = useRef<ScrollViewInstance>(null);
   const verseOffsetsRef = useRef<Map<string, number>>(new Map());
+  // @ai Qariah #1997: the read goals wait for the end of the page.
+  const pageEnd = useScrolledPageEnd(pageNumber, PAGE_PADDING_BOTTOM / 2);
 
   // Settings subscriptions
   const showTranslation = useMushafSettingsStore(s => s.showTranslation);
@@ -618,6 +621,7 @@ const ReadingPageView: React.FC<ReadingPageViewProps> = ({
                 paddingBottom: PAGE_PADDING_BOTTOM - insets.top,
               }}
               onScrollBeginDrag={handleScrollBeginDrag} // @ai
+              {...pageEnd} // @ai Qariah #1997
               showsVerticalScrollIndicator={false}
               nestedScrollEnabled>
               {scrollContent}
@@ -648,6 +652,7 @@ const ReadingPageView: React.FC<ReadingPageViewProps> = ({
               : null),
           }}
           onScrollBeginDrag={handleScrollBeginDrag} // @ai
+          {...pageEnd} // @ai Qariah #1997
           showsVerticalScrollIndicator={false}
           nestedScrollEnabled>
           {scrollContent}

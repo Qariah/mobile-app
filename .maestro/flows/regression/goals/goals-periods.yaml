@@ -1,0 +1,148 @@
+# @ai
+# GOL-10 (#2076): weekly, custom and Ramadan goals, signed out, on a clean install.
+#  1. A weekly goal: the presets of a week, the start day on the calendar, the card with the
+#     time left and the on-track line.
+#  2. A custom goal: the length, Repeat, then a start in the future: "Starts on ...".
+#  3. The Ramadan button, only when it shows (from 90 days before Ramadan to its last day).
+#  4. The sheet of a goal from an earlier step opens with its own values; Delete goal works.
+# Run: maestro --device <id> test .maestro/flows/regression/goals/goals-periods.yaml
+appId: com.qariah.app
+tags:
+  - regression
+  - goals
+---
+- launchApp:
+    clearState: true
+- runFlow: ../../../subflows/skip-onboarding.yaml
+- openLink: qariah://goals
+- tapOn:
+    text: 'Open'
+    optional: true
+
+# 1. A weekly goal that starts today.
+- tapOn:
+    id: 'goals-empty-new'
+- extendedWaitUntil:
+    visible: 'Listen 20 minutes each day'
+    timeout: 10000
+- tapOn: 'Weekly'
+- extendedWaitUntil:
+    visible: 'Listen .* minutes each week'
+    timeout: 5000
+- tapOn:
+    id: 'goal-preset-180'
+- assertVisible: 'Listen 180 minutes each week'
+- assertVisible: 'Each week runs from .*'
+- takeScreenshot: goals-periods-01-weekly-sheet
+- tapOn:
+    id: 'goal-sheet-starts'
+- extendedWaitUntil:
+    visible:
+      id: 'goal-calendar'
+    timeout: 5000
+- takeScreenshot: goals-periods-02-calendar
+- tapOn:
+    id: 'goal-date-done'
+- extendedWaitUntil:
+    visible:
+      id: 'goal-sheet-save'
+    timeout: 5000
+- tapOn:
+    id: 'goal-sheet-save'
+- extendedWaitUntil:
+    visible:
+      id: 'goal-card-listen-minutes-weekly'
+    timeout: 10000
+- assertVisible: '.*7 days left.*more today to be on track.*'
+- takeScreenshot: goals-periods-03-weekly-card
+
+# 2. A custom reading goal that starts next month.
+- tapOn:
+    id: 'goals-new'
+- extendedWaitUntil:
+    visible:
+      id: 'goal-sheet-save'
+    timeout: 10000
+- tapOn: 'Read'
+- tapOn: 'Custom'
+- extendedWaitUntil:
+    visible: 'Read .* in 30 days'
+    timeout: 5000
+- tapOn:
+    id: 'goal-sheet-repeat'
+- extendedWaitUntil:
+    visible: 'Read .* every 30 days'
+    timeout: 5000
+- assertVisible: '.*Starts again every 30 days.*'
+- takeScreenshot: goals-periods-04-custom-repeat
+- tapOn:
+    id: 'goal-sheet-repeat'
+- tapOn:
+    id: 'goal-sheet-starts'
+- tapOn:
+    id: 'goal-month-next'
+- tapOn:
+    id: 'goal-day-.*-15'
+- tapOn:
+    id: 'goal-date-done'
+- extendedWaitUntil:
+    visible: '.*Ends on .*'
+    timeout: 5000
+- tapOn:
+    id: 'goal-sheet-save'
+- extendedWaitUntil:
+    visible:
+      id: 'goal-card-read-pages-custom'
+    timeout: 10000
+- assertVisible: '.*Starts on .*'
+- takeScreenshot: goals-periods-05-future-card
+
+# 3. The Ramadan button.
+- tapOn:
+    id: 'goals-new'
+- extendedWaitUntil:
+    visible:
+      id: 'goal-sheet-save'
+    timeout: 10000
+- tapOn: 'Custom'
+- runFlow:
+    when:
+      visible:
+        id: 'goal-sheet-ramadan'
+    commands:
+      - tapOn:
+          id: 'goal-sheet-ramadan'
+      - extendedWaitUntil:
+          visible: '.* in Ramadan'
+          timeout: 5000
+      - assertVisible: '.*The first day of Ramadan can differ where you are.*'
+      - takeScreenshot: goals-periods-06-ramadan
+      - tapOn:
+          id: 'goal-sheet-save'
+      - extendedWaitUntil:
+          visible: 'You have 3 goals.*'
+          timeout: 10000
+- takeScreenshot: goals-periods-07-goals
+
+# 4. The weekly goal opens with its own values, and goes.
+- scrollUntilVisible:
+    element:
+      id: 'goal-card-listen-minutes-weekly'
+    direction: UP
+    timeout: 10000
+- tapOn:
+    id: 'goal-card-listen-minutes-weekly'
+- extendedWaitUntil:
+    visible: 'Listen 180 minutes each week'
+    timeout: 10000
+- scrollUntilVisible:
+    element:
+      id: 'goal-sheet-delete'
+    timeout: 10000
+- tapOn:
+    id: 'goal-sheet-delete'
+- extendedWaitUntil:
+    notVisible:
+      id: 'goal-card-listen-minutes-weekly'
+    timeout: 10000
+- stopApp

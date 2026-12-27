@@ -8,9 +8,15 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const mockEnsureAccountVerified = jest.fn();
+let mockSignIns = 0;
 
 jest.mock('../accountCleanup', () => ({
   ensureAccountVerified: () => mockEnsureAccountVerified(),
+  // As the real one: true after a sign-in that is newer than the call.
+  watchForNewSignIn: () => {
+    const start = mockSignIns;
+    return () => mockSignIns !== start;
+  },
 }));
 
 const mockListNotes = jest.fn();
@@ -141,5 +147,46 @@ describe('a QF notes listing with more than one page', () => {
 
     expect(result).toEqual({kind: 'empty'});
     expect(await AsyncStorage.getItem(`${FLAG}:hash-a`)).not.toBeNull();
+  });
+});
+
+describe('#1940 — a new sign-in during the restore', () => {
+  it('inserts no note and sets no flag after it', async () => {
+    await asAccount('hash-a');
+    mockListNotes.mockImplementation(async () => {
+      mockSignIns += 1;
+      return [{id: 'qf-1', body: 'one', ranges: ['2:255-2:255']}];
+    });
+
+    const result = await restoreQfNotesOnce();
+
+    expect(result).toMatchObject({kind: 'error'});
+    expect(mockNextId).toBe(0);
+    expect(await AsyncStorage.getItem(`${FLAG}:hash-a`)).toBeNull();
+  });
+
+  it('starts its own restore for the next account', async () => {
+    await asAccount('hash-a');
+    let releaseA!: (notes: unknown[]) => void;
+    mockListNotes.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          releaseA = resolve;
+        }),
+    );
+    const restoreA = restoreQfNotesOnce();
+    for (let i = 0; i < 50 && !releaseA; i++) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+
+    mockSignIns += 1; // B signs in while A's listing is open
+    await asAccount('hash-b');
+    expect(await restoreQfNotesOnce()).toEqual({kind: 'restored', count: 2});
+
+    releaseA([{id: 'qf-a', body: 'a', ranges: ['1:1-1:1']}]);
+    expect(await restoreA).toMatchObject({kind: 'error'});
+    expect(mockNextId).toBe(2);
+    expect(await AsyncStorage.getItem(`${FLAG}:hash-a`)).toBeNull();
+    expect(await AsyncStorage.getItem(`${FLAG}:hash-b`)).not.toBeNull();
   });
 });

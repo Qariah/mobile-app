@@ -15,6 +15,22 @@ describe('withQariahAndroidShortcuts', () => {
     }
   });
 
+  // TECH_DEBT #305: the launcher reads the labels in the device language.
+  it('has an Arabic label for each English label', () => {
+    const files = plugin.renderResources(OPTIONS);
+    const names = xml => xml.match(/name="\w+"/g);
+    const en = files[path.join('values', 'qariah_shortcuts.xml')];
+    const ar = files[path.join('values-b+ar', 'qariah_shortcuts.xml')];
+    expect(names(ar)).toEqual(names(en));
+    for (const [, label] of ar.matchAll(/<string [^>]*>([^<]*)</g)) {
+      expect(label).toMatch(/^[\u0600-\u06FF ]+$/);
+    }
+  });
+
+  it('rejects a missing label', () => {
+    expect(() => plugin.renderLabelsXml({})).toThrow(/bad label/);
+  });
+
   it('each shortcut opens its link route in the main activity', () => {
     const xml =
       plugin.renderResources(OPTIONS)[path.join('xml', 'qariah_shortcuts.xml')];

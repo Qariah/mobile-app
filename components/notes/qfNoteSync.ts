@@ -15,14 +15,11 @@
  * failure never blocks a sheet.
  */
 import type {VerseNote} from '@/types/verse-annotations';
-import {verseAnnotationService} from '@/services/verse-annotations/VerseAnnotationService';
 import {
-  pushEditOfUnlinkedNoteToQf,
   pushLocalNoteToQf,
-  setNotePublishState,
+  pushNoteEdit,
   syncDeleteToQf,
 } from '@/services/userState/notesSync';
-import * as qfNotes from '@/services/userState/notes';
 import {syncQfPostsToLocal} from '@/services/userState/postsRestore';
 import {
   trackVerseNoteDeleted,
@@ -59,8 +56,8 @@ export function pushNewNoteToQf(
  * the sheet closes at once: QF's publish and update endpoints can take 15-20
  * seconds (Sprint 21 round-5.4).
  *
- * - A note with a QF note: update the QF body when the text changed, then set
- *   the publish state.
+ * - A note with a QF note: when the text changed, edit its public post and its
+ *   QF note. Then set the publish state.
  * - A note without one: a note made before sign-in, or a reflection from the
  *   posts pull (H3, TECH_DEBT #244). The helper edits the existing public
  *   post instead of making a second one.
@@ -69,39 +66,13 @@ export function pushNewNoteToQf(
  */
 export function pushNoteEditToQf(
   before: VerseNote | null,
-  noteId: string,
-  content: string,
   {signedIn, publish}: QfSaveState,
 ): void {
   if (!signedIn || !before) return;
-  const qfNoteId = before.qfNoteId;
-  if (qfNoteId) {
-    (async () => {
-      try {
-        if (before.content !== content) {
-          await qfNotes.updateNote(qfNoteId, {body: content});
-        }
-        await setNotePublishState({...before, content}, publish);
-      } catch (err) {
-        if (__DEV__)
-          console.warn(
-            '[VerseNoteSheet] QF body update or publish toggle failed',
-            err,
-          );
-      }
-    })();
-    return;
-  }
-  (async () => {
-    try {
-      const refreshed = await verseAnnotationService.getNoteById(noteId);
-      if (refreshed) {
-        await pushEditOfUnlinkedNoteToQf(before, refreshed, {publish});
-      }
-    } catch (err) {
-      if (__DEV__) console.warn('[VerseNoteSheet] late QF push failed', err);
-    }
-  })();
+  // @ai #2078, #2090: `pushNoteEdit` reads the row again and picks the flow.
+  pushNoteEdit(before, {publish}).catch(err => {
+    if (__DEV__) console.warn('[VerseNoteSheet] QF edit sync failed', err);
+  });
 }
 
 /**

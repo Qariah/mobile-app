@@ -5,9 +5,9 @@
  * app/(tabs)/(a.home)/goals.tsx (the Today card on the Listen tab), so each
  * entry goes back to its own tab.
  */
-import React, {useCallback, useMemo, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Pressable, ScrollView, Text, View} from 'react-native';
-import {Stack, useFocusEffect} from 'expo-router';
+import {Stack, useFocusEffect, useLocalSearchParams} from 'expo-router';
 import {Feather} from '@expo/vector-icons';
 import {GlassView} from 'expo-glass-effect';
 import Color from 'color';
@@ -17,41 +17,23 @@ import {useTheme} from '@/hooks/useTheme';
 import {useBottomInset} from '@/hooks/useBottomInset';
 import {USE_GLASS, useGlassColorScheme} from '@/hooks/useGlassProps';
 import type {Theme} from '@/utils/themeUtils';
-import {flipX} from '@/utils/rtl';
-import {currentLanguage} from '@/i18n/language';
 import {Button} from '@/components/Button';
-import {isQariahFeatureEnabled} from '@/config/qariahFeatureFlags';
-import {useGoalsStore, MAX_GOALS} from '@/services/goals/store';
-import {daysInARow, lastSevenDays} from '@/services/goals/progress';
+import {isGoalsSyncOn} from '@/services/goals/goalsSwitch';
+import {useNotificationsHoldout} from '@/components/settings/notificationsSettingsItem';
+import {MAX_GOALS, openGoals, useGoalsStore} from '@/services/goals/store';
+import {hasRamadanGoal, ramadanForButton} from '@/services/goals/ramadan';
 import {useGoalsLiveStore} from '@/services/goals/liveState';
 import {requestGoalsSync} from '@/services/goals/syncRunner';
-import {
-  APP_NAME,
-  formatGoalNumber,
-  goalName,
-  goalSentence,
-  shortAmount,
-} from '@/services/goals/goalText';
-import {GoalProgressBar} from './GoalProgressBar';
+import {APP_NAME, formatGoalNumber} from '@/services/goals/goalText';
+import {goalButton} from './goalButton';
+import {GoalCard} from './GoalCard';
 import {GoalSheet, type GoalSheetHandle} from './GoalSheet';
+import {GoalsReminderRow} from './GoalsReminderRow';
 import {GoalsSyncRow, GoalsSyncSheet} from './GoalsSync';
 import {useGoalsHydrated} from './GoalsTodayCard';
 import {useGoalsToday} from './useGoalsToday';
 
-const FALLBACK_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
-
-/** The narrow weekday letter in the app language (0 = Sunday). */
-function weekdayLetter(weekday: number): string {
-  try {
-    // 2026-01-04 is a Sunday.
-    const date = new Date(2026, 0, 4 + weekday, 12);
-    return new Intl.DateTimeFormat(currentLanguage, {weekday: 'narrow'}).format(
-      date,
-    );
-  } catch {
-    return FALLBACK_LETTERS[weekday] ?? '';
-  }
-}
+const SHEET_AFTER_PUSH_MS = 500;
 
 export function GoalsScreen() {
   const {theme} = useTheme();
@@ -66,44 +48,48 @@ export function GoalsScreen() {
   const listenTimings = useGoalsLiveStore(s => s.listenTimings);
   const sheet = useRef<GoalSheetHandle>(null);
   const [syncOpen, setSyncOpen] = useState(false);
-  const syncOn = isQariahFeatureEnabled('goalsSync');
+  const syncOn = isGoalsSyncOn();
+  const holdout = useNotificationsHoldout();
 
   useFocusEffect(
     useCallback(() => {
+      useGoalsStore.getState().removeGoneGoals();
       if (syncOn) void requestGoalsSync();
     }, [syncOn]),
   );
 
-  const week = useMemo(
-    // `today` changes the window when the day changes.
-    () => lastSevenDays(goals, days, new Date()),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [goals, days, today],
-  );
-  const run = useMemo(
-    () => daysInARow(goals, days, new Date()),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [goals, days, today],
-  );
-  const metDays = week.filter(d => d.met).length;
+  // The tap on a Ramadan notice (tapRouter.ts) opens the sheet, one time.
+  const {ramadan: fromNotice} = useLocalSearchParams<{ramadan?: string}>();
+  const invited = useRef(false);
+  useEffect(() => {
+    if (!hydrated || !fromNotice || invited.current) return;
+    invited.current = true;
+    const ramadan = ramadanForButton(today);
+    if (
+      !ramadan ||
+      hasRamadanGoal(goals, ramadan) ||
+      openGoals(goals, today).length >= MAX_GOALS
+    ) {
+      return;
+    }
+    // After the push of the screen: iOS drops a sheet that opens during it.
+    setTimeout(() => sheet.current?.openRamadan(ramadan), SHEET_AFTER_PUSH_MS);
+  }, [fromNotice, goals, hydrated, today]);
 
-  const renderCard = (children: React.ReactNode, style?: object) =>
+  const renderCard = (children: React.ReactNode) =>
     USE_GLASS ? (
       <GlassView
-        style={[styles.card, style]}
+        style={styles.card}
         glassEffectStyle="regular"
         colorScheme={glassColorScheme}>
         {children}
       </GlassView>
     ) : (
-      <View style={[styles.card, style]}>{children}</View>
+      <View style={styles.card}>{children}</View>
     );
 
   const syncRow = syncOn
-    ? renderCard(
-        <GoalsSyncRow onPress={() => setSyncOpen(true)} />,
-        styles.syncCard,
-      )
+    ? renderCard(<GoalsSyncRow onPress={() => setSyncOpen(true)} />)
     : null;
 
   const header = (
@@ -176,68 +162,21 @@ export function GoalsScreen() {
           </View>
         ) : (
           <>
-            {items.map(({goal, progress}) => {
-              const value = formatGoalNumber(progress.value);
-              const target = shortAmount(t, goal.unit, goal.target);
-              const showNoTimings =
-                goal.activity === 'listen' &&
-                goal.unit === 'ayahs' &&
-                listenTimings === 'no';
-              return (
-                <Pressable
-                  key={goal.id}
-                  onPress={() => sheet.current?.open(goal)}
-                  accessibilityRole="button"
-                  accessibilityLabel={t(
-                    progress.met
-                      ? 'goals.a11y.goalCardMet'
-                      : 'goals.a11y.goalCard',
-                    {goal: goalName(t, goal), value, target},
-                  )}
-                  accessibilityHint={t('goals.a11y.editHint')}
-                  style={({pressed}) => [
-                    styles.goalCard,
-                    pressed && styles.pressed,
-                  ]}
-                  testID={`goal-card-${goal.activity}-${goal.unit}`}>
-                  <View style={styles.goalRow}>
-                    <Feather
-                      name={
-                        goal.activity === 'listen' ? 'headphones' : 'book-open'
-                      }
-                      size={moderateScale(18)}
-                      color={Color(theme.colors.text).alpha(0.7).toString()}
-                    />
-                    <Text style={styles.goalTitle} numberOfLines={1}>
-                      {goalSentence(t, goal)}
-                    </Text>
-                    {progress.met ? (
-                      <View style={styles.badge}>
-                        <Feather
-                          name="check"
-                          size={moderateScale(12)}
-                          color={theme.colors.text}
-                        />
-                        <Text style={styles.badgeText}>{t('goals.met')}</Text>
-                      </View>
-                    ) : null}
-                    <View style={styles.spacer} />
-                    <Feather
-                      name="chevron-right"
-                      size={moderateScale(16)}
-                      color={Color(theme.colors.text).alpha(0.55).toString()}
-                      style={flipX}
-                    />
-                  </View>
-                  <GoalProgressBar ratio={progress.ratio} />
-                  <Text style={styles.caption} numberOfLines={2}>
-                    {t('goals.progress', {value, target})}
-                    {showNoTimings ? ` · ${t('goals.noTimings')}` : ''}
-                  </Text>
-                </Pressable>
-              );
-            })}
-            {goals.length < MAX_GOALS ? (
+            {items.map(item => (
+              <GoalCard
+                key={item.goal.id}
+                item={item}
+                days={days}
+                today={today}
+                noTimings={
+                  item.goal.activity === 'listen' &&
+                  item.goal.unit === 'ayahs' &&
+                  listenTimings === 'no'
+                }
+                onPress={() => sheet.current?.open(item.goal)}
+              />
+            ))}
+            {openGoals(goals, today).length < MAX_GOALS ? (
               <Pressable
                 onPress={() => sheet.current?.open()}
                 accessibilityRole="button"
@@ -258,52 +197,7 @@ export function GoalsScreen() {
                 {t('goals.limit', {num: formatGoalNumber(MAX_GOALS)})}
               </Text>
             )}
-            {renderCard(
-              <View style={styles.weekInner}>
-                <Text style={styles.label}>{t('goals.week.title')}</Text>
-                <View
-                  style={styles.weekRow}
-                  accessible
-                  accessibilityRole="image"
-                  accessibilityLabel={t('goals.week.daysMet', {
-                    num: formatGoalNumber(metDays),
-                  })}>
-                  {week.map(day => (
-                    <View key={day.day} style={styles.dayCol}>
-                      <View
-                        style={[
-                          styles.dayCircle,
-                          day.met
-                            ? styles.dayMet
-                            : day.isToday
-                              ? styles.dayToday
-                              : styles.dayMissed,
-                        ]}>
-                        {day.met ? (
-                          <Feather
-                            name="check"
-                            size={moderateScale(14)}
-                            color={theme.colors.background}
-                          />
-                        ) : null}
-                      </View>
-                      <Text
-                        style={[
-                          styles.caption,
-                          day.isToday && styles.todayLetter,
-                        ]}>
-                        {weekdayLetter(day.weekday)}
-                      </Text>
-                    </View>
-                  ))}
-                </View>
-                <Text style={styles.label}>
-                  {t('goals.week.daysMet', {num: formatGoalNumber(metDays)})}
-                  {run >= 2 ? ` · ${t('goals.week.run', {count: run})}` : ''}
-                </Text>
-                <Text style={styles.caption}>{t('goals.week.rule')}</Text>
-              </View>,
-            )}
+            {holdout ? null : renderCard(<GoalsReminderRow />)}
           </>
         )}
         {syncRow}
@@ -336,48 +230,8 @@ const createStyles = (theme: Theme) =>
         ? undefined
         : Color(theme.colors.text).alpha(0.06).toString(),
     },
-    syncCard: {marginTop: moderateScale(6)},
-    goalCard: {
-      minHeight: moderateScale(80),
-      paddingVertical: moderateScale(12),
-      paddingHorizontal: moderateScale(14),
-      borderRadius: moderateScale(14),
-      backgroundColor: Color(theme.colors.text).alpha(0.04).toString(),
-      borderWidth: 1,
-      borderColor: Color(theme.colors.text).alpha(0.06).toString(),
-      gap: moderateScale(8),
-    },
     pressed: {
       backgroundColor: Color(theme.colors.text).alpha(0.06).toString(),
-    },
-    goalRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: moderateScale(10),
-    },
-    goalTitle: {
-      flexShrink: 1,
-      fontSize: moderateScale(14),
-      lineHeight: moderateScale(18),
-      fontFamily: theme.fonts.semiBold,
-      color: theme.colors.text,
-      textAlign: 'left',
-    },
-    spacer: {flex: 1},
-    badge: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: moderateScale(4),
-      paddingHorizontal: moderateScale(6),
-      paddingVertical: moderateScale(2),
-      borderRadius: moderateScale(6),
-      backgroundColor: Color(theme.colors.text).alpha(0.06).toString(),
-    },
-    badgeText: {
-      fontSize: moderateScale(12),
-      lineHeight: moderateScale(16),
-      fontFamily: theme.fonts.medium,
-      color: theme.colors.text,
     },
     label: {
       fontSize: moderateScale(14),
@@ -405,31 +259,6 @@ const createStyles = (theme: Theme) =>
       justifyContent: 'center',
       gap: moderateScale(8),
     },
-    weekInner: {
-      paddingVertical: moderateScale(12),
-      paddingHorizontal: moderateScale(14),
-      gap: moderateScale(10),
-    },
-    weekRow: {flexDirection: 'row'},
-    dayCol: {flex: 1, alignItems: 'center', gap: moderateScale(6)},
-    dayCircle: {
-      width: moderateScale(24),
-      height: moderateScale(24),
-      borderRadius: moderateScale(12),
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    dayMet: {backgroundColor: theme.colors.text},
-    dayMissed: {
-      borderWidth: 1.5,
-      borderColor: Color(theme.colors.text).alpha(0.25).toString(),
-    },
-    dayToday: {
-      borderWidth: 1.5,
-      borderStyle: 'dashed',
-      borderColor: Color(theme.colors.text).alpha(0.55).toString(),
-    },
-    todayLetter: {fontFamily: theme.fonts.bold, color: theme.colors.text},
     empty: {
       alignItems: 'center',
       paddingTop: moderateScale(28),
@@ -459,5 +288,9 @@ const createStyles = (theme: Theme) =>
       color: theme.colors.textSecondary,
       textAlign: 'center',
     },
-    emptyButton: {alignSelf: 'stretch', height: moderateScale(50)},
+    emptyButton: {
+      ...goalButton,
+      alignSelf: 'stretch',
+      height: moderateScale(50),
+    },
   });

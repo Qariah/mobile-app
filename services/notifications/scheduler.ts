@@ -22,7 +22,8 @@ import type {
  * The order when two types compete for the one notice of a day (the plan: 1,
  * 5, 2, 3, 4). `follow_along` (#845) comes after a new recitation: a new
  * recitation is the larger news, and the follow-along notice waits for the
- * next day (its keys are held back).
+ * next day (its keys are held back). `goal_reminder` (#1997) is last: it gives
+ * way to every other notice (`goalReminder.ts`).
  */
 export const NOTIFICATION_PRIORITY: readonly NotificationType[] = [
   'followed_recitation',
@@ -31,6 +32,7 @@ export const NOTIFICATION_PRIORITY: readonly NotificationType[] = [
   'follow_along',
   'kahf_friday',
   'continue_listening',
+  'goal_reminder',
 ];
 
 /**
@@ -141,12 +143,15 @@ export interface ContinueNoticeDayRules {
   kahfFridayOn: boolean;
   /** The day of the app's last notice (`useNotificationPrefsStore`). */
   lastNotifiedDay: string | null;
+  /** The days with an invitation to a Ramadan goal (#2076): they do not move. */
+  inviteDays?: readonly string[];
 }
 
 /**
  * The time of a "continue listening" notice that is due at `fireAt`, moved
  * one calendar day later (the same local time) while its day is taken: a
- * Friday with the Al-Kahf reminder on, or the day of the app's last notice.
+ * Friday with the Al-Kahf reminder on, the day of the app's last notice, or a
+ * day with an invitation to a Ramadan goal.
  * A time on a free day stays as it is, so a second call gives the same time.
  */
 export function continueNoticeTime(
@@ -154,12 +159,12 @@ export function continueNoticeTime(
   rules: ContinueNoticeDayRules,
 ): number {
   const at = new Date(fireAt);
-  // A Friday and the day of the app's notice can be next to each other: two
-  // moves at most. The limit only guards the loop.
+  // The taken days can be next to each other: some moves at most. The limit only guards the loop.
   for (let moves = 0; moves < 7; moves += 1) {
     const taken =
       (rules.kahfFridayOn && isKahfDay(at)) ||
-      localDay(at) === rules.lastNotifiedDay;
+      localDay(at) === rules.lastNotifiedDay ||
+      (rules.inviteDays ?? []).includes(localDay(at));
     if (!taken) break;
     at.setDate(at.getDate() + 1);
   }

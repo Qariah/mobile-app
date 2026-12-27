@@ -46,6 +46,14 @@
 // Android page (the start-up and freeze fixes, Lite mode): an Android user who
 // updates sees only the Android page (owner, 2026-11-21: "Android B").
 // - 3.2.5 Android: `qariah:onboarding.release_3_2_5.android*` (rows 630–631).
+// - 3.2.6: `qariah:onboarding.release_3_2_6.*` (rows 724–729). The same text as
+//   the 3.2.6 highlights in `data/changelog.json` (#1981).
+//   The Goals page is first (owner, 2026-12-26): rows 811–812 (#2127). It has
+//   `feature: 'goals'`: it shows only to a person who has Goals on (#2168).
+//   Production has Goals off, and a person who saw the 3.2.6 pages does not see
+//   them again. So move this page to the set of the release that turns Goals on
+//   in production, together with its changelog lines and its entry in
+//   `data/qariahReleaseGates.json`.
 //
 // Content rules: each page names only what its release gives to users. No
 // page names a feature that `config/featureFlags.ts` hides. No page names the
@@ -57,6 +65,7 @@ import {Platform} from 'react-native';
 import * as semver from 'semver';
 import i18n from '@/i18n';
 import {getCurrentVersion} from '@/utils/versionUtils';
+import {isGoalsOn} from '@/services/goals/goalsSwitch';
 import type {OnboardingPage} from './onboardingPages';
 
 /** A platform that can show an update page. */
@@ -67,6 +76,8 @@ interface ReleasePageSpec {
   id: string;
   /** The platforms that show the page. No list: every platform. */
   platforms?: readonly ReleasePagePlatform[];
+  /** The page shows only while this feature is on. No value: always. */
+  feature?: 'goals';
   icon: string;
   gradientColors: [string, string];
   /**
@@ -87,6 +98,43 @@ export interface QariahReleaseSet {
 
 /** The release sets, newest first. */
 export const QARIAH_RELEASE_SETS: readonly QariahReleaseSet[] = [
+  {
+    version: '3.2.6',
+    pages: [
+      {
+        id: 'qariah-3-2-6-goals',
+        feature: 'goals',
+        icon: 'flag-outline',
+        gradientColors: ['#14B8A6', '#0F766E'],
+        title: () => i18n.t('qariah:onboarding.release_3_2_6.goalsTitle'),
+        description: () => i18n.t('qariah:onboarding.release_3_2_6.goalsBody'),
+      },
+      {
+        id: 'qariah-3-2-6-search',
+        icon: 'search-outline',
+        gradientColors: ['#3B82F6', '#1D4ED8'],
+        title: () => i18n.t('qariah:onboarding.release_3_2_6.searchTitle'),
+        description: () => i18n.t('qariah:onboarding.release_3_2_6.searchBody'),
+      },
+      {
+        id: 'qariah-3-2-6-word-study',
+        icon: 'book-outline',
+        gradientColors: ['#8B5CF6', '#6D28D9'],
+        title: () => i18n.t('qariah:onboarding.release_3_2_6.wordStudyTitle'),
+        description: () =>
+          i18n.t('qariah:onboarding.release_3_2_6.wordStudyBody'),
+      },
+      {
+        id: 'qariah-3-2-6-android',
+        platforms: ['android'],
+        icon: 'musical-notes-outline',
+        gradientColors: ['#22C55E', '#15803D'],
+        title: () => i18n.t('qariah:onboarding.release_3_2_6.androidTitle'),
+        description: () =>
+          i18n.t('qariah:onboarding.release_3_2_6.androidBody'),
+      },
+    ],
+  },
   {
     version: '3.2.5',
     pages: [
@@ -185,6 +233,7 @@ function toPage(spec: ReleasePageSpec, minVersion: string): OnboardingPage {
 }
 
 function showsOn(spec: ReleasePageSpec, platform: string): boolean {
+  if (spec.feature === 'goals' && !isGoalsOn()) return false;
   return (
     spec.platforms === undefined ||
     (spec.platforms as readonly string[]).includes(platform)

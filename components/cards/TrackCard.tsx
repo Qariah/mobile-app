@@ -5,6 +5,7 @@ import {moderateScale, verticalScale} from '@/utils/scale';
 import {ReciterImage} from '@/components/ReciterImage';
 import {getSurahById, getReciterById} from '@/services/dataService';
 import {surahGlyphMap} from '@/utils/surahGlyphMap';
+import {surahGlyphBox} from '@/utils/surahGlyphBox'; // @ai
 import {Reciter, Rewayat} from '@/data/reciterData';
 import {usePlayerStore} from '@/services/player/store/playerStore';
 
@@ -192,6 +193,7 @@ export const TrackCard: React.FC<TrackCardProps> = ({
     },
     surahGlyph: {
       fontSize: moderateScale(16),
+      ...surahGlyphBox(moderateScale(16)), // @ai
       fontFamily: 'SurahNames',
       color: theme.colors.text,
     },

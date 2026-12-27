@@ -1,7 +1,8 @@
 // @ai Qariah (#1839) — the internal-beta build switch.
 //
 // The owner soaks a new feature in the internal beta before it can reach the
-// public beta or production (owner, 2026-12-20, for Goals). The archive
+// public beta or production (owner, 2026-12-20, for Goals; since 2026-12-26 only
+// the Quran Foundation sync of Goals uses it). The archive
 // scripts mark an internal-beta build, and only an internal-beta build:
 //
 //   - iOS: `scripts/qariah-ios-archive.sh` sets

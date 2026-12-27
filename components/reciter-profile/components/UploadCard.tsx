@@ -16,6 +16,7 @@ import {usePlayerStore} from '@/services/player/store/playerStore';
 import {NowPlayingIndicator} from '@/components/NowPlayingIndicator';
 import {GradientText} from '@/components/GradientText';
 import {surahGlyphMap} from '@/utils/surahGlyphMap';
+import {surahGlyphBox} from '@/utils/surahGlyphBox'; // @ai
 
 import type {RecordingType} from '@/types/uploads';
 // @ai-start
@@ -119,9 +120,9 @@ export const UploadCard: React.FC<UploadCardProps> = ({
         },
         surahGlyph: {
           fontSize: moderateScale(10),
+          ...surahGlyphBox(moderateScale(10), {marginTop: moderateScale(2)}), // @ai
           fontFamily: 'SurahNames',
           color: theme.colors.textSecondary,
-          marginTop: moderateScale(2),
         },
         tagsRow: {
           flexDirection: 'row',

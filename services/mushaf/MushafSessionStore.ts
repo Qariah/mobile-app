@@ -12,14 +12,38 @@ const MAX_RECENT = 10;
 export type RecentPage = {
   page: number;
   openedAt: number;
+  /** The surah that the reader's header named on the page. Absent when it was not known (#2082). */
+  surahId?: number;
 };
+
+/** One surah is one stopping point (#2083). With a surah missing on one side, compare the page. */
+function isSameStop(a: RecentPage, b: RecentPage): boolean {
+  return a.surahId && b.surahId ? a.surahId === b.surahId : a.page === b.page;
+}
+
+function lastReadSurahId(): number | null {
+  return mmkv.getNumber('lastReadSurahPage') === mmkv.getNumber(LEGACY_KEY)
+    ? mmkv.getNumber('lastReadSurahId') ?? null
+    : null;
+}
 
 function readRecent(): RecentPage[] {
   const raw = mmkv.getString(RECENT_KEY);
   if (raw) {
     try {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed as RecentPage[];
+      if (Array.isArray(parsed)) {
+        const [first, ...rest] = parsed as RecentPage[];
+        if (!first || first.surahId) return parsed as RecentPage[];
+        // An older version saved the surah of the last page only in its own keys.
+        const surahId = lastReadSurahId() ?? undefined;
+        return [
+          first.page === mmkv.getNumber(LEGACY_KEY)
+            ? {...first, surahId}
+            : first,
+          ...rest,
+        ];
+      }
     } catch {
       // fall through to legacy migration
     }
@@ -33,6 +57,14 @@ function readRecent(): RecentPage[] {
 
 function writeRecent(list: RecentPage[]): void {
   mmkv.set(RECENT_KEY, JSON.stringify(list));
+}
+
+/** Put a stop first, remove its old entry, trim to MAX_RECENT. Also write the legacy key. */
+function recordStop(page: number, surahId?: number): void {
+  const stop: RecentPage = {page, openedAt: Date.now(), surahId};
+  const others = readRecent().filter(entry => !isSameStop(entry, stop));
+  writeRecent([stop, ...others].slice(0, MAX_RECENT));
+  mmkv.set(LEGACY_KEY, page);
 }
 
 export const mushafSessionStore = {
@@ -56,19 +88,10 @@ export const mushafSessionStore = {
     return list[0]?.page ?? null;
   },
 
-  /** Record a page turn: remove its old entry, prepend, trim to MAX_RECENT. Also write the legacy key. */
-  setLastReadPage: (p: number): void => {
-    const list = readRecent();
-    const without = list.filter(entry => entry.page !== p);
-    const next = [{page: p, openedAt: Date.now()}, ...without].slice(
-      0,
-      MAX_RECENT,
-    );
-    writeRecent(next);
-    mmkv.set(LEGACY_KEY, p);
-  },
+  /** Record a page whose surah is not known yet. */
+  setLastReadPage: (p: number): void => recordStop(p),
 
-  /** Returns up to MAX_RECENT recent pages, most-recent first. */
+  /** Returns up to MAX_RECENT recent pages, most-recent first, one for each known surah. */
   getRecentPages: (): RecentPage[] => readRecent(),
   // @ai-start
   /**
@@ -83,16 +106,13 @@ export const mushafSessionStore = {
    * that page, so a page saved alone (an install from before this was
    * saved, or `setLastReadPage`) is never paired with another page's surah.
    */
-  getLastReadSurahId: (): number | null =>
-    mmkv.getNumber('lastReadSurahPage') === mmkv.getNumber('lastReadPage')
-      ? mmkv.getNumber('lastReadSurahId') ?? null
-      : null,
+  getLastReadSurahId: (): number | null => lastReadSurahId(),
   /** Saves the last-read page with the surah the reader shows for it. */
   setLastRead: (page: number, surahId: number): void => {
     // Qariah (RFC-011): the recent-pages list is the source of
-    // getLastReadPage, so the page goes through setLastReadPage (which also
+    // getLastReadPage, so the page goes through recordStop (which also
     // writes the legacy 'lastReadPage' key that the surah is matched to).
-    mushafSessionStore.setLastReadPage(page);
+    recordStop(page, surahId);
     mmkv.set('lastReadSurahId', surahId);
     mmkv.set('lastReadSurahPage', page);
   },

@@ -88,7 +88,11 @@ jest.mock('@/services/player/store/playerStore', () => ({
 const PROGRESS_UPDATE_INTERVAL = Platform.OS === 'android' ? 2000 : 1000;
 
 interface HostProps {
-  player: {playing: boolean};
+  player: {
+    playing: boolean;
+    isBuffering: boolean;
+    currentStatus: {timeControlStatus: string};
+  };
   status: ObservedPlaybackStatus;
 }
 
@@ -247,7 +251,11 @@ function runSession(Host: (props: HostProps) => null): Call[] {
   mockActive = null;
   mockQueue.currentIndex = 0;
   now = 1_000_000;
-  const player = {playing: false};
+  const player = {
+    playing: false,
+    isBuffering: false,
+    currentStatus: {timeControlStatus: 'paused'},
+  };
   let status: ObservedPlaybackStatus = {
     isLoaded: false,
     playing: false,
@@ -381,7 +389,11 @@ describe('usePlaybackObserver (C5 move, parity with the inline provider code)', 
   it('sends nothing before the source is loaded, and drops its listener on unmount', () => {
     const view = render(
       <NewObserver
-        player={{playing: false}}
+        player={{
+          playing: false,
+          isBuffering: false,
+          currentStatus: {timeControlStatus: 'paused'},
+        }}
         status={{
           isLoaded: false,
           playing: true,
@@ -412,5 +424,89 @@ describe('usePlaybackObserver (C5 move, parity with the inline provider code)', 
         require('../playbackObserver') as typeof import('../playbackObserver');
       expect(mod.SENTINEL_POSITION_INTERVAL_MS).toBe(2000);
     });
+  });
+});
+
+describe('return to the app while the player is not playing (#2086)', () => {
+  const PLAYING: ObservedPlaybackStatus = {
+    isLoaded: true,
+    playing: true,
+    isBuffering: false,
+    currentTime: 5,
+    duration: 300,
+  };
+  const REPORTS = [
+    'Sentry.captureMessage',
+    'trackPlaybackStoppedInBackground',
+    'recordKill',
+  ];
+  const reports = () =>
+    mockLog.map(c => c[0]).filter(name => REPORTS.includes(name));
+
+  /** Plays, goes to the background, and gives the player this state there. */
+  function playThenBackground(
+    os: 'ios' | 'android',
+    inBackground: {isBuffering: boolean; timeControlStatus: string},
+  ) {
+    setOS(os);
+    const player = {
+      playing: true,
+      isBuffering: false,
+      currentStatus: {timeControlStatus: 'playing'},
+    };
+    const view = render(<NewObserver player={player} status={PLAYING} />);
+    player.playing = false;
+    player.isBuffering = inBackground.isBuffering;
+    player.currentStatus = {timeControlStatus: inBackground.timeControlStatus};
+    const foreground = (): void => {
+      act(() => {
+        appStateHandlers.forEach(h => h('active'));
+      });
+    };
+    return {player, view, foreground};
+  }
+
+  // The native values of expo-audio 58 while the player waits for data.
+  it.each([
+    ['android' as const, 'playing'],
+    ['ios' as const, 'waitingToPlayAtSpecifiedRate'],
+  ])('%s: a buffering player is not a kill', (os, timeControlStatus) => {
+    const {player, foreground} = playThenBackground(os, {
+      isBuffering: true,
+      timeControlStatus,
+    });
+    foreground();
+    expect(reports()).toEqual([]);
+    expect(mockActive).not.toBeNull(); // still armed
+
+    // The player then stops for real: the next return reports it.
+    player.isBuffering = false;
+    player.currentStatus = {timeControlStatus: 'paused'};
+    foreground();
+    expect(reports()).toEqual(os === 'android' ? REPORTS : REPORTS.slice(0, 2));
+  });
+
+  it('iOS: a stopped player with an empty buffer is still a kill', () => {
+    const {foreground} = playThenBackground('ios', {
+      isBuffering: true,
+      timeControlStatus: 'paused',
+    });
+    foreground();
+    expect(reports()).toEqual(REPORTS.slice(0, 2));
+  });
+
+  it('a pause after the buffering still disarms', () => {
+    const {player, view, foreground} = playThenBackground('android', {
+      isBuffering: true,
+      timeControlStatus: 'playing',
+    });
+    foreground();
+    player.isBuffering = false;
+    view.rerender(
+      <NewObserver player={player} status={{...PLAYING, playing: false}} />,
+    );
+    foreground();
+    expect(mockActive).toBeNull();
+    expect(reports()).toEqual([]);
   });
 });

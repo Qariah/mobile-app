@@ -32,7 +32,9 @@
       "allow": "Allow notifications",
       "readFailed": "We could not read your notification choices. Try again later.",
       "followAlong": "New follow along",
-      "followAlongDesc": "When a surah of a qariah gets follow along"
+      "followAlongDesc": "When a surah of a qariah gets follow along",
+      "goalReminder": "Goal reminders",
+      "goalReminderDesc": "At 7:00 PM, before a goal runs out of time, and before Ramadan"
     }
   },
   "a11y": {
@@ -225,7 +227,9 @@
     "v1CheckFailed": "Couldn't check for v1 data",
     "tryLater": "Try again later",
     "shareDialogTitle": "Save your Qariah data",
-    "genericError": "Something went wrong. Please try again."
+    "genericError": "Something went wrong. Please try again.",
+    "v1NothingFound": "Nothing to restore",
+    "v1NothingFoundDesc": "No saved favorites found"
   },
   "import": {
     "title_one": "Import {{count}} item?",
@@ -296,7 +300,8 @@
       "kahfFriday": "Friday Al-Kahf reminder",
       "continueListening": "Continue listening",
       "whatsNew": "New features",
-      "followAlong": "New follow along"
+      "followAlong": "New follow along",
+      "goalReminder": "Goal reminders"
     },
     "softPrompt": {
       "allow": "Allow",
@@ -315,6 +320,21 @@
     "appUpdate": {
       "title": "Update available",
       "body": "A new version of {{appName}} is ready. Tap to update."
+    },
+    "goalReminder": {
+      "title": "Your goals for today",
+      "bodyStart1": "There is still time today. A few minutes is a good start.",
+      "bodyStart2": "A little each day adds up. Begin with a short surah.",
+      "bodyStart3": "Take a quiet moment with the Quran this evening.",
+      "bodyStarted": "You made a good start. A little more to meet your goals today.",
+      "endsTitle": "Your goal ends soon",
+      "endsBody": "2 days left. There is still time to finish.",
+      "endsLastBody": "Today is the last day. There is still time to finish.",
+      "startsTitle": "Your goal starts today",
+      "ramadanWeekTitle": "Ramadan is about a week away",
+      "ramadanWeekBody": "Set a goal to listen or read in Ramadan. {{appName}} keeps count for you.",
+      "ramadanDayTitle": "Ramadan is almost here",
+      "ramadanDayBody": "There is still time to set a goal for the month."
     }
   },
   "storage": {
@@ -376,6 +396,16 @@
       "fixesBody": "This update fixes a freeze when a recitation starts, and a crash in the Quran reader.",
       "androidTitle": "Faster and steadier on Android",
       "androidBody": "The start screen no longer waits for the Mushaf data, and the app no longer freezes when you return to it after a long listen. On a phone with less than 3 GB of memory, Lite mode keeps the screens fast."
+    },
+    "release_3_2_6": {
+      "searchTitle": "Search the Quran",
+      "searchBody": "Type Arabic words from an ayah, or a root, and open the ayah in the Mushaf. Surah names are found with more spellings.",
+      "wordStudyTitle": "Word Study",
+      "wordStudyBody": "Open an ayah's menu in the Mushaf and choose Word Study to see a word's meaning, grammar, root and readings.",
+      "androidTitle": "Steadier listening on Android",
+      "androidBody": "Surahs keep playing one after another in the background, and the app no longer goes blank when you come back to it.",
+      "goalsTitle": "Goals",
+      "goalsBody": "Set a goal to listen or read each day, each week or in Ramadan. Qariah keeps count for you."
     }
   },
   "counts": {
@@ -805,6 +835,43 @@
         "5": "Resolved bottom sheet positioning issues",
         "6": "Fixed various TypeScript type issues"
       }
+    },
+    "v3_2_6": {
+      "title": "Search the Quran and study its words",
+      "highlights": {
+        "0": {
+          "title": "Goals",
+          "description": "Set a goal to listen or read each day, each week or in Ramadan. Qariah keeps count for you."
+        },
+        "1": {
+          "title": "Search the Quran",
+          "description": "Type Arabic words from an ayah, or a root, and open the ayah in the Mushaf. Surah names are found with more spellings."
+        },
+        "2": {
+          "title": "Word Study",
+          "description": "Open an ayah's menu in the Mushaf and choose Word Study to see a word's meaning, grammar, root and readings."
+        },
+        "3": {
+          "title": "Steadier listening on Android",
+          "description": "Surahs keep playing one after another in the background, and the app no longer goes blank when you come back to it."
+        },
+        "4": {
+          "title": "Tell us what you think",
+          "description": "Send feedback in Settings › Feedback › Help & Support."
+        }
+      },
+      "features": {
+        "0": "Goals: set a goal to listen or read each day, each week or in Ramadan",
+        "1": "Search the Quran: type Arabic words from an ayah, or a root, and open the ayah in the Mushaf",
+        "2": "Word Study in an ayah's menu in the Mushaf: a word's meaning, grammar, root and readings"
+      },
+      "improvements": {
+        "0": "Surah names are found with more spellings"
+      },
+      "fixes": {
+        "0": "Android: surahs keep playing one after another in the background",
+        "1": "Android: the app no longer goes blank when you come back to it"
+      }
     }
   },
   "badges": {
@@ -820,11 +887,15 @@
     "title": "Goals",
     "card": {
       "title": "Today",
-      "emptyBody": "{{appName}} counts what you listen to and read."
+      "emptyBody": "{{appName}} counts what you listen to and read.",
+      "titleLong": "Your goals",
+      "lastDay": "Last day",
+      "starts": "Starts {{date}}",
+      "more": "{{amount}} more"
     },
     "empty": {
-      "title": "Set a daily goal",
-      "body": "Choose an amount to listen to or read each day. {{appName}} counts it while you listen and turn pages."
+      "title": "Set a goal",
+      "body": "Choose an amount to listen to or read each day, each week, or in a number of days. {{appName}} counts it while you listen and turn pages."
     },
     "new": "New goal",
     "limit": "You have {{num}} goals. Delete a goal to add a new one.",
@@ -855,11 +926,14 @@
     "cell": "{{value}} / {{target}}",
     "progress": "{{value}} of {{target}} today",
     "week": {
-      "title": "Last 7 days",
-      "daysMet": "{{num}} of the last 7 days",
       "run_one": "{{count}} day in a row",
       "run_other": "{{count}} days in a row",
-      "rule": "A day counts when you meet all your goals."
+      "a11y": "Last 7 days: {{met}} met, {{partial}} in part, {{missed}} missed"
+    },
+    "reminder": {
+      "title": "Goal reminder",
+      "desc": "At 7:00 PM, before a goal runs out of time, and before Ramadan",
+      "blocked": "Off · notifications are not allowed"
     },
     "kind": {
       "listen": "Listen",
@@ -874,10 +948,27 @@
     "sheet": {
       "hintAyahs": "With ayah timings, each ayah counts. With no timings, a surah counts when it plays to the end.",
       "range": "From {{min}} to {{max}}.",
-      "replace": "You have this goal. Save to change its amount.",
+      "replace": "You have this goal. Save to change it.",
       "start": "Start goal",
       "save": "Save goal",
-      "delete": "Delete goal"
+      "delete": "Delete goal",
+      "daily": "Daily",
+      "weekly": "Weekly",
+      "custom": "Custom",
+      "starts": "Starts",
+      "length": "Length",
+      "days_one": "{{count}} day",
+      "days_other": "{{count}} days",
+      "repeat": "Repeat",
+      "done": "Done",
+      "ramadan": "Ramadan · {{start}} to {{end}}",
+      "weekRuns": "Each week runs from {{first}} to {{last}}.",
+      "ends": "Ends on {{date}}.",
+      "startsAgain_one": "Starts again every {{count}} day.",
+      "startsAgain_other": "Starts again every {{count}} days.",
+      "counted": "What {{appName}} counted since {{date}} counts.",
+      "ramadanNote": "The first day of Ramadan can differ where you are.",
+      "pastDay": "You can choose a day in the past. What {{appName}} counted since that day counts."
     },
     "sync": {
       "title": "Quran Foundation sync",
@@ -910,24 +1001,52 @@
       "retry": "Try again"
     },
     "settings": {
-      "desc": "Set daily goals for listening and reading"
+      "desc": "Set goals for listening and reading"
     },
     "a11y": {
-      "card": "Today's goals",
+      "card": "Your goals",
       "cardGoal": "{{kind}}: {{value}} of {{target}}",
       "cardGoalMet": "{{kind}}: {{value}} of {{target}}, goal met",
       "cardHint": "Opens Goals",
       "hideCard": "Hide this card",
-      "goalCard": "{{goal}} each day. {{value}} of {{target}} today.",
-      "goalCardMet": "{{goal}} each day. {{value}} of {{target}} today, goal met.",
       "editHint": "Edit goal",
       "kind": "Kind",
       "unit": "Unit",
       "amount": "Amount",
-      "decrease": "Decrease",
-      "increase": "Increase",
-      "readerPill": "Read goal: {{value}} of {{target}} today"
-    }
+      "decrease": "Decrease the amount",
+      "increase": "Increase the amount",
+      "readerPill": "Read goal: {{value}} of {{target}} today",
+      "every": "How often",
+      "daysLess": "Decrease the days",
+      "daysMore": "Increase the days",
+      "startsOn": "Starts: {{date}}",
+      "prevMonth": "Previous month",
+      "nextMonth": "Next month",
+      "back": "Back",
+      "readerPillLong": "Read goal: {{value}} of {{target}}"
+    },
+    "sentenceWeek": "{{goal}} each week",
+    "sentenceEvery_one": "{{goal}} every {{count}} day",
+    "sentenceEvery_other": "{{goal}} every {{count}} days",
+    "sentenceIn_one": "{{goal}} in {{count}} day",
+    "sentenceIn_other": "{{goal}} in {{count}} days",
+    "sentenceRamadan": "{{goal}} in Ramadan",
+    "periodProgress": "{{value}} of {{target}}",
+    "left_one": "{{count}} day left",
+    "left_other": "{{count}} days left",
+    "lastDay": "last day",
+    "starts": "Starts on {{date}}",
+    "ended": "Ended on {{date}}",
+    "onTrack": "On track",
+    "moreToday": "{{amount}} more today to be on track",
+    "moreToTrack": "{{amount}} to be on track",
+    "lastWeek": "Last week",
+    "lastPeriod": "Last period",
+    "pastWeeks_one": "Met {{num}} of the last {{count}} week",
+    "pastWeeks_other": "Met {{num}} of the last {{count}} weeks",
+    "pastPeriods_one": "Met {{num}} of the last {{count}} period",
+    "pastPeriods_other": "Met {{num}} of the last {{count}} periods",
+    "notMet": "Not met"
   },
   "countries": {
     "DZ": "Algeria",

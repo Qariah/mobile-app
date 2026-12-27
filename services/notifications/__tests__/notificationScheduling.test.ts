@@ -367,7 +367,13 @@ describe('startNotificationScheduling', () => {
     const storage = options.storage ?? memoryStorage();
     const sync = jest.fn(async () => undefined);
     const onContinueScheduled = jest.fn();
+    // The day record of the notice, at the moment of the call.
+    const refreshGoals = jest.fn(async () => {
+      goalsSaw.push(readContinuePlay(storage)?.fireAt ?? null);
+    });
+    const goalsSaw: (number | null)[] = [];
     startNotificationScheduling({
+      refreshGoals,
       dayRules: options.dayRules ?? NO_TAKEN_DAY,
       subscribePlayStarts: listener => {
         play.listener = listener;
@@ -403,6 +409,7 @@ describe('startNotificationScheduling', () => {
       storage,
       sync,
       onContinueScheduled,
+      goalsSaw,
       synced: (result: SyncOutcome) => synced.listener?.(result),
       play: (track: PlayedTrack) => play.listener?.(track),
       changePrefs: (
@@ -472,6 +479,13 @@ describe('startNotificationScheduling', () => {
     h.play(KAHF);
     await flush();
     expect(h.notifier.schedule).toHaveBeenCalledTimes(2);
+  });
+
+  it('the goal reminder switch syncs (#1997)', () => {
+    const h = harness();
+    setNotificationSchedulingReady();
+    h.changePrefs({goal_reminder: false}, {goal_reminder: true});
+    expect(h.sync).toHaveBeenCalledWith('toggle');
   });
 
   it('changes to other fields do nothing', async () => {
@@ -1128,6 +1142,26 @@ describe('startNotificationScheduling', () => {
       expect(new Date(at).getHours()).toBe(new Date(fridayFireAt).getHours());
       // The record keeps the moved time, for the boot step.
       expect(readContinuePlay(h.storage)?.fireAt).toBe(at);
+    });
+
+    it('a new notice: the goal reminders are planned again, after its day is stored', async () => {
+      const h = harness(TUESDAY);
+      setNotificationSchedulingReady();
+      h.play(KAHF);
+      await flush();
+      expect(h.goalsSaw).toEqual([fridayFireAt]);
+      // The same track again, inside the minimum gap: no new notice.
+      h.play(KAHF);
+      await flush();
+      expect(h.goalsSaw).toHaveLength(1);
+    });
+
+    it('with no notice scheduled, the goal reminders stay', async () => {
+      const h = harness(TUESDAY, {isHoldout: () => true});
+      setNotificationSchedulingReady();
+      h.play(KAHF);
+      await flush();
+      expect(h.goalsSaw).toEqual([]);
     });
 
     it('with Al-Kahf off, the notice stays on the Friday', async () => {

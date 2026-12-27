@@ -4,9 +4,8 @@
  * a typed value with its short unit, plus. A long press repeats each 100 ms.
  * On blur the value is held to the limits and rounded to the step.
  */
-import React, {useCallback, useEffect, useRef, useState} from 'react';
-import {Pressable, Text, TextInput, View} from 'react-native';
-import {Feather} from '@expo/vector-icons';
+import React, {useEffect, useRef, useState} from 'react';
+import {Text, TextInput, View} from 'react-native';
 import Color from 'color';
 import {useTranslation} from 'react-i18next';
 import {moderateScale, ScaledSheet} from '@/utils/scale';
@@ -15,108 +14,84 @@ import type {Theme} from '@/utils/themeUtils';
 import {localizeDigits} from '@/i18n/format';
 import {
   clampAmount,
+  maxAmount,
   parseAmount,
   UNIT_OPTIONS,
 } from '@/services/goals/goalOptions';
 import {formatGoalNumber, shortAmount} from '@/services/goals/goalText';
 import type {GoalUnit} from '@/services/goals/types';
+import {StepButton} from './StepButton';
 
 interface GoalStepperProps {
   unit: GoalUnit;
   value: number;
+  /** The days of the goal: the limit is for one day. */
+  days: number;
   onChange: (value: number) => void;
 }
 
-export function GoalStepper({unit, value, onChange}: GoalStepperProps) {
+export function GoalStepper({unit, value, days, onChange}: GoalStepperProps) {
   const {theme} = useTheme();
   const {t} = useTranslation('qariah');
   const styles = createStyles(theme);
   const options = UNIT_OPTIONS[unit];
+  const max = maxAmount(unit, days);
   const [focused, setFocused] = useState(false);
   const [text, setText] = useState(() =>
     localizeDigits(formatGoalNumber(value)),
   );
-  const repeat = useRef<ReturnType<typeof setInterval> | null>(null);
-  const valueRef = useRef(value);
-  valueRef.current = value;
-
+  /** The amount of the typed text: it does not write the text again. */
+  const typed = useRef<number | null>(null);
   useEffect(() => {
-    if (!focused) setText(localizeDigits(formatGoalNumber(value)));
-  }, [focused, value]);
+    // A preset, a step or another unit: also while the field has the focus.
+    if (value !== typed.current) {
+      setText(localizeDigits(formatGoalNumber(value)));
+    }
+    typed.current = null;
+  }, [value]);
 
-  useEffect(() => () => stopRepeat(), []);
+  const step = (direction: 1 | -1) => {
+    const next = clampAmount(unit, value + direction * options.step, days);
+    if (next !== value) onChange(next);
+  };
 
-  const step = useCallback(
-    (direction: 1 | -1) => {
-      const next = clampAmount(
-        unit,
-        valueRef.current + direction * options.step,
-      );
-      if (next !== valueRef.current) onChange(next);
-    },
-    [onChange, options.step, unit],
-  );
-
-  function stopRepeat() {
-    if (repeat.current) clearInterval(repeat.current);
-    repeat.current = null;
-  }
-
-  const startRepeat = (direction: 1 | -1) => {
-    stopRepeat();
-    repeat.current = setInterval(() => step(direction), 100);
+  /** Each typed amount counts at once: "Save goal" does not blur the field. */
+  const type = (next: string) => {
+    setText(next);
+    const parsed = parseAmount(next);
+    if (Number.isNaN(parsed) || parsed <= 0) return;
+    const amount = clampAmount(unit, parsed, days);
+    if (amount === value) return;
+    typed.current = amount;
+    onChange(amount);
   };
 
   const commit = () => {
     setFocused(false);
     const parsed = parseAmount(text);
-    const next = Number.isNaN(parsed) ? value : clampAmount(unit, parsed);
+    const next = Number.isNaN(parsed) ? value : clampAmount(unit, parsed, days);
     setText(localizeDigits(formatGoalNumber(next)));
     if (next !== value) onChange(next);
   };
 
-  const atMin = value <= options.min;
-  const atMax = value >= options.max;
   const unitWord = shortAmount(t, unit, value)
     .replace(/[0-9٠-٩۰-۹.,٫٬\s]+/g, ' ')
     .trim();
 
-  const renderButton = (direction: 1 | -1) => {
-    const disabled = direction === 1 ? atMax : atMin;
-    return (
-      <Pressable
-        onPress={() => step(direction)}
-        onLongPress={() => startRepeat(direction)}
-        onPressOut={stopRepeat}
-        delayLongPress={350}
-        disabled={disabled}
-        accessibilityRole="button"
-        accessibilityLabel={
-          direction === 1 ? t('goals.a11y.increase') : t('goals.a11y.decrease')
-        }
-        accessibilityState={{disabled}}
-        style={({pressed}) => [
-          styles.button,
-          pressed && styles.pressed,
-          disabled && styles.disabled,
-        ]}>
-        <Feather
-          name={direction === 1 ? 'plus' : 'minus'}
-          size={moderateScale(20)}
-          color={theme.colors.text}
-        />
-      </Pressable>
-    );
-  };
-
   return (
     <View>
       <View style={[styles.box, focused && styles.boxFocused]}>
-        {renderButton(-1)}
+        <StepButton
+          direction={-1}
+          onStep={step}
+          disabled={value <= options.min}
+          label={t('goals.a11y.decrease')}
+          style={styles.button}
+        />
         <View style={styles.valueRow}>
           <TextInput
             value={text}
-            onChangeText={setText}
+            onChangeText={type}
             onFocus={() => setFocused(true)}
             onBlur={commit}
             onSubmitEditing={commit}
@@ -132,13 +107,19 @@ export function GoalStepper({unit, value, onChange}: GoalStepperProps) {
             {unitWord}
           </Text>
         </View>
-        {renderButton(1)}
+        <StepButton
+          direction={1}
+          onStep={step}
+          disabled={value >= max}
+          label={t('goals.a11y.increase')}
+          style={styles.button}
+        />
       </View>
       {focused ? (
         <Text style={styles.range}>
           {t('goals.sheet.range', {
             min: formatGoalNumber(options.min),
-            max: formatGoalNumber(options.max),
+            max: formatGoalNumber(max),
           })}
         </Text>
       ) : null}
@@ -163,14 +144,7 @@ const createStyles = (theme: Theme) =>
     button: {
       width: moderateScale(52),
       height: moderateScale(50),
-      alignItems: 'center',
-      justifyContent: 'center',
-      borderRadius: moderateScale(14),
     },
-    pressed: {
-      backgroundColor: Color(theme.colors.text).alpha(0.06).toString(),
-    },
-    disabled: {opacity: 0.3},
     valueRow: {
       flex: 1,
       flexDirection: 'row',

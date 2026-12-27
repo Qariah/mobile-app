@@ -4,10 +4,10 @@
 // own tab. components/goals/GoalsScreen.tsx is the screen.
 import React from 'react';
 import {Redirect} from 'expo-router';
-import {isQariahFeatureEnabled} from '@/config/qariahFeatureFlags';
+import {isGoalsOn} from '@/services/goals/goalsSwitch';
 import {GoalsScreen} from '@/components/goals/GoalsScreen';
 
 export default function GoalsRoute() {
-  if (!isQariahFeatureEnabled('goals')) return <Redirect href="/" />;
+  if (!isGoalsOn()) return <Redirect href="/" />;
   return <GoalsScreen />;
 }

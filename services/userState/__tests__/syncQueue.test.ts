@@ -44,9 +44,11 @@ jest.mock('@/services/auth/qfOAuth', () => ({
 }));
 
 const mockEnsureAccountVerified = jest.fn();
+let mockNewSignIn = false;
 
 jest.mock('../accountCleanup', () => ({
   ensureAccountVerified: () => mockEnsureAccountVerified(),
+  watchForNewSignIn: () => () => mockNewSignIn,
 }));
 
 import {dequeueWrites} from '../db';
@@ -65,6 +67,7 @@ function queuePreferenceWrite(): void {
 }
 
 beforeEach(() => {
+  mockNewSignIn = false;
   mockRows.length = 0;
   mockMarkWriteComplete.mockClear();
   mockMarkWriteFailed.mockClear();
@@ -144,5 +147,22 @@ describe('M4 — the queue waits for the account check', () => {
     expect(result).toMatchObject({authPaused: true, attempted: 0});
     expect(dequeueWrites).not.toHaveBeenCalled();
     expect(mockSdkCall).not.toHaveBeenCalled();
+  });
+});
+
+describe('#1940 — a new sign-in during a flush', () => {
+  it('does not send the rows that are left', async () => {
+    queuePreferenceWrite();
+    queuePreferenceWrite();
+    // The next account's tokens arrive while the first row is sent.
+    mockSdkCall.mockImplementation(async () => {
+      mockNewSignIn = true;
+    });
+
+    const result = await flushSyncQueue('test');
+
+    expect(mockSdkCall).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({succeeded: 1, authPaused: true});
+    expect(mockMarkWriteFailed).not.toHaveBeenCalled();
   });
 });

@@ -1,0 +1,23 @@
+# @ai
+# Sign in with the QF prelive test account on a clean install, and stay signed in. The first
+# step of scripts/qf-sync-cases.mjs (AUTH-14, AUTH-15, GOL-08, GOL-09).
+# Run it ONLY through scripts/qf-prelive-signin.sh --part=sign-in: that script gives the
+# credentials to Maestro and removes every copy of them from the output.
+appId: com.qariah.app
+tags:
+  - train
+  - auth
+---
+- launchApp:
+    clearState: true
+- runFlow: ../../subflows/skip-onboarding.yaml
+- runFlow: ../../subflows/leave-restored-reader.yaml
+- tapOn: "Settings"
+# The iOS keychain survives clearState, so an earlier sign-in can still be there.
+- runFlow:
+    file: ../../subflows/qf-sign-out.yaml
+    when:
+      visible: ".*Signed in.*"
+- runFlow: ../../subflows/qf-prelive-sign-in.yaml
+- assertVisible: ".*Signed in.*"
+- tapOn: "(.*, )?Listen"

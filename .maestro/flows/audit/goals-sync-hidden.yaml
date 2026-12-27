@@ -1,0 +1,56 @@
+# @ai
+# GOL-04 (#1839, #2076): the Quran Foundation sync of Goals stays hidden in a public-beta
+# candidate that has Goals on. The sync soaks in the internal
+# beta until Quran Foundation reviews its design. The flag `goalsSync` is on only in a build
+# that an archive script marks as an internal beta (config/qariahInternalBeta.ts). The Auditor
+# runs this flow on the Gate 2 builds of the candidate commit, which have Goals on with
+# EXPO_PUBLIC_QARIAH_LAB_GOALS=on (#2168: PostHog turns Goals on, and these builds have no
+# telemetry). GOL-11 (goals-hidden.yaml) covers the store APK, where Goals is off. A "Quran Foundation sync" row on the Goals
+# screen makes the candidate NOT READY: `release-audit.mjs post --verdict=READY` refuses
+# without a PASS line of GOL-04 on the candidate build.
+# An internal-beta build fails this flow on purpose: run GOL-01 there instead.
+# Run: maestro --device <id> test .maestro/flows/audit/goals-sync-hidden.yaml
+appId: com.qariah.app
+tags:
+  - audit
+  - goals
+---
+- launchApp:
+    clearState: true
+- runFlow: ../../subflows/skip-onboarding.yaml
+- extendedWaitUntil:
+    visible: 'Browse by'
+    timeout: 30000
+
+# 1. Goals shows: the first-run card on the Listen tab, and the row in Settings.
+- assertVisible:
+    id: 'goals-first-run'
+- takeScreenshot: goals-sync-hidden-01-listen
+- tapOn: 'Settings'
+- extendedWaitUntil:
+    visible: '.*Set goals for listening and reading.*'
+    timeout: 15000
+- tapOn: '.*Set goals for listening and reading.*'
+
+# 2. The Goals screen has no sync row: with no goal, and with one.
+- extendedWaitUntil:
+    visible:
+      id: 'goals-empty-new'
+    timeout: 15000
+- assertNotVisible: '.*Quran Foundation sync.*'
+- tapOn:
+    id: 'goals-empty-new'
+- extendedWaitUntil:
+    visible:
+      id: 'goal-sheet-save'
+    timeout: 10000
+- tapOn:
+    id: 'goal-sheet-save'
+- extendedWaitUntil:
+    visible:
+      id: 'goal-card-listen-minutes'
+    timeout: 10000
+- assertNotVisible: '.*Quran Foundation sync.*'
+- scroll
+- assertNotVisible: '.*Quran Foundation sync.*'
+- takeScreenshot: goals-sync-hidden-02-goals

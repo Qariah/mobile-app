@@ -5,6 +5,10 @@
  *
  * - A page counts as read after PAGE_READ_MS on it. A quick swipe past a page
  *   does not count.
+ * - A page that needs a scroll counts only when its end was on the screen
+ *   (#1997): `setScrolls` says which kind of page the reader shows, and
+ *   `endShown` reports an end (components/goals/usePageEnd.ts). It then needs
+ *   both: the time and the end, in any order.
  * - The seconds on one page count up to MAX_PAGE_SECONDS, so a phone left
  *   open on a page does not count an hour.
  * - The app in the background does not count (pause and resume).
@@ -22,6 +26,10 @@ export class ReadSession {
   /** The time already on the current page, before the last pause. */
   private heldMs = 0;
   private markedCurrent = false;
+  /** The reader shows pages that need a scroll. */
+  private scrolls = false;
+  /** The pages whose end was on the screen since the reader opened. */
+  private ends = new Set<number>();
 
   private pendingSeconds = 0;
   private pendingPages = new Set<number>();
@@ -38,9 +46,24 @@ export class ReadSession {
     this.markedCurrent = false;
   }
 
+  /**
+   * The kind of the page changed: a rotation, or another view. A page that
+   * showed whole for a moment before the change is not seen to its end: a
+   * reader that opens in landscape draws one portrait frame first.
+   */
+  setScrolls(scrolls: boolean): void {
+    this.scrolls = scrolls;
+  }
+
+  /** The end of `page` is on the screen. */
+  endShown(page: number): void {
+    this.ends.add(page);
+  }
+
   /** The reader closed. */
   close(nowMs: number): void {
     this.leavePage(nowMs);
+    this.ends.clear();
     this.page = null;
     this.since = null;
     this.heldMs = 0;
@@ -58,10 +81,10 @@ export class ReadSession {
     if (this.page !== null && this.since === null) this.since = nowMs;
   }
 
-  /** Marks the current page read when it has been shown long enough. */
+  /** Marks the current page read when it was shown long enough, to its end. */
   tick(nowMs: number): boolean {
     if (this.page === null || this.markedCurrent) return false;
-    if (this.shownMs(nowMs) < PAGE_READ_MS) return false;
+    if (this.shownMs(nowMs) < PAGE_READ_MS || !this.endSeen) return false;
     this.markPage(this.page);
     this.markedCurrent = true;
     return true;
@@ -85,6 +108,10 @@ export class ReadSession {
     return out;
   }
 
+  private get endSeen(): boolean {
+    return !this.scrolls || (this.page !== null && this.ends.has(this.page));
+  }
+
   private shownMs(nowMs: number): number {
     const live = this.since !== null ? Math.max(0, nowMs - this.since) : 0;
     return this.heldMs + live;
@@ -93,7 +120,7 @@ export class ReadSession {
   private leavePage(nowMs: number): void {
     if (this.page === null) return;
     const shown = this.shownMs(nowMs);
-    if (shown >= PAGE_READ_MS) {
+    if (shown >= PAGE_READ_MS && this.endSeen) {
       if (!this.markedCurrent) this.markPage(this.page);
       this.pendingSeconds += Math.min(shown / 1000, MAX_PAGE_SECONDS);
     }

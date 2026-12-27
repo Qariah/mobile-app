@@ -143,7 +143,10 @@ interface StoredFlagDetailsReader {
  * merges the cached flags back in) or a flag quota limit is a failure.
  * Any throw → {value: undefined, requestFailed: true} (the stored value is kept).
  */
-export function readFlagResolution(client: FlagClientLike): FlagResolution {
+export function readFlagResolution(
+  client: Pick<FlagClientLike, 'getFeatureFlag'>,
+  key: string = NONBLOCKING_SPLASH_FLAG_V2,
+): FlagResolution {
   try {
     const reader = client as unknown as StoredFlagDetailsReader;
     // Without this reader the app cannot tell a failed request
@@ -158,7 +161,7 @@ export function readFlagResolution(client: FlagClientLike): FlagResolution {
       details?.errorsWhileComputingFlags === true ||
       (Array.isArray(quotaLimited) &&
         quotaLimited.includes(QUOTA_FEATURE_FLAGS));
-    const value = client.getFeatureFlag(NONBLOCKING_SPLASH_FLAG_V2);
+    const value = client.getFeatureFlag(key);
     return {value, requestFailed};
   } catch {
     return {value: undefined, requestFailed: true};

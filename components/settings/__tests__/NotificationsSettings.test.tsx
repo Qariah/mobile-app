@@ -28,6 +28,7 @@ import {
 } from '@/services/notifications/prefsStore';
 import type * as PrefsStoreModule from '@/services/notifications/prefsStore';
 import {NOTIFICATION_TYPES} from '@/services/notifications/types';
+import {isNotificationTypeShown} from '@/services/notifications/shownTypes';
 import {isNotificationsHoldout} from '@/services/notifications/holdout';
 import enQariah from '@/i18n/locales/en/qariah.json';
 import arQariah from '@/i18n/locales/ar/qariah.json';
@@ -134,6 +135,13 @@ const DENIED = {
   expires: 'never',
 };
 
+jest.mock('@/services/notifications/shownTypes', () => ({
+  isNotificationTypeShown: jest.fn((type: string) => type !== 'goal_reminder'),
+}));
+
+/** The types with a switch while the flag `goals` is off (#1997). */
+const SHOWN_TYPES = NOTIFICATION_TYPES.filter(t => t !== 'goal_reminder');
+
 const TITLES = [
   enQariah.settings.notifications.followedRecitation,
   enQariah.settings.notifications.newRecitation,
@@ -229,6 +237,29 @@ describe('Notifications settings page', () => {
       true,
     );
     expect(useNotificationPrefsStore.getState().follow_along).toBe(true);
+  });
+
+  it('shows the goal reminder switch only while the type is shown (#1997)', async () => {
+    await renderPage();
+    expect(
+      screen.queryByTestId('notification-switch-goal_reminder'),
+    ).toBeNull();
+    screen.unmount();
+
+    (isNotificationTypeShown as jest.Mock).mockReturnValue(true);
+    try {
+      await renderPage();
+      fireEvent(
+        screen.getByTestId('notification-switch-goal_reminder'),
+        'valueChange',
+        false,
+      );
+      expect(useNotificationPrefsStore.getState().goal_reminder).toBe(false);
+    } finally {
+      (isNotificationTypeShown as jest.Mock).mockImplementation(
+        (type: string) => type !== 'goal_reminder',
+      );
+    }
   });
 
   it('writes the store when a switch is toggled', async () => {
@@ -379,7 +410,7 @@ describe('Notifications settings page', () => {
     await renderPage();
 
     // The read is pending: every switch is disabled, and no error shows.
-    for (const type of NOTIFICATION_TYPES) {
+    for (const type of SHOWN_TYPES) {
       expect(isDisabled(`notification-switch-${type}`)).toBe(true);
     }
     expect(screen.queryByTestId('notifications-prefs-read-failed')).toBeNull();
@@ -388,7 +419,7 @@ describe('Notifications settings page', () => {
       finishRead(true);
     });
 
-    for (const type of NOTIFICATION_TYPES) {
+    for (const type of SHOWN_TYPES) {
       expect(isDisabled(`notification-switch-${type}`)).toBe(false);
     }
     expect(screen.queryByTestId('notifications-prefs-read-failed')).toBeNull();
@@ -402,7 +433,7 @@ describe('Notifications settings page', () => {
     await renderPage();
 
     expect(mockWhenHydrated).toHaveBeenCalledTimes(1);
-    for (const type of NOTIFICATION_TYPES) {
+    for (const type of SHOWN_TYPES) {
       expect(isDisabled(`notification-switch-${type}`)).toBe(true);
     }
     expect(

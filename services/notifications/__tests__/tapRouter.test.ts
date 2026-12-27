@@ -23,6 +23,13 @@ import {
 } from '../tapRouter';
 import type {KeyValueStorage, NotificationTarget} from '../types';
 
+// Goals is fixed for the process (#2168): the test of #1997 changes this value.
+let mockGoalsOn = false;
+jest.mock('@/services/goals/goalsSwitch', () => ({
+  isGoalsOn: () => mockGoalsOn,
+  isGoalsSyncOn: () => false,
+}));
+
 const zaynab = {
   id: 'r-z',
   name: 'Zaynab',
@@ -188,6 +195,7 @@ describe('openNotificationTap', () => {
     playRecitation: jest.Mock;
     resumeLastSession: jest.Mock;
     waitForSession: jest.Mock;
+    refreshCatalog: jest.Mock;
     closePlayer: jest.Mock;
     closeSheets: jest.Mock;
   } {
@@ -197,6 +205,7 @@ describe('openNotificationTap', () => {
       waitForSession: jest.fn(async () => undefined),
       byId: lookup.byId,
       bySlug: lookup.bySlug,
+      refreshCatalog: jest.fn(async () => undefined),
       playRecitation: jest.fn(async () => undefined),
       resumeLastSession: jest.fn(async () => true),
       closePlayer: jest.fn(),
@@ -226,6 +235,8 @@ describe('openNotificationTap', () => {
       18,
     );
     expect(d.router.push).not.toHaveBeenCalled();
+    // The recitation is in the catalog: no download (#2089).
+    expect(d.refreshCatalog).not.toHaveBeenCalled();
     // The play opens the player: it is not closed first.
     expect(d.closePlayer).not.toHaveBeenCalled();
   });
@@ -245,6 +256,83 @@ describe('openNotificationTap', () => {
     expect(d.router.push).toHaveBeenCalledWith({
       pathname: RECITER_PROFILE_ROUTE,
       params: {id: 'r-z', rewayatId: 'w-z'},
+    });
+  });
+
+  describe('a recitation that is newer than the saved catalog (#2089)', () => {
+    const newSurahTap = tapFor('followed_recitation', {
+      kind: 'recitation',
+      reciterId: 'r-z',
+      reciterSlug: 'zaynab',
+      rewayahId: 'w-z',
+      surah: 2,
+    });
+    const freshZaynab = {
+      ...zaynab,
+      rewayat: [
+        {
+          ...zaynab.rewayat[0],
+          surah_list: [...(zaynab.rewayat[0].surah_list ?? []), 2],
+        },
+      ],
+    };
+
+    it.each([
+      ['the reciter is known', zaynab],
+      ['the reciter is new', undefined],
+    ])('%s: refreshes one time, then plays it', async (_name, saved) => {
+      let catalog: typeof zaynab | undefined = saved;
+      const d = deps({
+        byId: () => catalog,
+        bySlug: () => catalog,
+        refreshCatalog: jest.fn(async () => {
+          catalog = freshZaynab;
+        }),
+      });
+      await expect(openNotificationTap(newSurahTap, d)).resolves.toBe('play');
+      expect(d.refreshCatalog).toHaveBeenCalledTimes(1);
+      expect(d.playRecitation).toHaveBeenCalledWith(
+        freshZaynab,
+        freshZaynab.rewayat[0],
+        2,
+      );
+      expect(d.router.push).not.toHaveBeenCalled();
+      expect(d.router.navigate).not.toHaveBeenCalled();
+    });
+
+    it('the refresh fails: opens the reciter profile, as before', async () => {
+      const d = deps({
+        refreshCatalog: jest.fn(async () => {
+          throw new Error('offline');
+        }),
+      });
+      await expect(openNotificationTap(newSurahTap, d)).resolves.toBe(
+        'profile',
+      );
+      expect(d.playRecitation).not.toHaveBeenCalled();
+    });
+
+    it('a newer tap comes during the refresh: the old one does nothing', async () => {
+      let release: () => void = () => undefined;
+      const d = deps({
+        refreshCatalog: jest.fn(
+          () => new Promise<void>(resolve => (release = resolve)),
+        ),
+      });
+      const old = openNotificationTap(newSurahTap, d);
+      await new Promise(resolve => setImmediate(resolve));
+      const d2 = deps();
+      await openNotificationTap(tapFor('whats_new', {kind: 'listen'}), d2);
+      release();
+      await expect(old).resolves.toBe('superseded');
+      expect(d.router.push).not.toHaveBeenCalled();
+      expect(d.closeSheets).not.toHaveBeenCalled();
+    });
+
+    it('another target: no refresh', async () => {
+      const d = deps();
+      await openNotificationTap(tapFor('whats_new', {kind: 'listen'}), d);
+      expect(d.refreshCatalog).not.toHaveBeenCalled();
     });
   });
 
@@ -301,6 +389,24 @@ describe('openNotificationTap', () => {
     const d = deps();
     await openNotificationTap(tapFor('whats_new', {kind: 'listen'}), d);
     expect(d.router.navigate).toHaveBeenCalledWith('/(tabs)/(a.home)');
+  });
+
+  it('the goal reminder (#1997): the Goals screen; the Listen tab with the flag off', async () => {
+    const off = deps();
+    await openNotificationTap(tapFor('goal_reminder', {kind: 'goals'}), off);
+    expect(off.router.navigate).toHaveBeenCalledWith(LISTEN_ROUTE);
+    expect(off.router.push).not.toHaveBeenCalled();
+
+    mockGoalsOn = true;
+    try {
+      const on = deps();
+      await openNotificationTap(tapFor('goal_reminder', {kind: 'goals'}), on);
+      expect(on.router.push).toHaveBeenCalledWith({
+        pathname: '/(tabs)/(a.home)/goals',
+      });
+    } finally {
+      mockGoalsOn = false;
+    }
   });
 
   it('L2: waits for the cold-start Mushaf restore before it navigates', async () => {

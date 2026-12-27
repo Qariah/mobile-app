@@ -1,6 +1,7 @@
 // @ai-generated
 // Qariah (Sprint 48, S48.6): the candidates, the daily pick and the held-back
 // keys of the notification engine.
+import {goalReminderCandidate, planGoalReminders} from '../goalReminder';
 import {appUpdateCandidate} from '../appUpdateNotice';
 import type {Reciter, Rewayat, SurahMetadata} from '@/data/reciterData';
 import {whatsNewCandidate} from '../announcement';
@@ -41,6 +42,45 @@ jest.mock('@sentry/react-native', () => ({
   captureMessage: jest.fn(),
   addBreadcrumb: jest.fn(),
 }));
+
+/** Goal notices with every text (goalReminder.ts; #1997, #2076). */
+function goalNotices() {
+  const goal = {
+    id: 'g',
+    activity: 'listen',
+    unit: 'minutes',
+    target: 60,
+    createdAt: '2026-12-01T00:00:00.000Z',
+  } as const;
+  const week = (start: string) => ({
+    ...goal,
+    period: {kind: 'weekly', start, days: 7, repeat: true} as const,
+  });
+  const plan = (
+    goals: Parameters<typeof planGoalReminders>[0]['goals'],
+    kahfFridayOn = false,
+  ) =>
+    planGoalReminders({
+      now: new Date(2026, 11, 24, 10),
+      goals,
+      days: {
+        '2026-12-24': {
+          day: '2026-12-24',
+          listen: {seconds: 60, ranges: []},
+          read: {seconds: 0, ranges: [], pages: []},
+        },
+      },
+      kahfFridayOn,
+      lastNotifiedDay: null,
+      continueNoticeDays: [],
+    });
+  return [
+    ...plan([goal]),
+    ...plan([week('2026-12-21')]),
+    ...plan([week('2026-12-20')], true),
+    ...plan([week('2026-12-28')]),
+  ];
+}
 
 const CONTINUE_TEXT = {surahName: 'Al-Kahf', reciterName: 'Zaynab'};
 
@@ -336,6 +376,7 @@ describe('pickNotification', () => {
     kahfFridayCandidate(),
     recitation,
     whatsNewCandidate('2026-10-sprint48'),
+    goalReminderCandidate({...goalNotices()[0], day: '2026-10-23'}),
     followed,
   ];
 
@@ -353,7 +394,7 @@ describe('pickNotification', () => {
     };
   }
 
-  it('the priority is type 1, 5, 2, then follow_along (#845), then 3, 4', () => {
+  it('the priority is type 1, 5, 2, then follow_along (#845), then 3, 4, then the goal reminder (#1997)', () => {
     expect(NOTIFICATION_PRIORITY).toEqual([
       'followed_recitation',
       'whats_new',
@@ -361,6 +402,7 @@ describe('pickNotification', () => {
       'follow_along',
       'kahf_friday',
       'continue_listening',
+      'goal_reminder',
     ]);
     expect([...NOTIFICATION_PRIORITY].sort()).toEqual(
       [...NOTIFICATION_TYPES].sort(),
@@ -899,6 +941,8 @@ describe('the text keys', () => {
       }),
       // Sprint 55: the update notice (appUpdateNotice.ts).
       appUpdateCandidate(4924),
+      // #1997: the texts of the goal reminder (goalReminder.ts).
+      ...goalNotices().map(goalReminderCandidate),
     ];
     const used = new Set(
       candidates.flatMap(c => [textKey(c.title), textKey(c.body)]),

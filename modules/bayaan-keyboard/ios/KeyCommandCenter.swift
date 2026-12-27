@@ -1,3 +1,4 @@
+import GameController
 import UIKit
 
 /// iPad keyboard shortcuts (ipad-standards §7.3).
@@ -54,6 +55,7 @@ public final class KeyCommandCenter {
   private var commands: [Command] = []
   private var send: ((String) -> Void)?
   private var owner: UUID?
+  private let heldKey = HeldKeyFilter()
 
   private init() {}
 
@@ -69,6 +71,7 @@ public final class KeyCommandCenter {
     DispatchQueue.main.async {
       self.owner = owner
       self.send = send
+      if #unavailable(iOS 26.0), self.isSupported { self.heldKey.start() }
     }
   }
 
@@ -130,8 +133,10 @@ public final class KeyCommandCenter {
   }
 
   public func perform(_ sender: Any?) {
-    guard canPerform(sender), let id = command(for: sender)?.id else { return }
-    send?(id)
+    guard canPerform(sender), let command = command(for: sender) else { return }
+    // @ai Below iOS 26 UIKit repeats every command while its key is held (#2065).
+    if #unavailable(iOS 26.0), !command.repeatable, heldKey.isRepeat(of: command.id) { return }
+    send?(command.id)
   }
 
   // MARK: - Helpers
@@ -149,7 +154,12 @@ public final class KeyCommandCenter {
       modifierFlags: Self.flags(command.modifiers),
       propertyList: command.id)
     key.wantsPriorityOverSystemBehavior = command.typesText
-    key.repeatBehavior = command.repeatable ? .repeatable : .nonRepeatable
+    // @ai The SDK header gives `repeatBehavior` no availability, so the compiler
+    // accepts it for every target. Its setter exists from iOS 26 only: before
+    // that, the call throws "unrecognized selector" and the app crashes (#2036).
+    if #available(iOS 26.0, *) {
+      key.repeatBehavior = command.repeatable ? .repeatable : .nonRepeatable
+    }
     return key
   }
 
@@ -182,6 +192,62 @@ public final class KeyCommandCenter {
   /// True while a text field or text view is first responder.
   private static func isEditingText() -> Bool {
     FirstResponderProbe.current() is UITextInput
+  }
+}
+
+/// Tells a repeat of a held key from a new press, for iOS versions with no
+/// `repeatBehavior` on UIKeyCommand. A key command sends no `pressesEnded`, so the
+/// key-up comes from GameController. With no keyboard state, nothing is a repeat.
+// @ai
+private final class HeldKeyFilter {
+  private static let modifiers: Set<GCKeyCode> = [
+    .leftShift, .rightShift, .leftControl, .rightControl,
+    .leftAlt, .rightAlt, .leftGUI, .rightGUI, .capsLock,
+  ]
+
+  /// The command that ran for the key that is still down.
+  private var heldId: String?
+  private var resignObserver: NSObjectProtocol?
+
+  /// Call before the first press: GameController needs a moment to connect.
+  func start() {
+    watchKeyUp()
+    if resignObserver != nil { return }
+    // A key let go while another app is in front sends no key-up here.
+    resignObserver = NotificationCenter.default.addObserver(
+      forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
+    ) { [weak self] _ in self?.heldId = nil }
+  }
+
+  func isRepeat(of id: String) -> Bool {
+    // The key can be up already when the main thread was busy. Then no key-up
+    // follows, and to hold the id would drop the next press.
+    let isDown = watchKeyUp().map(Self.isKeyDown) == true
+    if isDown && heldId == id { return true }
+    heldId = isDown ? id : nil
+    return false
+  }
+
+  /// Any key but a modifier ends the hold, so this works on every layout.
+  /// The keyboard can connect or change later, so each press checks it.
+  @discardableResult
+  private func watchKeyUp() -> GCKeyboardInput? {
+    guard let input = GCKeyboard.coalesced?.keyboardInput else { return nil }
+    if input.keyChangedHandler == nil {
+      // A keyboard that disconnects during a hold sends no key-up.
+      heldId = nil
+      input.keyChangedHandler = { [weak self] _, _, code, pressed in
+        if !pressed && !Self.modifiers.contains(code) { self?.heldId = nil }
+      }
+    }
+    return input
+  }
+
+  private static func isKeyDown(_ input: GCKeyboardInput) -> Bool {
+    let ignored = modifiers.compactMap { input.button(forKeyCode: $0) }
+    return input.allButtons.contains { key in
+      key.isPressed && !ignored.contains { $0 === key }
+    }
   }
 }
 

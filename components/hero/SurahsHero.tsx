@@ -5,6 +5,7 @@ import {useTheme} from '@/hooks/useTheme';
 import {Theme} from '@/utils/themeUtils';
 import {Surah} from '@/data/surahData';
 import {surahGlyphMap} from '@/utils/surahGlyphMap';
+import {surahGlyphBox} from '@/utils/surahGlyphBox'; // @ai
 import {MakkahIcon, MadinahIcon} from '@/components/Icons';
 import {HeroSection} from './HeroSection';
 import {SurahOfTheDay} from './SurahOfTheDay';
@@ -137,7 +138,7 @@ export const SurahHeroSection = ({
       // the hero a true "Continue reading" shortcut instead of just
       // "open this surah at page 1".
       params: resumePage
-        ? {page: resumePage.toString()}
+        ? {page: resumePage.toString(), surah: surah.id.toString()} // @ai Qariah (#2082): the surah of a shared page
         : {surah: surah.id.toString()},
     },
     asChild: true as const,
@@ -215,13 +216,13 @@ const createStyles = (
     },
     heroGlyph: {
       fontSize: moderateScale(30),
+      ...surahGlyphBox(moderateScale(30)), // @ai
       fontFamily: 'SurahNames',
       color: isDark ? heroTheme.accentLight : heroTheme.accentDark,
       textShadowColor: 'rgba(0, 0, 0, 0.2)',
       textShadowOffset: {width: 0, height: 1},
       textShadowRadius: 4,
       textAlign: 'center',
-      marginTop: 0,
     },
     topRow: {
       flexDirection: 'row',

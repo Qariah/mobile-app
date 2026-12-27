@@ -1,0 +1,67 @@
+# @ai
+# GOL-05 (#1997): a goal met in the immersive mode of the reader shows itself.
+# The reader pill is away with the chrome. When the read goal is met, it fades in for about
+# 3 seconds ("Goal met", one light haptic) and fades out; the chrome does not come back.
+# The flash of a page past the goal lasts about 2 seconds, too short for a safe Maestro check:
+# the agent looks at a screen recording (docs/operations/regression-test-plan.md, GOL-05).
+# Android only: the iPhone runner reads the screen too slowly to see a flash of 3 s. There, set
+# the goal, open the page, and run `scripts/iphone.sh record <dir> --seconds 18`.
+# Run: maestro --device <id> test .maestro/flows/regression/goals/goals-reader-flash.yaml
+appId: com.qariah.app
+tags:
+  - regression
+  - goals
+---
+- launchApp:
+    clearState: true
+# In landscape the page needs a scroll, and does not count at its top (GOL-07).
+- setOrientation: PORTRAIT
+- runFlow: ../../../subflows/skip-onboarding.yaml
+
+# 1. The goal "Read 1 page".
+- openLink: qariah://goals
+- tapOn:
+    text: 'Open'
+    optional: true
+- tapOn:
+    id: 'goals-empty-new'
+- extendedWaitUntil:
+    visible: 'Listen 20 minutes each day'
+    timeout: 10000
+- tapOn: 'Read'
+- tapOn:
+    id: 'goal-preset-2'
+- tapOn: 'Decrease the amount'
+- extendedWaitUntil:
+    visible: 'Read 1 page each day'
+    timeout: 5000
+- tapOn:
+    id: 'goal-sheet-save'
+
+# 2. The reader, then the immersive mode: no pill.
+- openLink: qariah://mushaf/440
+- tapOn:
+    text: 'Open'
+    optional: true
+- extendedWaitUntil:
+    visible:
+      id: 'goals-reader-pill'
+    timeout: 30000
+- tapOn:
+    point: '50%,50%'
+- extendedWaitUntil:
+    notVisible:
+      id: 'goals-reader-pill'
+    timeout: 5000
+
+# 3. After 15 s on the page, the pill comes with "Goal met", then it goes again.
+- extendedWaitUntil:
+    visible:
+      id: 'goals-reader-pill'
+    timeout: 30000
+- extendedWaitUntil:
+    notVisible:
+      id: 'goals-reader-pill'
+    timeout: 10000
+- assertNotVisible: 'Mushaf Settings'
+- stopApp

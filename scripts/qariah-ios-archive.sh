@@ -438,6 +438,8 @@ fi
 export EXPO_PUBLIC_QARIAH_LAB_UX_PREVIEW=
 # @ai Qariah (#1479): the lab language switch goes with the lab UX preview switch.
 export EXPO_PUBLIC_QARIAH_LAB_LANGUAGE=
+# @ai Qariah (#2168): the test switch of Goals (services/goals/goalsSwitch.ts) too.
+export EXPO_PUBLIC_QARIAH_LAB_GOALS=
 # @ai Qariah (#1839): the internal-beta build switch (config/qariahInternalBeta.ts).
 # Only the .beta variant (com.qariah.app.beta, internal TestFlight) gets it. The
 # public-beta and production archives set it empty (not unset: Expo would load it

@@ -55,7 +55,7 @@ export default function YourDataScreen() {
   const styles = useMemo(() => createStyles(theme), [theme]);
   const glassColorScheme = useGlassColorScheme();
   const {status} = useAuth();
-  const {retryV1Restore} = useUserState();
+  const {retryV1Restore, v1RestoreCandidate} = useUserState();
   // Sprint 12 fix — clear the floating mini-player + tab bar (zero when no track).
   const bottomInset = useBottomInset();
 
@@ -67,6 +67,8 @@ export default function YourDataScreen() {
   const [restoreDone, setRestoreDone] = useState<boolean | null>(null);
   const [retryingRestore, setRetryingRestore] = useState(false);
 
+  // @ai #2085 — read the flag again when the restore sheet opens or closes:
+  // "Restore favorites" and "Skip" set it.
   useEffect(() => {
     let cancelled = false;
     isV1RestoreDone().then(done => {
@@ -75,7 +77,7 @@ export default function YourDataScreen() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [v1RestoreCandidate]);
 
   const handleExport = async () => {
     setExporting(true);
@@ -179,8 +181,32 @@ export default function YourDataScreen() {
   const handleRetryRestore = async () => {
     setRetryingRestore(true);
     try {
-      await retryV1Restore();
-      setRestoreDone(true);
+      // @ai-start #2085 — the check does not throw; it returns what it found.
+      const result = await retryV1Restore();
+      switch (result) {
+        case 'candidate':
+          // The restore sheet opens. The row changes when the user answers it.
+          break;
+        case 'empty':
+        case 'not-found':
+          showToast(
+            t('qariah:data.v1NothingFound'),
+            t('qariah:data.v1NothingFoundDesc'),
+            'done',
+          );
+          break;
+        default:
+          // No answer from this check.
+          showToast(
+            t('qariah:data.v1CheckFailed'),
+            t('qariah:data.tryLater'),
+            'error',
+          );
+      }
+      // The flag says if the account has a real answer. After a failure it is
+      // clear, so the row still offers the restore.
+      setRestoreDone(await isV1RestoreDone());
+      // @ai-end
     } catch (e) {
       Sentry.captureException(e, {tags: {scope: 'v1-restore-retry'}});
       showToast(

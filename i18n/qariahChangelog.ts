@@ -25,8 +25,16 @@ import type {
   ChangelogFullDetails,
   ChangelogHighlight,
 } from '@/types/changelog';
+import releaseGates from '@/data/qariahReleaseGates.json';
+import {isGoalsOn} from '@/services/goals/goalsSwitch';
 import {currentLanguage} from './language';
-import {SOURCE_LANGUAGE, isAppLanguage, type AppLanguage} from './languages';
+import {
+  LANGUAGES,
+  SOURCE_LANGUAGE,
+  isAppLanguage,
+  type AppLanguage,
+} from './languages';
+import {rtlParagraph} from './qariahBidi';
 import {resources} from './resources';
 import type {LocaleTree} from './qariahOverrides';
 
@@ -82,7 +90,8 @@ export function getChangelogTables(): ChangelogTables {
 /**
  * The changelog entry in `language`: each string that has a current
  * translation, else the English of data/changelog.json. Version, date, icons
- * and `technical` do not change.
+ * and `technical` do not change. In a right-to-left language, a translation
+ * that starts with a Latin word gets a right-to-left mark (#2020).
  */
 export function localizeChangelogEntry(
   entry: ChangelogEntry,
@@ -98,9 +107,12 @@ export function localizeChangelogEntry(
     return entry;
   }
   const base = changelogVersionKey(entry.version);
+  const isRtl = LANGUAGES[language].direction === 'rtl';
   const text = (field: string, source: string): string => {
     const key = `${base}.${field}`;
-    return english[key] === source ? local[key] || source : source;
+    const translated = english[key] === source ? local[key] : undefined;
+    if (!translated) return source;
+    return isRtl ? rtlParagraph(translated) : translated;
   };
 
   const highlights: ChangelogHighlight[] = entry.highlights.map(
@@ -132,4 +144,48 @@ export function localizeChangelogEntry(
     localized.fullChangelog = details;
   }
   return localized;
+}
+
+interface GatedText {
+  highlights: string[];
+  lines: string[];
+}
+
+/** The English text of `version` that belongs to Goals (#2168). */
+function goalsText(version: string): GatedText | undefined {
+  const gates = releaseGates as Record<string, {goals?: GatedText}>;
+  return gates[version]?.goals;
+}
+
+/**
+ * The entry that the What's New screen shows: in `language`, and without the
+ * Goals text while Goals is off (`data/qariahReleaseGates.json`; the store notes
+ * of production leave out the same text, scripts/lib/store-notes.mjs). The keys
+ * of the translations are the places in the full entry, so the text goes out
+ * after the translation.
+ */
+export function visibleChangelogEntry(
+  entry: ChangelogEntry,
+  language: string = currentLanguage,
+): ChangelogEntry {
+  const shown = localizeChangelogEntry(entry, language);
+  const gated = isGoalsOn() ? undefined : goalsText(entry.version);
+  if (!gated) return shown;
+  const result: ChangelogEntry = {
+    ...shown,
+    highlights: shown.highlights.filter(
+      (_, i) => !gated.highlights.includes(entry.highlights[i].title),
+    ),
+  };
+  if (shown.fullChangelog) {
+    const details: ChangelogFullDetails = {...shown.fullChangelog};
+    for (const section of CHANGELOG_LIST_SECTIONS) {
+      const source = entry.fullChangelog?.[section] ?? [];
+      details[section] = details[section]?.filter(
+        (_, i) => !gated.lines.includes(source[i]),
+      );
+    }
+    result.fullChangelog = details;
+  }
+  return result;
 }

@@ -25,8 +25,9 @@
 //   `playback-stopped-in-background` (Sentry warning + PostHog) and, on
 //   Android, records the kill for the bounded battery-unrestrict prompt. A
 //   pause that JS sees (in the app, the notification, a call) disarms the
-//   sentinel first, so it is not reported. See
-//   planning/background-audio-kill-diagnosis-2026-06-10.md.
+//   sentinel first, so it is not reported. A player that waits for data is
+//   not a stopped player: it is not reported, and the sentinel stays armed
+//   (#2086). See planning/background-audio-kill-diagnosis-2026-06-10.md.
 //
 // The arm state is per provider instance (a ref), as it was in the provider.
 //
@@ -65,9 +66,24 @@ export interface ObservedPlaybackStatus {
   duration: number;
 }
 
-/** The player field that the foreground detector reads. */
+/** The player fields that the foreground detector reads. */
 export interface ObservedPlayer {
   readonly playing: boolean;
+  readonly isBuffering: boolean;
+  readonly currentStatus: {readonly timeControlStatus: string};
+}
+
+/**
+ * True while the player is alive and waits for data. `playing` is false then
+ * on both platforms, so `playing` alone reads a rebuffer as a stop (#2086).
+ *
+ * iOS: `isBuffering` is also true for a paused player with an empty buffer,
+ * so a real stop could hide behind it. `timeControlStatus` tells them apart.
+ */
+function isWaitingForData(player: ObservedPlayer): boolean {
+  return Platform.OS === 'ios'
+    ? player.currentStatus.timeControlStatus === 'waitingToPlayAtSpecifiedRate'
+    : player.isBuffering;
 }
 
 /**
@@ -172,13 +188,13 @@ export function usePlaybackObserver(
     const sub = AppState.addEventListener('change', nextState => {
       if (nextState !== 'active') return;
       if (!sentinelArmed.current) return; // we did not think audio was playing
-      let stillPlaying = false;
+      let survived = false;
       try {
-        stillPlaying = player.playing;
+        survived = player.playing || isWaitingForData(player);
       } catch {
-        stillPlaying = false; // player object gone → it was stopped
+        survived = false; // player object gone → it was stopped
       }
-      if (stillPlaying) return; // audio survived — nothing to report
+      if (survived) return; // nothing to report; the sentinel stays armed
 
       // Armed but not playing on return → silent involuntary background stop.
       const rec = peekActivePlayback();

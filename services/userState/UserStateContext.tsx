@@ -41,10 +41,15 @@ import {scheduleSyncFlush, flushSyncQueue} from './syncQueue';
 // (TECH_DEBT #55). The Sprint 4 seed-to-QF shim was tombstoned in Sprint 13
 // (TECH_DEBT #50) after the Sprint 11 R2 v1-restore path superseded it; no
 // out-of-tree callers surfaced over a sprint of observation.
-import {checkForV1Restore, type RestoreCandidate} from './v1Restore';
+import {
+  checkForV1Restore,
+  clearV1RestoreFlag,
+  type RestoreCandidate,
+  type RestoreCheckResult,
+} from './v1Restore';
 import {restoreQfNotesOnce} from './notesRestore';
 import {syncQfPostsToLocal} from './postsRestore';
-import {ensureAccountVerified} from './accountCleanup'; // @ai
+import {ensureAccountVerified, getAccountSwitchCount} from './accountCleanup'; // @ai
 import {installPlayerStoreSync} from './playerStoreSync'; // @ai
 import {V1RestoreModal} from '@/components/auth/V1RestoreModal';
 import {qariahAnalytics} from '@/services/analytics/qariahEvents';
@@ -54,6 +59,21 @@ import * as Sentry from '@sentry/react-native';
 // store actions (`playerStoreSync.ts`). This runs before the provider can set
 // the auth snapshot, so no push is lost.
 installPlayerStoreSync();
+
+/** @ai #1940 — the longest wait for a stopped restore run. */
+const PREVIOUS_RUN_WAIT_MS = 30_000;
+
+/** Waits until `run` ends, or for `PREVIOUS_RUN_WAIT_MS`. Never throws. */
+async function waitForPreviousRun(run: Promise<void>): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    run.catch(() => undefined),
+    new Promise<void>(resolve => {
+      timer = setTimeout(resolve, PREVIOUS_RUN_WAIT_MS);
+    }),
+  ]);
+  clearTimeout(timer);
+}
 
 interface UserStateContextValue {
   isReady: boolean;
@@ -67,8 +87,12 @@ interface UserStateContextValue {
    */
   v1RestoreCandidate: RestoreCandidate | null;
   /** Programmatic re-trigger for the restore check (Settings → Your Data retry). */
-  retryV1Restore: () => Promise<void>;
+  // @ai #2085 — the result kind, so that the screen can tell the user.
+  retryV1Restore: () => Promise<V1RestoreRetryResult>;
 }
+
+/** `failed`: the check threw, so there is no answer. // @ai #2085 */
+export type V1RestoreRetryResult = RestoreCheckResult['kind'] | 'failed';
 
 const Ctx = createContext<UserStateContextValue | undefined>(undefined);
 
@@ -78,60 +102,81 @@ export function UserStateProvider({children}: {children: React.ReactNode}) {
   const [v1RestoreCandidate, setV1RestoreCandidate] =
     useState<RestoreCandidate | null>(null);
   const dbInitRef = useRef<Promise<void> | null>(null);
-  const initialPullDoneForUserRef = useRef<string | null>(null);
+  // @ai-start #1940
+  /** The account whose restores completed: its hash and the switch count. */
+  const restoredAccountRef = useRef<string | null>(null);
+  /** The latest restore run. The next run waits for it. */
+  const restoreRunRef = useRef<Promise<void>>(Promise.resolve());
+  // @ai-end
 
-  const runV1RestoreCheck = useCallback(async (): Promise<void> => {
-    try {
-      const result = await checkForV1Restore();
-      // Emit on EVERY arm — that is the entire point. Until now a quiet
-      // dashboard could not distinguish "the check never ran" from "it ran and
-      // legitimately found nothing", so a zero meant unobserved, not healthy.
-      // Counts exist only on the candidate arm; zeros elsewhere are truthful.
-      // `reason`/`http_status` are the closed-set codes assigned in
-      // v1Restore.ts — never the free-text `detail` (it can carry the
-      // sha256(email) lookup key; see V1RestoreCheckedProps).
-      const checkedCounts =
-        result.kind === 'candidate'
-          ? result.candidate.counts
-          : {reciters: 0, surahs: 0, recitations: 0, recitationsWithoutSlug: 0};
-      qariahAnalytics.trackV1RestoreChecked({
-        platform: Platform.OS,
-        kind: result.kind,
-        reciters: checkedCounts.reciters,
-        surahs: checkedCounts.surahs,
-        recitations: checkedCounts.recitations,
-        recitations_without_slug: checkedCounts.recitationsWithoutSlug,
-        reason:
-          result.kind === 'schema-error' || result.kind === 'network-error'
-            ? result.reason
-            : null,
-        http_status:
-          result.kind === 'network-error' && result.httpStatus !== undefined
-            ? result.httpStatus
-            : null,
-        // Absent by construction on the two arms that return before the hash
-        // is computed, and on `userinfo-failed` (optional there).
-        email_hash_preview:
-          result.kind === 'already-done' || result.kind === 'no-auth'
-            ? null
-            : (result.emailHashPreview ?? null),
-      });
-      if (result.kind === 'candidate') {
-        setV1RestoreCandidate(result.candidate);
-      } else if (result.kind === 'schema-error') {
-        Sentry.captureMessage(`v1Restore schema error: ${result.detail}`, {
-          tags: {scope: 'v1-restore'},
-          level: 'warning',
+  // @ai `isCancelled`: a check for the previous account must not offer its
+  // favorites to the next one (#1940).
+  const runV1RestoreCheck = useCallback(
+    async (
+      isCancelled: () => boolean = () => false,
+    ): Promise<V1RestoreRetryResult> => {
+      try {
+        const result = await checkForV1Restore();
+        // Emit on EVERY arm — that is the entire point. Until now a quiet
+        // dashboard could not distinguish "the check never ran" from "it ran and
+        // legitimately found nothing", so a zero meant unobserved, not healthy.
+        // Counts exist only on the candidate arm; zeros elsewhere are truthful.
+        // `reason`/`http_status` are the closed-set codes assigned in
+        // v1Restore.ts — never the free-text `detail` (it can carry the
+        // sha256(email) lookup key; see V1RestoreCheckedProps).
+        const checkedCounts =
+          result.kind === 'candidate'
+            ? result.candidate.counts
+            : {
+                reciters: 0,
+                surahs: 0,
+                recitations: 0,
+                recitationsWithoutSlug: 0,
+              };
+        qariahAnalytics.trackV1RestoreChecked({
+          platform: Platform.OS,
+          kind: result.kind,
+          reciters: checkedCounts.reciters,
+          surahs: checkedCounts.surahs,
+          recitations: checkedCounts.recitations,
+          recitations_without_slug: checkedCounts.recitationsWithoutSlug,
+          reason:
+            result.kind === 'schema-error' || result.kind === 'network-error'
+              ? result.reason
+              : null,
+          http_status:
+            result.kind === 'network-error' && result.httpStatus !== undefined
+              ? result.httpStatus
+              : null,
+          // Absent by construction on the two arms that return before the hash
+          // is computed, and on `userinfo-failed` (optional there).
+          email_hash_preview:
+            result.kind === 'already-done' || result.kind === 'no-auth'
+              ? null
+              : (result.emailHashPreview ?? null),
         });
-      } else if (result.kind === 'network-error') {
-        // Silent — user can retry from Settings → Your Data.
-        if (__DEV__) console.warn('[v1Restore] network error:', result.detail);
+        if (result.kind === 'candidate') {
+          if (!isCancelled()) setV1RestoreCandidate(result.candidate);
+        } else if (result.kind === 'schema-error') {
+          Sentry.captureMessage(`v1Restore schema error: ${result.detail}`, {
+            tags: {scope: 'v1-restore'},
+            level: 'warning',
+          });
+        } else if (result.kind === 'network-error') {
+          // Silent here. Settings → Your Data shows a message for its own
+          // retry, from the returned kind (#2085). // @ai
+          if (__DEV__)
+            console.warn('[v1Restore] network error:', result.detail);
+        }
+        // 'empty' / 'not-found' / 'already-done' / 'no-auth' — nothing to do.
+        return result.kind; // @ai #2085
+      } catch (e) {
+        Sentry.captureException(e, {tags: {scope: 'v1-restore-check'}});
+        return 'failed'; // @ai #2085
       }
-      // 'empty' / 'not-found' / 'already-done' / 'no-auth' — nothing to do.
-    } catch (e) {
-      Sentry.captureException(e, {tags: {scope: 'v1-restore-check'}});
-    }
-  }, []);
+    },
+    [],
+  );
 
   // Wire the flush scheduler exactly once.
   useEffect(() => {
@@ -163,16 +208,21 @@ export function UserStateProvider({children}: {children: React.ReactNode}) {
   }, []);
 
   // On first transition into 'authenticated': account check, then restores.
-  // Re-runs whenever a different user signs in (we key by access-token-derived
-  // marker; in practice we just re-run on every auth state change).
+  // @ai #1940 — the marker is the account, and it is set only when a run ends.
+  // A direct change from account A to B goes 'authenticated' → 'loading' →
+  // 'authenticated', so B gets its restores. A sign-in that is cancelled
+  // during the first run stops that run, and the next run does the work.
   useEffect(() => {
     if (!isReady || status !== 'authenticated') return;
     let cancelled = false;
-    const userMarker = 'session'; // Sprint 4: per-session marker. v2.x: hash sub claim.
-    if (initialPullDoneForUserRef.current === userMarker) return;
-    initialPullDoneForUserRef.current = userMarker;
-    (async () => {
+    const previousRun = restoreRunRef.current; // @ai
+    restoreRunRef.current = (async () => {
       // @ai-start
+      // #1940 — a stopped run still ends its current step. Wait for it:
+      // `restoreQfNotesOnce` shares one promise, so a new account would get
+      // the previous account's result.
+      await waitForPreviousRun(previousRun);
+      if (cancelled) return;
       // M4 (TECH_DEBT #244) — before any restore for this account, make
       // sure that the local QF-linked data is this account's. On a different
       // account this removes the previous account's data. If the check fails
@@ -184,11 +234,18 @@ export function UserStateProvider({children}: {children: React.ReactNode}) {
       if (account.kind !== 'ok' && __DEV__) {
         console.warn('[userState] account check did not pass:', account.kind);
       }
+      const marker =
+        account.kind === 'ok'
+          ? `${account.accountHash}:${getAccountSwitchCount()}`
+          : null;
+      if (marker && restoredAccountRef.current === marker) return;
+      // The previous account's v1 candidate can still be open.
+      setV1RestoreCandidate(null);
       // @ai-end
       // Sprint 13 (TECH_DEBT #50) — Sprint-4 migration shim removed; it was
       // dead code post-Sprint-11 and added a round-trip on every auth event.
       // Sprint 11 — v1 restore check (idempotent; sets done-flag on terminal states).
-      if (!cancelled) await runV1RestoreCheck();
+      if (!cancelled) await runV1RestoreCheck(() => cancelled);
       // Sprint 18 — pull existing QF Notes into local SQLite on first
       // sign-in. Idempotent (gated by sidecar AsyncStorage key).
       if (!cancelled) {
@@ -196,7 +253,7 @@ export function UserStateProvider({children}: {children: React.ReactNode}) {
           const result = await restoreQfNotesOnce();
           if (__DEV__ && result.kind === 'restored') {
             console.log(`[notesRestore] inserted ${result.count} notes`);
-          } else if (result.kind === 'error') {
+          } else if (result.kind === 'error' && !cancelled) {
             Sentry.captureMessage(`notesRestore error: ${result.detail}`, {
               tags: {scope: 'notes-restore'},
               level: 'warning',
@@ -220,7 +277,7 @@ export function UserStateProvider({children}: {children: React.ReactNode}) {
             console.log(
               `[postsRestore] matched=${result.matched} created=${result.created} alreadyLinked=${result.alreadyLinked}`,
             );
-          } else if (result.kind === 'error') {
+          } else if (result.kind === 'error' && !cancelled) {
             Sentry.captureMessage(`postsRestore error: ${result.detail}`, {
               tags: {scope: 'posts-restore'},
               level: 'warning',
@@ -230,17 +287,20 @@ export function UserStateProvider({children}: {children: React.ReactNode}) {
           Sentry.captureException(e, {tags: {scope: 'posts-restore'}});
         }
       }
-      if (!cancelled) scheduleSyncFlush('initial-auth-pull');
+      if (!cancelled) {
+        restoredAccountRef.current = marker; // @ai #1940
+        scheduleSyncFlush('initial-auth-pull');
+      }
     })();
     return () => {
       cancelled = true;
     };
   }, [isReady, status, runV1RestoreCheck]);
 
-  // Reset the user marker on sign-out so the next sign-in re-pulls.
+  // Reset the account marker on sign-out so the next sign-in re-pulls.
   useEffect(() => {
     if (status === 'unauthenticated') {
-      initialPullDoneForUserRef.current = null;
+      restoredAccountRef.current = null;
     }
   }, [status]);
 
@@ -261,11 +321,10 @@ export function UserStateProvider({children}: {children: React.ReactNode}) {
   }, [isReady]);
 
   const retryV1Restore = useCallback(async () => {
-    // Settings → Your Data path: clears the done-flag (via dynamic import to
-    // avoid circular deps at module load) then runs the check again.
-    const {clearV1RestoreFlag} = await import('./v1Restore');
+    // Settings → Your Data path: clears the done-flag, then runs the check
+    // again.
     await clearV1RestoreFlag();
-    await runV1RestoreCheck();
+    return runV1RestoreCheck(); // @ai #2085
   }, [runV1RestoreCheck]);
 
   const dismissV1Restore = useCallback(() => {

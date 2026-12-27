@@ -44,11 +44,12 @@ import {labUxPreviewPages} from '@/config/qariahLabUxPreview';
 // @ai-end
 
 const PAGES_MIN_HEIGHT = moderateScale(280); // @ai
-// @ai-start Sprint 52: on Android in RTL, list indices count from the last
-// page. #1502: on iOS the list follows the native direction, which is the
-// direction of the list's index math (pagerLayout.ts).
+// @ai-start On Android, list indices count from the last page when the app
+// direction and the native direction differ (Sprint 52, #2023). #1502: on iOS
+// the list follows the native direction, which is the direction of the list's
+// index math (pagerLayout.ts).
 const PAGER = pagerLayout(Platform.OS, isRTL, I18nManager.isRTL);
-const ANDROID_RTL = PAGER.countsFromLastPage;
+const COUNTS_FROM_LAST = PAGER.countsFromLastPage;
 const PAGER_DIRECTION = {direction: PAGER.direction} as const;
 const PAGER_IS_RTL = PAGER.direction === 'rtl';
 // @ai-end
@@ -144,13 +145,13 @@ export const WhatsNewModal = forwardRef<WhatsNewModalRef>((_, ref) => {
   // Re-anchor on resize: a paged horizontal list keeps its pixel offset while
   // the item width changes, so the visible page would drift. scrollToIndex,
   // not scrollToOffset: in RTL a raw offset counts from the last page (on
-  // Android the index does too, so it is mapped).
+  // Android the index can too, so it is mapped: pagerLayout.ts).
   // show() resets the ref, so a new set of pages starts on page one.
   useEffect(() => {
     const index = currentPageRef.current;
     if (pages.length > 0) {
       flatListRef.current?.scrollToIndex({
-        index: visiblePageIndex(index, pages.length, ANDROID_RTL), // @ai
+        index: visiblePageIndex(index, pages.length, COUNTS_FROM_LAST), // @ai
         animated: false,
       });
     }
@@ -170,16 +171,15 @@ export const WhatsNewModal = forwardRef<WhatsNewModalRef>((_, ref) => {
     }
     const nextIndex = currentPage + 1;
     flatListRef.current?.scrollToIndex({
-      // @ai Android RTL counts list indices from the last page (Sprint 52).
-      index: visiblePageIndex(nextIndex, pages.length, ANDROID_RTL),
+      // @ai Android can count list indices from the last page (pagerLayout.ts).
+      index: visiblePageIndex(nextIndex, pages.length, COUNTS_FROM_LAST),
       animated: true,
     });
   }
 
-  // @ai-start Sprint 52: on Android in RTL the horizontal list lays the pages
-  // out from the left edge, where the last page sits, so its viewability
-  // index counts from the last page (the button said "Get Started" on page
-  // one). scrollToIndex counts the same way (the calls above and in
+  // @ai-start Sprint 52: on Android, when the app direction and the native
+  // direction differ, the list's viewability index counts from the last page
+  // (the button said "Get Started" on page one). scrollToIndex counts the same way (the calls above and in
   // handleNext map it too); the dots already correct the offset.
   const pageCountRef = useRef(0);
   pageCountRef.current = pages.length;
@@ -189,7 +189,7 @@ export const WhatsNewModal = forwardRef<WhatsNewModalRef>((_, ref) => {
         const index = visiblePageIndex(
           viewableItems[0].index,
           pageCountRef.current,
-          ANDROID_RTL,
+          COUNTS_FROM_LAST,
         );
         currentPageRef.current = index;
         setCurrentPage(index);

@@ -66,7 +66,14 @@ import {useMushafSettingsStore} from '@/store/mushafSettingsStore';
 import {getRewayahShortLabel} from '@/utils/rewayahLabels';
 import {mushafSessionStore} from '@/services/mushaf/MushafSessionStore';
 import {useMushafNavigationStore} from '@/store/mushafNavigationStore';
-import {goalsMushafClosed, goalsMushafPage} from '@/services/goals/trackers'; // @ai Qariah #1839
+// @ai-start Qariah #1839, #1997
+import {
+  goalsMushafClosed,
+  goalsMushafPage,
+  goalsMushafScrolls,
+} from '@/services/goals/trackers';
+import {useScrolledPageEnd} from '@/components/goals/usePageEnd';
+// @ai-end
 import {GoalsReaderPill} from '@/components/goals/GoalsReaderPill'; // @ai Qariah #1839
 // @ai-start
 import {
@@ -538,6 +545,8 @@ const DKSpreadView: React.FC<{
 }) => {
   const spreadBg = isBookLayout ? edgeBg : cardColor;
   const rotationStage = useMushafRotationStage(); // @ai
+  // @ai Qariah #1997: half of the space below the page is enough.
+  const pageEnd = useScrolledPageEnd(pageNumber, metrics.paddingBottom / 2);
   // Two facing pages report once, when both have content: half a spread is not
   // the page the user asked for. A page can report again (a remount of
   // QCFPage), so this counts pages, not reports.
@@ -572,9 +581,12 @@ const DKSpreadView: React.FC<{
         }}
         showsVerticalScrollIndicator={false}
         // @ai — the rotation stage maps the page text from where it shows.
-        onScroll={e =>
-          rotationStage.noteScrollY(pageNumber, e.nativeEvent.contentOffset.y)
-        }
+        // The read goals wait for the end of the page (Qariah #1997).
+        {...pageEnd}
+        onScroll={e => {
+          rotationStage.noteScrollY(pageNumber, e.nativeEvent.contentOffset.y);
+          pageEnd.onScroll(e);
+        }}
         scrollEventThrottle={16}
         bounces={false}>
         <DKPageView
@@ -1188,6 +1200,12 @@ export default function MushafViewer({
     },
     [pageToSurah],
   );
+
+  // @ai Qariah #1997: before the first page: a page that needs a scroll
+  // counts only at its end.
+  const pagesScroll =
+    isVertical || viewMode === 'list' || !!metrics.scrollContainerHeight;
+  useEffect(() => goalsMushafScrolls(pagesScroll), [pagesScroll]);
 
   // Track initial page + start page_read timer on mount
   useEffect(() => {
@@ -2079,7 +2097,8 @@ export default function MushafViewer({
 
           {/* @ai Qariah #1839: the read-goal pill, above the bottom bar. */}
           <GoalsReaderPill
-            hidden={isImmersive || ayahPanel === 'card'}
+            hidden={ayahPanel === 'card'}
+            immersive={isImmersive}
             animatedStyle={overlayAnimatedStyle}
           />
           {/* ================================================================ */}

@@ -29,7 +29,7 @@ import {
 import {setPreference} from './preferences';
 import {upsertReadingSession} from './readingSessions';
 import {QfApiError, QfAuthRequiredError, isQfErrorRetryable} from './qfErrors';
-import {ensureAccountVerified} from './accountCleanup'; // @ai
+import {ensureAccountVerified, watchForNewSignIn} from './accountCleanup'; // @ai
 
 const RETRY_DELAYS_MS = [200, 800, 3200];
 
@@ -89,6 +89,7 @@ export async function flushSyncQueue(reason = 'manual'): Promise<FlushResult> {
       // M4 (TECH_DEBT #244) — the queue can hold the previous account's
       // writes until the account check removes them. Never send them with
       // another account's token: wait for the check, and pause if it fails.
+      const newSignIn = watchForNewSignIn();
       const account = await ensureAccountVerified();
       if (account.kind !== 'ok') {
         result.authPaused = true;
@@ -97,6 +98,16 @@ export async function flushSyncQueue(reason = 'manual'): Promise<FlushResult> {
       // @ai-end
       const rows = await dequeueWrites(50);
       for (const row of rows) {
+        // @ai-start
+        // #1940 — these rows are in memory, so the account cleanup cannot
+        // remove them. After a new sign-in, the next flush checks the account
+        // and reads the queue again.
+        await retryDelay(row.attempts);
+        if (newSignIn()) {
+          result.authPaused = true;
+          break;
+        }
+        // @ai-end
         result.attempted += 1;
         const outcome = await dispatchOne(row);
         if (outcome === 'success') result.succeeded += 1;
@@ -124,14 +135,17 @@ export async function flushSyncQueue(reason = 'manual'): Promise<FlushResult> {
 
 type DispatchOutcome = 'success' | 'retryable' | 'permanent' | 'auth-paused';
 
-async function dispatchOne(row: SyncQueueRow): Promise<DispatchOutcome> {
-  // Apply per-attempt backoff before retrying. Attempts=0 means first try → no
-  // delay. Attempts=1 means we've failed once → wait 200ms. Etc.
-  const delayIdx = row.attempts;
-  if (delayIdx > 0 && delayIdx <= RETRY_DELAYS_MS.length) {
-    await new Promise(r => setTimeout(r, RETRY_DELAYS_MS[delayIdx - 1]));
+/**
+ * Apply per-attempt backoff before retrying. Attempts=0 means first try → no
+ * delay. Attempts=1 means we've failed once → wait 200ms. Etc.
+ */
+async function retryDelay(attempts: number): Promise<void> {
+  if (attempts > 0 && attempts <= RETRY_DELAYS_MS.length) {
+    await new Promise(r => setTimeout(r, RETRY_DELAYS_MS[attempts - 1]));
   }
+}
 
+async function dispatchOne(row: SyncQueueRow): Promise<DispatchOutcome> {
   try {
     await dispatchByResource(row);
     await markWriteComplete(row.id);

@@ -5,13 +5,18 @@
 // The routes (the `target` in the notification data, `expoNotifier.ts`):
 // - `recitation` (types 1 and 2): play the recitation
 //   (`services/player/utils/playRecitation.ts`, after the session restore of
-//   the boot, so the catalog is ready). A reciter that has the recitation no
-//   more opens the reciter profile; a reciter that is gone opens the Listen
-//   tab.
+//   the boot, so the catalog is ready). The catalog of the app can be older
+//   than the notice (the background check does not save its download), so a
+//   recitation that is not there gets one catalog refresh first (#2089).
+//   After it, a reciter that does not have the recitation opens the reciter
+//   profile; a reciter that is not there opens the Listen tab.
 // - `surah` (the Friday Al-Kahf reminder): the recitations of the surah,
 //   Browse by Surah (`/(tabs)/(a.home)/reciter/browse?surahId=18`).
 // - `continue_listening`: resume the last session (the player's queue, else
 //   the most recent entry of the recently played list) and open the player.
+// - `goals` (the goal reminder, #1997): the Goals screen in the Listen stack;
+//   the Listen tab when the flag `goals` is off. A Ramadan notice (#2076) also
+//   opens the sheet of a new Ramadan goal.
 // - `listen` (the summaries and `whats_new`): the Listen tab. On a real
 //   upgrade the update pages then show by themselves.
 //
@@ -23,6 +28,7 @@
 // notification id, the time of the notification, the action) in memory and
 // in MMKV (`last_tap_key`), so an Android activity that starts again with
 // the same intent does not play it again.
+import {isGoalsOn} from '@/services/goals/goalsSwitch';
 import type {Reciter, Rewayat} from '@/data/reciterData';
 import {notificationsStorage} from './catalogDiff';
 import {
@@ -44,6 +50,9 @@ export const NAV_READY_TIMEOUT_MS = 20_000;
 
 /** How long a play waits for the boot's session restore. */
 export const SESSION_WAIT_MS = 20_000;
+
+/** How long a tap waits for a catalog refresh, when its recitation is not in the catalog (#2089). */
+export const CATALOG_REFRESH_WAIT_MS = 8_000;
 
 /** How long a tap waits for the cold-start Mushaf restore (`mushafRestoreSignal.ts`). */
 export const MUSHAF_RESTORE_WAIT_MS = 10_000;
@@ -89,6 +98,7 @@ function isTarget(value: unknown): value is NotificationTarget {
       return typeof target.surah === 'number';
     case 'continue_listening':
     case 'listen':
+    case 'goals':
     case 'app_update':
       return true;
     default:
@@ -126,6 +136,7 @@ export type TapAction =
   | {kind: 'browse_surah'; surah: number}
   | {kind: 'resume'}
   | {kind: 'listen'}
+  | {kind: 'goals'; ramadan?: true}
   | {kind: 'store'};
 
 /** What a target does, with the catalog of now (see the file header). */
@@ -158,6 +169,11 @@ export function resolveTapAction(
       return {kind: 'resume'};
     case 'listen':
       return {kind: 'listen'};
+    case 'goals':
+      if (!isGoalsOn()) return {kind: 'listen'};
+      return target.ramadan === true
+        ? {kind: 'goals', ramadan: true}
+        : {kind: 'goals'};
     case 'app_update':
       return {kind: 'store'};
   }
@@ -172,6 +188,7 @@ export interface TapRouterNavigation {
 export const BROWSE_ROUTE = '/(tabs)/(a.home)/reciter/browse';
 export const RECITER_PROFILE_ROUTE = '/(tabs)/(a.home)/reciter/[id]';
 export const LISTEN_ROUTE = '/(tabs)/(a.home)';
+export const GOALS_ROUTE = '/(tabs)/(a.home)/goals';
 
 export interface OpenTapDeps {
   router: TapRouterNavigation;
@@ -187,6 +204,11 @@ export interface OpenTapDeps {
   waitForMushafRestore: () => Promise<unknown>;
   byId: (id: string) => Reciter | undefined;
   bySlug: (slug: string) => Reciter | undefined;
+  /**
+   * Downloads the catalog again, or waits for the download that runs.
+   * Resolves when it ends or fails, or after a time limit (#2089).
+   */
+  refreshCatalog: () => Promise<unknown>;
   playRecitation: (
     reciter: Reciter,
     rewayah: Rewayat,
@@ -221,13 +243,22 @@ function defaultOpenStoreUpdate(): Promise<unknown> {
   return openStoreForUpdate();
 }
 
-export type OpenTapResult = TapAction['kind'] | 'no_navigator' | 'failed';
+/** `superseded`: a newer tap came while this one waited for the catalog. */
+export type OpenTapResult =
+  | TapAction['kind']
+  | 'no_navigator'
+  | 'superseded'
+  | 'failed';
+
+/** The number of the newest tap (#2089). */
+let newestTap = 0;
 
 /** Opens the screen of a tap. Never throws. */
 export async function openNotificationTap(
   tap: NotificationTap,
   deps: OpenTapDeps,
 ): Promise<OpenTapResult> {
+  const tapNumber = ++newestTap;
   try {
     if (!(await deps.waitForNavigation())) return 'no_navigator';
     await deps.waitForMushafRestore();
@@ -239,10 +270,20 @@ export async function openNotificationTap(
     ) {
       await deps.waitForSession();
     }
-    const action = resolveTapAction(tap.target, {
-      byId: deps.byId,
-      bySlug: deps.bySlug,
-    });
+    const lookup = {byId: deps.byId, bySlug: deps.bySlug};
+    let action = resolveTapAction(tap.target, lookup);
+    // The notice can name a recitation that is newer than the saved catalog
+    // of the app: refresh one time, then look again (#2089).
+    if (tap.target.kind === 'recitation' && action.kind !== 'play') {
+      try {
+        await deps.refreshCatalog();
+      } catch {
+        // The catalog of now decides.
+      }
+      // A newer tap must not lose to this one.
+      if (tapNumber !== newestTap) return 'superseded';
+      action = resolveTapAction(tap.target, lookup);
+    }
     // Each action opens a screen or the player. A tap does not go through
     // the link handler (app/+native-intent.ts), so close the open sheets
     // here, before the action (TECH_DEBT #261).
@@ -281,6 +322,12 @@ export async function openNotificationTap(
         break;
       case 'listen':
         deps.router.navigate(LISTEN_ROUTE);
+        break;
+      case 'goals':
+        deps.router.push({
+          pathname: GOALS_ROUTE,
+          ...(action.ramadan ? {params: {ramadan: '1'}} : {}),
+        });
         break;
       case 'store':
         // Listen first, so the person comes back to the update card.
@@ -384,7 +431,9 @@ export function startNotificationTapRouter(deps: TapRouterDeps): () => void {
     }
     if (__DEV__) {
       console.log(
-        `[notifications] tap: ${tap.type} (${coldStart ? 'cold' : 'warm'} start)`,
+        `[notifications] tap: ${tap.type} (${
+          coldStart ? 'cold' : 'warm'
+        } start)`,
       );
     }
     void deps.open(tap).then(result => {

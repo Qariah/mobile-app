@@ -6,8 +6,9 @@
  * store (`services/notifications/prefsStore.ts`). The switches only record the
  * choice; the engine (Tasks 15 and 16) reads the store when it schedules.
  *
- * The system permission is read on focus and when the app comes back to the
- * foreground (the user can change it in the system settings and return).
+ * The system permission (`components/notifications/useNotificationPermission.ts`)
+ * is read on focus and when the app comes back to the foreground (the user can
+ * change it in the system settings and return).
  * When it is off, a banner shows at the top. Its button shows the system
  * dialog while the system can still ask (iOS before the first answer), else
  * it opens the system settings of the app (on iOS 27+ its notification
@@ -31,16 +32,8 @@
  * right-aligned, as on the Settings index.
  */
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {
-  AppState,
-  Pressable,
-  ScrollView,
-  Switch,
-  Text,
-  View,
-} from 'react-native';
+import {Pressable, ScrollView, Switch, Text, View} from 'react-native';
 import {Redirect, Stack, useFocusEffect} from 'expo-router';
-import type {NotificationPermissionsStatus} from 'expo-notifications';
 import {Feather} from '@expo/vector-icons';
 import {moderateScale, ScaledSheet} from '@/utils/scale';
 import Color from 'color';
@@ -57,30 +50,9 @@ import {
   whenNotificationPrefsHydrated,
 } from '@/services/notifications/prefsStore';
 import {useNotificationsHoldout} from '@/components/settings/notificationsSettingsItem';
-import {notificationPermissionAction} from '@/services/notifications/permissionAction';
-import {openNotificationSettings} from '@/services/notifications/notificationSettingsLink';
+import {useNotificationPermission} from '@/components/notifications/useNotificationPermission';
+import {isNotificationTypeShown} from '@/services/notifications/shownTypes';
 import type {NotificationType} from '@/services/notifications/types';
-
-/**
- * expo-notifications, required on first use: expo-router loads each route
- * module at startup, and the page must not add the native module to the cold
- * start (PERF-01). services/notifications/launchPermission.ts loads it on
- * demand too. A `require`, not `import()`: Jest runs without ESM dynamic
- * imports.
- */
-function notificationsModule(): typeof import('expo-notifications') {
-  return require('expo-notifications') as typeof import('expo-notifications');
-}
-
-/** The notification analytics, required on first use (as expo-notifications). */
-function analyticsModule(): typeof import('@/services/notifications/notificationAnalytics') {
-  return require('@/services/notifications/notificationAnalytics') as typeof import('@/services/notifications/notificationAnalytics');
-}
-
-/** The iOS options of the request (GATE 1: no badge). */
-const IOS_PERMISSION_REQUEST = {
-  ios: {allowAlert: true, allowSound: true, allowBadge: false},
-} as const;
 
 type RowText = {
   title:
@@ -89,14 +61,16 @@ type RowText = {
     | 'qariah:settings.notifications.followAlong'
     | 'qariah:settings.notifications.kahfFriday'
     | 'qariah:settings.notifications.continueListening'
-    | 'qariah:settings.notifications.whatsNew';
+    | 'qariah:settings.notifications.whatsNew'
+    | 'qariah:settings.notifications.goalReminder';
   description:
     | 'qariah:settings.notifications.followedRecitationDesc'
     | 'qariah:settings.notifications.newRecitationDesc'
     | 'qariah:settings.notifications.followAlongDesc'
     | 'qariah:settings.notifications.kahfFridayDesc'
     | 'qariah:settings.notifications.continueListeningDesc'
-    | 'qariah:settings.notifications.whatsNewDesc';
+    | 'qariah:settings.notifications.whatsNewDesc'
+    | 'qariah:settings.notifications.goalReminderDesc';
 };
 
 /** The page order of the switches (not the priority of `scheduler.ts`). */
@@ -131,6 +105,12 @@ const ROWS: ReadonlyArray<{type: NotificationType} & RowText> = [
     type: 'whats_new',
     title: 'qariah:settings.notifications.whatsNew',
     description: 'qariah:settings.notifications.whatsNewDesc',
+  },
+  // #1997: only while the flag `goals` is on (`shownTypes.ts`).
+  {
+    type: 'goal_reminder',
+    title: 'qariah:settings.notifications.goalReminder',
+    description: 'qariah:settings.notifications.goalReminderDesc',
   },
 ];
 
@@ -188,8 +168,7 @@ export default function NotificationsSettingsScreen() {
   const glassColorScheme = useGlassColorScheme();
   const bottomInset = useBottomInset();
   const holdout = useNotificationsHoldout();
-  const [permission, setPermission] =
-    useState<NotificationPermissionsStatus | null>(null);
+  const {action, turnOn} = useNotificationPermission(!holdout, 'settings');
   // `hasHydrated()` is true only after a read that succeeded; it avoids one
   // frame of disabled switches when the store is already read.
   const [prefsRead, setPrefsRead] = useState<'pending' | 'ok' | 'failed'>(() =>
@@ -202,18 +181,6 @@ export default function NotificationsSettingsScreen() {
     return () => {
       mountedRef.current = false;
     };
-  }, []);
-
-  const readPermission = useCallback(async () => {
-    try {
-      const next = await notificationsModule().getPermissionsAsync();
-      if (mountedRef.current) setPermission(next);
-    } catch (error) {
-      // Keep the last value: no banner is better than a wrong one.
-      if (__DEV__) {
-        console.warn('[notifications] permission read failed', error);
-      }
-    }
   }, []);
 
   // After a failed read, `whenNotificationPrefsHydrated()` reads once more, so
@@ -231,60 +198,10 @@ export default function NotificationsSettingsScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      if (holdout) return;
-      // Neither function rejects.
-      readPermission();
-      checkPrefsRead();
-    }, [holdout, readPermission, checkPrefsRead]),
+      // It does not reject.
+      if (!holdout) void checkPrefsRead();
+    }, [holdout, checkPrefsRead]),
   );
-
-  useEffect(() => {
-    if (holdout) return;
-    const subscription = AppState.addEventListener('change', state => {
-      if (state === 'active') readPermission();
-    });
-    return () => subscription.remove();
-  }, [holdout, readPermission]);
-
-  const action = permission ? notificationPermissionAction(permission) : 'none';
-
-  const handleBannerPress = useCallback(async () => {
-    if (action === 'ask') {
-      try {
-        void analyticsModule().trackPermissionPrompted('settings');
-        const next = await notificationsModule().requestPermissionsAsync(
-          IOS_PERMISSION_REQUEST,
-        );
-        void analyticsModule().trackPermissionResult(
-          'settings',
-          'system',
-          next,
-        );
-        if (mountedRef.current) setPermission(next);
-        // A grant registers the background task and schedules the Al-Kahf
-        // reminder now, not at the next start (S48.6).
-        if (next.granted || next.status === 'granted') {
-          const {syncNotifications} =
-            require('@/services/notifications/notificationsSync') as typeof import('@/services/notifications/notificationsSync');
-          void syncNotifications('permission_granted');
-        }
-        return;
-      } catch (error) {
-        // Fall through: the system settings can still turn them on.
-        if (__DEV__) {
-          console.warn('[notifications] permission request failed', error);
-        }
-      }
-    }
-    try {
-      // iOS 27+: the notification settings URL (TECH_DEBT #348); else openSettings().
-      await openNotificationSettings();
-    } catch (error) {
-      if (__DEV__) {
-        console.warn('[notifications] openSettings failed', error);
-      }
-    }
-  }, [action]);
 
   const trackColor = useMemo(
     () => ({
@@ -342,7 +259,7 @@ export default function NotificationsSettingsScreen() {
             <Pressable
               testID="notifications-permission-button"
               accessibilityRole="button"
-              onPress={handleBannerPress}
+              onPress={turnOn}
               style={({pressed}) => [
                 styles.bannerButton,
                 pressed && styles.bannerButtonPressed,
@@ -368,22 +285,24 @@ export default function NotificationsSettingsScreen() {
             </Text>
           )}
           {renderCard(
-            ROWS.map((row, index) => (
-              <React.Fragment key={row.type}>
-                {index > 0 && <View style={styles.divider} />}
-                <NotificationTypeRow
-                  type={row.type}
-                  title={t(row.title)}
-                  description={t(row.description, {
-                    appName: branding.appName,
-                  })}
-                  muted={permissionOff || !switchesEnabled}
-                  disabled={!switchesEnabled}
-                  styles={styles}
-                  trackColor={trackColor}
-                />
-              </React.Fragment>
-            )),
+            ROWS.filter(row => isNotificationTypeShown(row.type)).map(
+              (row, index) => (
+                <React.Fragment key={row.type}>
+                  {index > 0 && <View style={styles.divider} />}
+                  <NotificationTypeRow
+                    type={row.type}
+                    title={t(row.title)}
+                    description={t(row.description, {
+                      appName: branding.appName,
+                    })}
+                    muted={permissionOff || !switchesEnabled}
+                    disabled={!switchesEnabled}
+                    styles={styles}
+                    trackColor={trackColor}
+                  />
+                </React.Fragment>
+              ),
+            ),
           )}
         </View>
       </ScrollView>

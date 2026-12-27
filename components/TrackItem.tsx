@@ -6,6 +6,7 @@ import {useResponsive} from '@/hooks/useResponsive'; // @ai
 import {ReciterImage} from '@/components/ReciterImage';
 import {getSurahById, getReciterByIdSync} from '@/services/dataService';
 import {surahGlyphMap} from '@/utils/surahGlyphMap';
+import {surahGlyphBox} from '@/utils/surahGlyphBox'; // @ai
 import {usePlayerStore} from '@/services/player/store/playerStore';
 
 import {NowPlayingIndicator} from '@/components/NowPlayingIndicator';
@@ -375,6 +376,7 @@ const styles = StyleSheet.create({
   },
   surahGlyphInline: {
     fontSize: moderateScale(16),
+    ...surahGlyphBox(moderateScale(16)), // @ai
     fontFamily: 'SurahNames',
     marginStart: moderateScale(6),
   },

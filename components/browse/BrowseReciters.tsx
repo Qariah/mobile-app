@@ -283,6 +283,41 @@ export default function BrowseReciters({
     return chips;
   }, [selectedTeacher, selectedStudent, primaryTeachers, t]);
 
+  // Qariah: with a surahId the list shows recitations, so one recitation must
+  // have the surah and pass every rewayah and style filter (#2084). A filter on
+  // the reciter alone also listed her other rewayat.
+  const isRecitationListed = useCallback(
+    (rewaya: Rewayat): boolean => {
+      if (!surahId || !rewaya.surah_list?.includes(surahId)) return false;
+      const name = rewaya.name ?? '';
+      if (selectedTeacher && resolveTeacher(name) !== selectedTeacher) {
+        return false;
+      }
+      if (selectedStudent && resolveStudent(name) !== selectedStudent) {
+        return false;
+      }
+      if (
+        advancedFilters.rewayat.length > 0 &&
+        !advancedFilters.rewayat.includes(resolveRewayahFromName(name) ?? name)
+      ) {
+        return false;
+      }
+      if (
+        isQariahFeatureEnabled('qariahRecitationStyleFilter') &&
+        advancedFilters.styles.length > 0
+      ) {
+        const style = rewaya.style?.toLowerCase() ?? '';
+        return advancedFilters.styles.some(selected =>
+          selected.toLowerCase() === 'murattal'
+            ? style.startsWith('murattal')
+            : style === selected.toLowerCase(),
+        );
+      }
+      return true;
+    },
+    [surahId, selectedTeacher, selectedStudent, advancedFilters],
+  );
+
   const filteredReciters = useMemo(() => {
     // Used by the RFC-012 `has-photo` filter. "Has photo" matches
     // a card whose user-visible artwork resolves to something — either a
@@ -295,11 +330,9 @@ export default function BrowseReciters({
     let result = [...RECITERS];
 
     if (surahId) {
-      result = result.filter(reciter => {
-        return reciter.rewayat.some(rewaya =>
-          rewaya.surah_list?.includes(surahId),
-        );
-      });
+      result = result.filter(reciter =>
+        reciter.rewayat.some(isRecitationListed),
+      );
     }
 
     // Qariah: the country filter (S14).
@@ -387,20 +420,21 @@ export default function BrowseReciters({
     selectedStudent,
     searchQuery,
     surahId,
+    isRecitationListed,
     country,
     advancedFilters,
     hasPhoto,
     hasPhotoEnabled,
   ]);
 
-  // With a surahId, show one row for each reciter rewaya that has this surah.
+  // With a surahId, show one row for each recitation that passes the filters.
   const recitationRows = useMemo(() => {
     if (!surahId) return [];
     type Row = {key: string; reciter: Reciter; rewaya: Rewayat};
     const rows: Row[] = [];
     for (const reciter of filteredReciters) {
       for (const rewaya of reciter.rewayat) {
-        if (!rewaya.surah_list?.includes(surahId)) continue;
+        if (!isRecitationListed(rewaya)) continue;
         rows.push({
           key: `${reciter.id}:${rewaya.id ?? rewaya.name ?? 'unnamed'}`,
           reciter,
@@ -410,7 +444,7 @@ export default function BrowseReciters({
     }
     // Complete recitations first, then the partial ones (#532).
     return completeRecitationsFirst(rows, surahId);
-  }, [filteredReciters, surahId]);
+  }, [filteredReciters, isRecitationListed, surahId]);
 
   const handleRecitationPress = useCallback(
     async (reciter: Reciter, rewaya: Rewayat) => {

@@ -12,6 +12,7 @@ import {
 import {useTheme} from '@/hooks/useTheme';
 import {moderateScale, verticalScale} from '@/utils/scale';
 import {surahGlyphMap} from '@/utils/surahGlyphMap';
+import {surahGlyphBox} from '@/utils/surahGlyphBox'; // @ai
 import Color from 'color';
 import {
   SurahGradientMesh,
@@ -212,9 +213,9 @@ export const SurahCard: React.FC<SurahCardProps> = ({
     },
     arabicName: {
       fontSize: moderateScale(26),
+      ...surahGlyphBox(moderateScale(26), {marginBottom: moderateScale(2)}), // @ai
       color: theme.colors.text,
       fontFamily: 'SurahNames',
-      marginBottom: moderateScale(2),
       textShadowColor: 'rgba(0, 0, 0, 0.1)',
       textShadowOffset: {width: 0, height: 1},
       textShadowRadius: 2,

@@ -27,6 +27,7 @@
 		XX22E237D3EBAC9B9A4C20XX /* BayaanWidgetsExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = XXA1529552951A8DCA5DE0XX /* BayaanWidgetsExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		XX3C562DEF346B45594832XX /* ActivityKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = XXCAF23C3FC41F82140FA1XX /* ActivityKit.framework */; };
 		XX6A44985675A04437B8C4XX /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = XX4DFF38D47332D6BF0183XX /* SwiftUI.framework */; };
+		5A5B6C8A2D4C4996A50F6B88 /* AppShortcuts.strings in Resources */ = {isa = PBXBuildFile; fileRef = 8D09716319F5498C8304553C /* AppShortcuts.strings */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -99,6 +100,7 @@
 		XXA12889081EB894481655XX /* AppIntents.framework */ = {isa = PBXFileReference; fileEncoding = 4; includeInIndex = undefined; lastKnownFileType = wrapper.framework; name = AppIntents.framework; path = System/Library/Frameworks/AppIntents.framework; sourceTree = SDKROOT; };
 		XXA1529552951A8DCA5DE0XX /* BayaanWidgetsExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; fileEncoding = 4; includeInIndex = 0; path = BayaanWidgetsExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		XXCAF23C3FC41F82140FA1XX /* ActivityKit.framework */ = {isa = PBXFileReference; fileEncoding = 4; includeInIndex = undefined; lastKnownFileType = wrapper.framework; name = ActivityKit.framework; path = System/Library/Frameworks/ActivityKit.framework; sourceTree = SDKROOT; };
+		8D09716319F5498C8304553C /* AppShortcuts.strings */ = {isa = PBXFileReference; name = "AppShortcuts.strings"; path = "ar.lproj/AppShortcuts.strings"; sourceTree = "<group>"; fileEncoding = 4; lastKnownFileType = text.plist.strings; explicitFileType = undefined; includeInIndex = 0; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -216,6 +218,7 @@
 			isa = PBXGroup;
 			children = (
 				6AEEADA12DBC4ADCB11C8E52 /* InfoPlist.strings */,
+				8D09716319F5498C8304553C /* AppShortcuts.strings */,
 			);
 			name = ar.lproj;
 			sourceTree = "<group>";
@@ -425,6 +428,7 @@
 				3E461D99554A48A4959DE609 /* SplashScreen.storyboard in Resources */,
 				846D275FF1C6582659525AA0 /* PrivacyInfo.xcprivacy in Resources */,
 				05F23008225F44BEA433DED7 /* InfoPlist.strings in Resources */,
+				5A5B6C8A2D4C4996A50F6B88 /* AppShortcuts.strings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

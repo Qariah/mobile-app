@@ -25,8 +25,8 @@
 
 import React from 'react';
 import {Text} from 'react-native';
-import {act, render, screen} from '@testing-library/react-native';
-import BottomSheetModal from '../QariahBottomSheetModal';
+import {act, fireEvent, render, screen} from '@testing-library/react-native';
+import BottomSheetModal, {SHEET_CHROME_HEIGHT} from '../QariahBottomSheetModal';
 
 // mockCapture must be prefixed with 'mock' — babel-jest's jest.mock() factory
 // hoisting check only allows out-of-scope names prefixed 'mock' (case-insensitive).
@@ -272,5 +272,49 @@ describe('BottomSheetModal — the closed sheet is not in the tree (TECH_DEBT #2
     rerender(sheet(true, onClose));
     expect(screen.getByTestId('mock-sheet')).toBeTruthy();
     expect(mockCapture.lastProps.index).toBe(0);
+  });
+});
+
+describe('BottomSheetModal — fitContent (#2055)', () => {
+  const layout = (height: number) => ({
+    nativeEvent: {layout: {x: 0, y: 0, width: 300, height}},
+  });
+
+  it('opens at the estimate, then takes the height of its content in points', () => {
+    render(
+      <BottomSheetModal
+        isVisible
+        onClose={jest.fn()}
+        snapPoints={['60%']}
+        fitContent>
+        <Text>Not now</Text>
+      </BottomSheetModal>,
+    );
+    expect(mockCapture.lastProps.snapPoints).toEqual(['60%']);
+
+    fireEvent(
+      screen.getByTestId('qariah-sheet-content'),
+      'layout',
+      layout(300.4),
+    );
+    expect(mockCapture.lastProps.snapPoints).toEqual([
+      301 + SHEET_CHROME_HEIGHT,
+    ]);
+
+    // The mini player shows: the content gets higher, and the sheet with it.
+    fireEvent(
+      screen.getByTestId('qariah-sheet-content'),
+      'layout',
+      layout(358),
+    );
+    expect(mockCapture.lastProps.snapPoints).toEqual([
+      358 + SHEET_CHROME_HEIGHT,
+    ]);
+  });
+
+  it('keeps the snap points of a sheet without fitContent', () => {
+    render(sheet(true));
+    expect(mockCapture.lastProps.snapPoints).toEqual(['40%']);
+    expect(screen.queryByTestId('qariah-sheet-content')).toBeNull();
   });
 });

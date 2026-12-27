@@ -104,8 +104,8 @@ export function useQariahNoteEditor({
   );
 
   const onNoteUpdated = useCallback(
-    (noteId: string, content: string) => {
-      pushNoteEditToQf(loadedNote, noteId, content, {signedIn, publish});
+    (_noteId: string, _content: string) => {
+      pushNoteEditToQf(loadedNote, {signedIn, publish});
     },
     [loadedNote, signedIn, publish],
   );
